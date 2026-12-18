@@ -16,14 +16,14 @@
 | 模块 | 选用 | 语言 / 协议 | 说明 |
 |---|---|---|---|
 | HTML5 解析 + DOM 树 + CSS 语法解析 + URL/编码 | **Lexbor**（`ref/lexbor`） | C / Apache-2.0 | 一套覆盖解析侧全部需求 |
-| JS 引擎 | **QuickJS-NG**（`ref/quickjs`） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
-| QuickJS 的 Zig 构建 + 绑定 | **mitchellh/zig-quickjs-ng**（上游 URL 依赖，**暂不建议直接用**） | Zig / MIT | 提供 Zig 模块 `quickjs` 并自动链接 quickjs-ng，但官方仅支持到 Zig 0.14，0.17.1 实测需打 5 处补丁才跑通；现阶段以 `zig cc` 编 `ref/quickjs` + 自写 `@cImport` 为主 |
+| JS 引擎 | **QuickJS-NG**（`third_party/quickjs`，源码已入库） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
+| QuickJS 的 Zig 构建 + 绑定脚手架 | **mitchellh/zig-quickjs-ng**（`third_party/zig-quickjs-ng`，已打 0.17.1 补丁并入库） | Zig / MIT | 提供 Zig 模块 `quickjs`（约 95% API 绑定）并自动编 quickjs-ng；保留其 LICENSE 与版权声明 |
 | CSS 层叠 / 计算样式 / 选择器匹配 | **libcss**（NetSurf） | C / MIT | 选择器匹配、层叠、继承、计算样式 |
 | 布局排版 | **litehtml** | C++ / BSD-3 | 现成 HTML/CSS 布局+渲染库（block/inline/flex/表格）；用 `zig c++` 编成静态库，C 接口包一层调用 |
 | Bidi 双向文本（若需跨平台） | **SheenBidi** | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
 | SVG | **plutosvg / nanosvg** | C/C++ / MIT、Zlib | 起步可暂缓，后续再补 |
 | Canvas 2D | **nanovg / Blend2D** | C / C++ | 起步可直接用 D3D11 画矩形/文字，够用再说 |
-| CPU 软件光栅兜底（二期可选） | **vancluever/z2d**（上游 URL 依赖） | 纯 Zig / 334★ | 无 GPU/WARP 时的纯 Zig 2D 光栅，可做离屏和 SVG 底 |
+| CPU 软件光栅兜底（二期可选） | **vancluever/z2d**（上游 URL 依赖） | 纯 Zig / MPL-2.0 | 无 GPU/WARP 时的纯 Zig 2D 光栅，可做离屏和 SVG 底；仅作为独立依赖链接，不改其源码（MPL-2.0 文件级 copyleft 不影响本项目 MIT 主体） |
 
 NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、libparserutils、libwapcaplet、libsvgtiny、libnsgif、libnsbmp 等。
 
@@ -78,34 +78,16 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 - 纯 C 库（Lexbor、QuickJS、SheenBidi、stb_image）：`zig build` 直接编译其 `.c`，或用 `zig cc` 产出静态库；全部经 `@cImport` 调 C 接口，再包一层 Zig 风格薄封装（参考 MyZig 封 D3D11 的方式）。
 - litehtml（C++）：用 `zig c++` 编成 `.lib` / `.a` 再链接，不翻译。
 - 跨语言内存归属明确：QuickJS 的 `JSValue` 必须走其 API 释放，不与 Zig allocator 混用。
-- 协议合规：`third_party/` 下保留 Lexbor 的 `LICENSE` + `NOTICE`、QuickJS 的 `LICENSE`，注明来源提交；修改/翻译部分需标注（当前策略不翻译，只需原样保留）。
+- 协议合规：`third_party/` 下保留各库的 `LICENSE`（Lexbor 另须带 `NOTICE`），注明来源提交；修改过的第三方代码须标注“已修改”。目前入库的第三方代码只有 `third_party/quickjs`（MIT，原样保留）和 `third_party/zig-quickjs-ng`（MIT，已打补丁，LICENSE 保留）。
 
-### 依赖引入方式：直接引上游（不克隆到本地）
+### 依赖引入方式
 
-外部 Zig 包统一走 Zig 包管理器的 URL 依赖，直接指向 GitHub 上游，不做本地 clone、不做 vendor 拷贝：
-
-```zon
-// build.zig.zon
-.dependencies = .{
-    .quickjs = .{
-        .url = "https://github.com/mitchellh/zig-quickjs-ng/archive/<commit>.tar.gz",
-        .hash = "<zig fetch --save 后自动填入>",
-    },
-    // 二期用到再加
-    .z2d = .{
-        .url = "https://github.com/vancluever/z2d/archive/<commit>.tar.gz",
-        .hash = "...",
-    },
-},
-```
-
-- 首次引入用 `zig fetch --save <url>` 自动写入版本和 hash；之后 `zig build` 自动拉取并缓存到全局 Zig cache，项目目录里不落源码。
-- `build.zig` 里 `b.dependency("quickjs", .{ .target = ..., .optimize = ... })` 取模块：`exe.root_module.addImport("quickjs", dep.module("quickjs"))` 并 `exe.linkLibrary(dep.artifact("quickjs-ng"))`。
-- zig-quickjs-ng 内部已锁定 quickjs-ng 的 commit 并一起编译，不需要我们再单独编 `ref/quickjs`（`ref/` 仅作阅读参考）。
-- 版本注意（2026-12-18 实测，Zig 0.17.1）：
-  - **zig-quickjs-ng 官方目前不兼容 Zig 0.17.1**（仓库最后提交 2026-01-06，面向 0.14）。直接引入会在构建脚本报 `linkLibrary` / `linkLibC` / `addIncludePath` / `addCSourceFiles` 等 API 已移除；打完补丁后 `src/value.zig` 还有 `@bitCast` 到 extern enum 的编译错误。实测在 0.17.1 下需要动 5 处（`exe.root_module.linkLibrary`、`lib.root_module.link_libc = true`、`lib.root_module.addIncludePath`、`lib.root_module.addCSourceFiles`、`Value.fromCVal`/`cval` 改用 `@enumFromInt`/`@intFromEnum` 逐字段构造），改完后 `ctx.eval("1+2")` 可跑通。但它要求“直接引上游 URL”不能带补丁 → 要么等上游/提 PR，要么退回 **`zig cc` 编 `ref/quickjs` + 手写少量 `@cImport` 绑定**（推荐，最稳，只写用到的 API）。
-  - `vancluever/z2d` 的 `minimum_zig_version = "0.17.0"`，与 0.17.1 兼容，可直接作为上游 URL 依赖。
-- 只有本地自研的 **MyZig（`D:\codes\myzig`）** 例外：按项目约定直接用本地文件夹 path 依赖，不 vendoring。
+- **外部 Zig 包**默认直接引上游 URL（`build.zig.zon` 的 `.url`/`.hash`，`zig fetch --save` 自动填），不 clone 到项目、不 vendor。二期 z2d 这样引入即可（`minimum_zig_version = "0.17.0"`，与 0.17.1 兼容）。
+- **例外：QuickJS 脚手架已 vendor 进 `third_party/`**。原因：zig-quickjs-ng 最后提交 2026-01-06、面向 Zig 0.14，0.17.1 下直接引上游会编译失败（`linkLibrary`/`linkLibC`/`addIncludePath`/`addCSourceFiles` 已移除 + `@bitCast` 到 extern enum 报错）；打补丁后又不能继续跟 URL 走。处理：
+  - `third_party/zig-quickjs-ng`：上游 eb1d44c 的源码 + Zig 0.17.1 补丁 5 处（`exe.root_module.linkLibrary`、`lib.root_module.link_libc = true`、`lib.root_module.addIncludePath`、`lib.root_module.addCSourceFiles`、`Value.fromCVal`/`cval` 改 `@enumFromInt`/`@intFromEnum` 逐字段构造）；`build.zig.zon` 的 `.quickjs` 依赖改为 `.{ .path = "../quickjs" }`。实测 `ctx.eval("1+2")` 输出 3。
+  - `third_party/quickjs`：quickjs-ng 上游 c73f301 的源码（去除 `.git`），原样保留 + 其 `LICENSE`（MIT）。
+  - 项目 `build.zig` 用 `b.dependency`/path 方式引 `third_party/zig-quickjs-ng`，`addImport("quickjs", dep.module("quickjs"))` + `root_module.linkLibrary(dep.artifact("quickjs-ng"))`。
+- **本地自研 MyZig（`D:\codes\myzig`）**：按项目约定直接用本地文件夹 path 依赖。
 
 ### 低配机器优化重点
 
@@ -121,22 +103,26 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 2. **文本**：DirectWrite 字形渲染 + 缓存，显示一行中文。
 3. **解析**：接入 Lexbor，解析 HTML 生成 DOM 树并简单绘制。
 4. **布局**：接入 litehtml（或先自写基础盒模型 block / inline / 文本流）。
-5. **脚本**：接入 QuickJS，跑通简单 `<script>`。
+5. **脚本**：接入 QuickJS（`third_party/zig-quickjs-ng`），跑通简单 `<script>`。
 6. **导航**：WinHTTP 抓取 + 页面加载流程。
 
-## 目录结构（规划）
+## 目录结构
 
 ```
 zigfly/
-├─ README.md          # 本文档
-├─ ref/               # 参考源码（浅克隆，不参与构建）
-│  ├─ lexbor/         # https://github.com/lexbor/lexbor  commit a3ef349
-│  └─ quickjs/        # https://github.com/quickjs-ng/quickjs  commit c73f301
-├─ third_party/       # 参与构建的第三方库源码/静态库 + 各自 LICENSE、NOTICE
-├─ src/               # Zig 源码
+├─ LICENSE                     # 项目协议（MIT）
+├─ README.md                   # 本文档
+├─ ref/                        # 参考源码（浅克隆，不参与构建，已 gitignore）
+│  ├─ lexbor/                  # https://github.com/lexbor/lexbor  commit a3ef349
+│  └─ quickjs/                 # https://github.com/quickjs-ng/quickjs  commit c73f301
+├─ third_party/                # 参与构建的第三方源码 + 各自 LICENSE
+│  ├─ quickjs/                 # quickjs-ng c73f301（MIT，原样）
+│  └─ zig-quickjs-ng/          # 构建+绑定脚手架 eb1d44c（MIT，已打 0.17.1 补丁）
+├─ src/                        # Zig 源码
 └─ build.zig
 ```
 
 ## 许可证
 
-项目自身许可证待定；已引入/计划引入的第三方库保留各自声明：Lexbor（Apache-2.0，须带 NOTICE）、QuickJS-NG（MIT）、libcss 及 NetSurf 各库（MIT）、litehtml（BSD-3）、SheenBidi（Apache-2.0）、nanovg（Zlib）、nanosvg（Zlib）。
+- **项目自身采用 MIT**（见根目录 `LICENSE`，Copyright (c) 2026 luckyme258），与作者自研的 MyZig 保持一致。理由：最宽松简单、允许商用闭源、与现有依赖全部兼容（QuickJS/zig-quickjs-ng MIT、Lexbor Apache-2.0、libcss MIT、litehtml BSD-3、z2d MPL-2.0 等）；不选 GPL 是因为其传染性会把整个项目锁成 GPL，限制后续使用。
+- 第三方声明：Lexbor（Apache-2.0，分发时须带 `LICENSE` + `NOTICE` 并标注修改）、QuickJS-NG（MIT）、zig-quickjs-ng（MIT，Copyright (c) 2026 Mitchell Hashimoto）、z2d（MPL-2.0）、libcss / NetSurf 各库（MIT）、litehtml（BSD-3）、SheenBidi（Apache-2.0）、nanovg（Zlib）、nanosvg（Zlib）。
