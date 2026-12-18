@@ -57,6 +57,13 @@ pub const D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST: u32 = 4;
 pub const FILL_SOLID: u32 = 3;
 pub const CULL_NONE: u32 = 1;
 
+// ---- 混合（T4 起要用：SDF 抗锯齿边缘靠 alpha 混合落地）------------------
+pub const D3D11_BLEND_ONE: u32 = 2;
+pub const D3D11_BLEND_SRC_ALPHA: u32 = 5;
+pub const D3D11_BLEND_INV_SRC_ALPHA: u32 = 6;
+pub const D3D11_BLEND_OP_ADD: u32 = 1;
+pub const D3D11_COLOR_WRITE_ENABLE_ALL: u32 = 0x0f;
+
 // ---- 结构体 -------------------------------------------------------------
 pub const Texture2DDesc = extern struct {
     width: u32,
@@ -112,6 +119,32 @@ pub const InputElementDesc = extern struct {
     instance_data_step_rate: u32,
 };
 
+pub const RenderTargetBlendDesc = extern struct {
+    blend_enable: i32,
+    src_blend: u32,
+    dest_blend: u32,
+    blend_op: u32,
+    src_blend_alpha: u32,
+    dest_blend_alpha: u32,
+    blend_op_alpha: u32,
+    render_target_write_mask: u8,
+    _pad: [3]u8 = .{ 0, 0, 0 },
+};
+
+pub const BlendDesc = extern struct {
+    alpha_to_coverage_enable: i32,
+    independent_blend_enable: i32,
+    rt: [8]RenderTargetBlendDesc,
+};
+
+/// 裁剪矩形。注意 D3D11_RECT 的 LONG 在 Windows 上是 32 位，所以是 i32 不是 c_long。
+pub const Rect = extern struct {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+};
+
 pub const RasterizerDesc = extern struct {
     fill_mode: u32,
     cull_mode: u32,
@@ -153,6 +186,7 @@ pub const VertexShader = extern struct { vtbl: *const *const anyopaque };
 pub const PixelShader = extern struct { vtbl: *const *const anyopaque };
 pub const InputLayout = extern struct { vtbl: *const *const anyopaque };
 pub const RasterizerState = extern struct { vtbl: *const *const anyopaque };
+pub const BlendState = extern struct { vtbl: *const *const anyopaque };
 
 pub const RenderTargetView = extern struct {
     vtbl: *const Vtbl,
@@ -196,7 +230,7 @@ pub const Device = extern struct {
         CreateDomainShader: *const anyopaque,
         CreateComputeShader: *const anyopaque,
         CreateClassLinkage: *const anyopaque,
-        CreateBlendState: *const anyopaque,
+        CreateBlendState: *const fn (*Device, *const BlendDesc, *?*BlendState) callconv(.winapi) HRESULT, // 20
         CreateDepthStencilState: *const anyopaque,
         CreateRasterizerState: *const fn (*Device, *const RasterizerDesc, *?*RasterizerState) callconv(.winapi) HRESULT, // 22
         CreateSamplerState: *const anyopaque,
@@ -272,7 +306,7 @@ pub const Context = extern struct {
         DispatchIndirect: *const anyopaque,
         RSSetState: *const fn (*Context, ?*RasterizerState) callconv(.winapi) void, // 43
         RSSetViewports: *const fn (*Context, u32, *const Viewport) callconv(.winapi) void, // 44
-        RSSetScissorRects: *const anyopaque,
+        RSSetScissorRects: *const fn (*Context, u32, *const Rect) callconv(.winapi) void, // 45
         CopySubresourceRegion: *const anyopaque,
         CopyResource: *const fn (*Context, *anyopaque, *anyopaque) callconv(.winapi) void, // 47
         UpdateSubresource: *const anyopaque,

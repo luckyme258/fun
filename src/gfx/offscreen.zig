@@ -1,46 +1,70 @@
-//! T3：D3D11 离屏渲染器。不开窗口，只做「渲染到纹理 → 读回 CPU → 存盘」。
+//! T3/T4：D3D11 离屏渲染器。不开窗口，只做「渲染到纹理 → 读回 CPU → 存盘」。
 //!
 //! 为什么先离屏：窗口一进来就同时引入消息循环、DPI、交换链 resize、垂直同步、
 //! 驱动行为一堆变量，画面不对时无法二分。离屏只有一个变量——像素对不对。
 //!
 //! 能力边界（刻意的，别在这里长胖）：
-//!   有：建设备（硬件优先、WARP 兜底）、清屏、填实心矩形、读回像素、存 BMP
-//!   没有：交换链 / 窗口 / 纹理采样 / 混合 / 圆角 / 字形 / 脏区
-//! 后面 T4 会把「矩形」泛化成 DrawList 原语，T2 接 DirectWrite，T7 接窗口。
+//!   T3 有：建设备（硬件优先、WARP 兜底）、清屏、填实心矩形、读回像素、存 BMP
+//!   T4 加：DrawList 提交（矩形 / 圆角 / 边框 / 裁剪 scissor / 一次提交合批）
+//!   没有：交换链 / 窗口 / 纹理采样 / 字形 / 脏区（T2 字形、T5 图片、T7 窗口再进来）
+//!
+//! T4 之后这里只剩「管线 + 提交」两件事；图元都归 drawlist.zig 管。
 
 const std = @import("std");
 const dx = @import("dx.zig");
 
-pub const Color = struct {
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8 = 255,
+pub const drawlist = @import("drawlist.zig");
+pub const Color = drawlist.Color;
 
-    pub fn toF32(self: Color) [4]f32 {
-        return .{
-            @as(f32, @floatFromInt(self.r)) / 255.0,
-            @as(f32, @floatFromInt(self.g)) / 255.0,
-            @as(f32, @floatFromInt(self.b)) / 255.0,
-            @as(f32, @floatFromInt(self.a)) / 255.0,
-        };
-    }
-};
+const Vertex = drawlist.Vertex;
 
-/// 顶点：像素空间直接给 NDC（CPU 换算，省掉常量缓冲）
-const Vertex = extern struct {
-    pos: [2]f32,
-    col: [4]f32,
-};
-
-const max_verts = 6; // 一个矩形 = 两个三角形
+/// 顶点缓冲容量（顶点数）。一个形状 6 顶点，3.2 万顶点 ≈ 5400 个图元一批，
+/// 超了就分块 Map/Unmap 多趟提交，不丢图元。
+pub const vb_capacity: usize = 32768;
 
 const shader_src =
-    \\struct VSIn  { float2 pos : POSITION; float4 col : COLOR; };
-    \\struct VSOut { float4 pos : SV_POSITION; float4 col : COLOR; };
-    \\VSOut vs_main(VSIn i) { VSOut o; o.pos = float4(i.pos, 0.0, 1.0); o.col = i.col; return o; }
-    \\float4 ps_main(VSOut i) : SV_TARGET { return i.col; }
+    \\struct VSIn  {
+    \\    float2 pos    : POSITION;
+    \\    float4 col    : COLOR;
+    \\    float2 local  : LOCAL;
+    \\    float2 bxy    : BOX;
+    \\    float2 params : PARAMS;   // x = 圆角半径, y = 边框宽度(0 = 实心)
+    \\};
+    \\struct VSOut {
+    \\    float4 pos    : SV_POSITION;
+    \\    float4 col    : COLOR;
+    \\    float2 local  : LOCAL;
+    \\    float2 bxy    : BOX;
+    \\    float2 params : PARAMS;
+    \\};
+    \\VSOut vs_main(VSIn i) {
+    \\    VSOut o;
+    \\    o.pos = float4(i.pos, 0.0, 1.0);
+    \\    o.col = i.col;
+    \\    o.local = i.local;
+    \\    o.bxy = i.bxy;
+    \\    o.params = i.params;
+    \\    return o;
+    \\}
+    \\// 圆角矩形的有符号距离：<0 在内，>0 在外，单位是像素
+    \\float sd_round_box(float2 p, float2 b, float r) {
+    \\    float2 q = abs(p) - b + r;
+    \\    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    \\}
+    \\float4 ps_main(VSOut i) : SV_TARGET {
+    \\    float d = sd_round_box(i.local, i.bxy, i.params.x);
+    \\    float cov;
+    \\    if (i.params.y > 0.0) {
+    \\        // 边框：取 [-w, 0] 这条环带的覆盖率
+    \\        cov = saturate(0.5 - d) * saturate(0.5 + d + i.params.y);
+    \\    } else {
+    \\        // 实心：半像素过渡带即抗锯齿
+    \\        cov = saturate(0.5 - d);
+    \\    }
+    \\    return float4(i.col.rgb, i.col.a * cov);
+    \\}
 ;
+
 
 pub const Renderer = struct {
     width: u32,
@@ -55,6 +79,7 @@ pub const Renderer = struct {
     layout: *dx.InputLayout,
     vb: *dx.Buffer,
     rs: *dx.RasterizerState,
+    bs: *dx.BlendState,
     /// 实际拿到的驱动类型（1=硬件 5=WARP）与特性级别，供报告用
     driver_type: u32,
     feature_level: u32,
@@ -156,7 +181,7 @@ pub const Renderer = struct {
         if (!dx.succeeded(device.?.vtbl.CreatePixelShader(device.?, ps_blob.ptr(), ps_blob.len(), null, &ps)) or ps == null)
             return error.ShaderCreateFailed;
 
-        // 输入布局（POSITION x2 @0，COLOR x4 @8）
+        // 输入布局：POSITION x2 @0 / COLOR x4 @8 / LOCAL x2 @24 / BOX x2 @32 / PARAMS x2 @40
         const elems = [_]dx.InputElementDesc{
             .{
                 .semantic_name = "POSITION",
@@ -176,6 +201,33 @@ pub const Renderer = struct {
                 .input_slot_class = dx.D3D11_INPUT_PER_VERTEX_DATA,
                 .instance_data_step_rate = 0,
             },
+            .{
+                .semantic_name = "LOCAL",
+                .semantic_index = 0,
+                .format = dx.DXGI_FORMAT_R32G32_FLOAT,
+                .input_slot = 0,
+                .aligned_byte_offset = 24,
+                .input_slot_class = dx.D3D11_INPUT_PER_VERTEX_DATA,
+                .instance_data_step_rate = 0,
+            },
+            .{
+                .semantic_name = "BOX",
+                .semantic_index = 0,
+                .format = dx.DXGI_FORMAT_R32G32_FLOAT,
+                .input_slot = 0,
+                .aligned_byte_offset = 32,
+                .input_slot_class = dx.D3D11_INPUT_PER_VERTEX_DATA,
+                .instance_data_step_rate = 0,
+            },
+            .{
+                .semantic_name = "PARAMS",
+                .semantic_index = 0,
+                .format = dx.DXGI_FORMAT_R32G32_FLOAT,
+                .input_slot = 0,
+                .aligned_byte_offset = 40,
+                .input_slot_class = dx.D3D11_INPUT_PER_VERTEX_DATA,
+                .instance_data_step_rate = 0,
+            },
         };
         var layout: ?*dx.InputLayout = null;
         if (!dx.succeeded(device.?.vtbl.CreateInputLayout(
@@ -187,10 +239,10 @@ pub const Renderer = struct {
             &layout,
         )) or layout == null) return error.InputLayoutFailed;
 
-        // 动态顶点缓冲
+        // 动态顶点缓冲（容量按 vb_capacity，一次提交多图元）
         var vb: ?*dx.Buffer = null;
         const vb_desc = dx.BufferDesc{
-            .byte_width = @sizeOf(Vertex) * max_verts,
+            .byte_width = @intCast(@sizeOf(Vertex) * vb_capacity),
             .usage = dx.D3D11_USAGE_DYNAMIC,
             .bind_flags = dx.D3D11_BIND_VERTEX_BUFFER,
             .cpu_access_flags = dx.D3D11_CPU_ACCESS_WRITE,
@@ -209,13 +261,32 @@ pub const Renderer = struct {
             .depth_bias_clamp = 0,
             .slope_scaled_depth_bias = 0,
             .depth_clip_enable = 0,
-            .scissor_enable = 0,
+            .scissor_enable = 1, // T4：裁剪靠 scissor，这里必须开
             .multisample_enable = 0,
             .antialiased_line_enable = 0,
         };
         var rs: ?*dx.RasterizerState = null;
         if (!dx.succeeded(device.?.vtbl.CreateRasterizerState(device.?, &rs_desc, &rs)) or rs == null)
             return error.RasterizerFailed;
+
+        // 混合状态：经典 src-alpha / one-minus-src-alpha。
+        // SDF 的抗锯齿边就是靠这个落地的，没有它圆角边缘会变成硬台阶。
+        var bs_desc = std.mem.zeroes(dx.BlendDesc);
+        for (&bs_desc.rt) |*rts| {
+            rts.* = .{
+                .blend_enable = 1,
+                .src_blend = dx.D3D11_BLEND_SRC_ALPHA,
+                .dest_blend = dx.D3D11_BLEND_INV_SRC_ALPHA,
+                .blend_op = dx.D3D11_BLEND_OP_ADD,
+                .src_blend_alpha = dx.D3D11_BLEND_ONE,
+                .dest_blend_alpha = dx.D3D11_BLEND_INV_SRC_ALPHA,
+                .blend_op_alpha = dx.D3D11_BLEND_OP_ADD,
+                .render_target_write_mask = @intCast(dx.D3D11_COLOR_WRITE_ENABLE_ALL),
+            };
+        }
+        var bs: ?*dx.BlendState = null;
+        if (!dx.succeeded(device.?.vtbl.CreateBlendState(device.?, &bs_desc, &bs)) or bs == null)
+            return error.BlendStateFailed;
 
         return .{
             .width = width,
@@ -230,6 +301,7 @@ pub const Renderer = struct {
             .layout = layout.?,
             .vb = vb.?,
             .rs = rs.?,
+            .bs = bs.?,
             .driver_type = driver,
             .feature_level = fl,
         };
@@ -241,6 +313,7 @@ pub const Renderer = struct {
         dx.releaseUnknown(@ptrCast(self.layout));
         dx.releaseUnknown(@ptrCast(self.ps));
         dx.releaseUnknown(@ptrCast(self.vs));
+        dx.releaseUnknown(@ptrCast(self.bs));
         dx.releaseUnknown(@ptrCast(self.rs));
         dx.releaseUnknown(@ptrCast(self.staging));
         self.rtv.release();
@@ -255,36 +328,73 @@ pub const Renderer = struct {
         self.ctx.vtbl.ClearRenderTargetView(self.ctx, self.rtv, &f);
     }
 
-    /// 填一个实心矩形。坐标是像素、左上原点、右下开区间（x+w, y+h）。
-    /// 超出画布的会被裁掉（D3D 自己按视口裁），不用手动 clamp。
+    /// 填一个实心矩形（T3 兼容入口）。坐标是像素、左上原点、右下开区间。
+    /// T4 之后这条路径只是「建一个一图元的 DrawList 再提交」，不再单独维护管线代码；
+    /// **不清屏**，跟 T3 的语义一致（清屏由调用方 clear 或 submit 负责）。
     pub fn fillRect(self: *Renderer, x: f32, y: f32, w: f32, h: f32, c: Color) void {
+        var list = drawlist.DrawList.init(std.heap.page_allocator, self.width, self.height);
+        defer list.deinit();
+        list.fillRect(x, y, w, h, c) catch return;
+        self.submitList(&list);
+    }
+
+    /// 提交一整张 DrawList：先按它的 clear_color 清屏，再按批次画。
+    pub fn submit(self: *Renderer, list: *drawlist.DrawList) void {
+        self.clear(list.clear_color);
+        self.submitList(list);
+    }
+
+    /// 提交但不改清屏色（给 fillRect 这种"只画一笔"的调用留着）。
+    pub fn submitList(self: *Renderer, list: *drawlist.DrawList) void {
+        self.bindPipeline();
+
+        const total = list.verts.items.len;
+        var base: usize = 0;
+        while (base < total) {
+            const n = @min(vb_capacity, total - base);
+
+            var mapped: dx.MappedSubresource = undefined;
+            if (!dx.succeeded(self.ctx.vtbl.Map(self.ctx, @ptrCast(self.vb), 0, dx.D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+                return;
+            const dst: [*]Vertex = @ptrCast(@alignCast(mapped.data.?));
+            @memcpy(dst[0..n], list.verts.items[base..][0..n]);
+            self.ctx.vtbl.UnMap(self.ctx, @ptrCast(self.vb), 0);
+
+            const chunk_end = base + n;
+            for (list.spans.items) |sp| {
+                const s0: usize = sp.start;
+                const s1: usize = sp.start + sp.count;
+                const a = @max(s0, base);
+                const b = @min(s1, chunk_end);
+                if (b <= a) continue; // 这个批次不在本块里
+
+                var rect = dx.Rect{
+                    .left = sp.clip.left,
+                    .top = sp.clip.top,
+                    .right = sp.clip.right,
+                    .bottom = sp.clip.bottom,
+                };
+                self.ctx.vtbl.RSSetScissorRects(self.ctx, 1, &rect);
+                self.ctx.vtbl.Draw(self.ctx, @intCast(b - a), @intCast(a - base));
+            }
+            base = chunk_end;
+        }
+
+        // 复位成全画布：D3D 的状态是粘的，忘了复位下一帧就会莫名少一块
+        var full = dx.Rect{
+            .left = 0,
+            .top = 0,
+            .right = @intCast(self.width),
+            .bottom = @intCast(self.height),
+        };
+        self.ctx.vtbl.RSSetScissorRects(self.ctx, 1, &full);
+    }
+
+    /// 管线状态（每次都设一遍，别指望状态残留）
+    fn bindPipeline(self: *Renderer) void {
         const W: f32 = @floatFromInt(self.width);
         const H: f32 = @floatFromInt(self.height);
 
-        // 像素 → NDC：x 向右、y 向下（屏幕坐标），NDC 的 y 向上，所以 y 要翻
-        const x0 = x / W * 2.0 - 1.0;
-        const x1 = (x + w) / W * 2.0 - 1.0;
-        const y0 = 1.0 - y / H * 2.0;
-        const y1 = 1.0 - (y + h) / H * 2.0;
-        const col = c.toF32();
-
-        const verts = [6]Vertex{
-            .{ .pos = .{ x0, y0 }, .col = col },
-            .{ .pos = .{ x1, y0 }, .col = col },
-            .{ .pos = .{ x1, y1 }, .col = col },
-            .{ .pos = .{ x0, y0 }, .col = col },
-            .{ .pos = .{ x1, y1 }, .col = col },
-            .{ .pos = .{ x0, y1 }, .col = col },
-        };
-
-        var mapped: dx.MappedSubresource = undefined;
-        if (!dx.succeeded(self.ctx.vtbl.Map(self.ctx, @ptrCast(self.vb), 0, dx.D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-            return;
-        const dst: [*]Vertex = @ptrCast(@alignCast(mapped.data.?));
-        @memcpy(dst[0..verts.len], verts[0..]);
-        self.ctx.vtbl.UnMap(self.ctx, @ptrCast(self.vb), 0);
-
-        // 管线上状态（每帧设一遍，别指望状态残留）
         var rtv_opt: ?*dx.RenderTargetView = self.rtv;
         self.ctx.vtbl.OMSetRenderTargets(self.ctx, 1, &rtv_opt, null);
 
@@ -308,7 +418,9 @@ pub const Renderer = struct {
 
         self.ctx.vtbl.VSSetShader(self.ctx, self.vs, null, 0);
         self.ctx.vtbl.PSSetShader(self.ctx, self.ps, null, 0);
-        self.ctx.vtbl.Draw(self.ctx, 6, 0);
+
+        // 混合态：SDF 抗锯齿边靠它落地（alpha 混合）
+        self.ctx.vtbl.OMSetBlendState(self.ctx, @ptrCast(self.bs), null, 0xffff_ffff);
     }
 
     /// 把渲染目标读回 CPU。返回 RGBA8、行紧凑（pitch = width*4）的拷贝。

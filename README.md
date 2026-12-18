@@ -109,13 +109,14 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 |---|---|---|
 | T1 | litehtml 适配层（纯 C ABI + 30 个虚函数转发） | ✅ 完成，`docs/T1-适配层说明.md` |
 | T3 | D3D11 离屏渲染器（设备/RT/清屏/矩形/读回） | ✅ 完成，硬件驱动 feature_level 11_0，6/6 像素探针命中，`docs/T3-离屏渲染说明.md` |
-| T2 | DirectWrite 字体层（真实字体度量） | 待做 |
-| T4 | DrawList + 2D 光栅原语（圆角/边框/裁剪栈） | 待做 |
+| T2 | DirectWrite 字体层（真实字体度量） | 待做（下一步） |
+| T4 | DrawList + 2D 光栅原语（圆角/边框/裁剪栈） | ✅ 完成，19/19 像素对账命中，`docs/T4-DrawList说明.md` |
 | T5 | 图片支持（WIC + `draw_image` + 背景语义） | 待做 |
 | T6 | 事件分发与增量重排（脏矩形） | 待做 |
 | T7 | 窗口壳（Win32 窗口 + 地址栏 + 导航） | 待做 |
 
-跑法：`zig build test`（外壳层单测 10/10）、`zig build smoke`（D3D11 离屏探针，出 `zig-out\t3_offscreen.bmp` + 像素对账）。
+跑法：`zig build check`（一把梭：外壳层单测 10/10 + T3 离屏 6/6 + T4 DrawList 19/19）。
+单跑分别是 `zig build test` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）。
 
 ## 里程碑（草案）
 
@@ -157,9 +158,9 @@ zigfly/
 ├─ include/zigfly/canvas.h     # T1：litehtml 适配的纯 C ABI（32 个回调）
 ├─ src/
 │  ├─ platform/                # litehtml document_container 适配器（C++）
-│  ├─ gfx/                     # T3：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig）
+│  ├─ gfx/                     # T3/T4：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig）+ DrawList（drawlist.zig）
 │  └─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
-├─ test/                       # smoke_litehtml.cpp / smoke_adapter.c / smoke_d3d11.zig
+├─ test/                       # smoke_litehtml.cpp / smoke_adapter.c / smoke_d3d11.zig / probe_t4_drawlist.zig
 ├─ docs/                       # 接入验证报告、T1 说明、T3 说明、壳层来源清单
 └─ build/
 ```

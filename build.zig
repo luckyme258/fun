@@ -3,15 +3,16 @@ const std = @import("std");
 // Zigfly 构建入口。
 //
 // 现状（2026-12-18）：
-//   - 本 build.zig 目前只负责**外壳层（src/shell）**与它的单测，因为内核侧
-//     （litehtml 适配器 + D3D11 渲染 + DirectWrite）还在 T2/T3 阶段，
-//     那一堆 C/C++ 目前仍由 `build/build_probe.bat` 单独验证，没有接进这里。
-//   - 等 T4 的 Renderer 接口落地后，再把 `build_probe.bat` 里那套
-//     `-isystem` + zig c++ 的逻辑搬进本文件（用 b.addCSourceFiles + addIncludePath）。
+//   - 外壳层（src/shell）与它的单测在这里；
+//   - gfx（手写 D3D11 绑定 + 离屏渲染 + DrawList）作为具名模块 `gfx` 供探针 import；
+//   - C/C++ 侧（litehtml 适配器）目前仍由 `build/build_probe.bat` 单独验证，还没接进来。
 //
 // 用法：
-//   zig build test          跑外壳层单测（不起窗口、不碰 D3D11）
-//   zig build              目前没有产物（避免把"还没实现的 exe"伪装出来）
+//   zig build check         全量验收：外壳层单测 + T3 离屏 + T4 DrawList
+//   zig build test          只跑外壳层单测（不起窗口、不碰 D3D11）
+//   zig build smoke         T3：D3D11 离屏探针（出 zig-out\t3_offscreen.bmp）
+//   zig build t4            T4：DrawList 探针（出 zig-out\t4_drawlist.bmp）
+//   zig build               目前没有产物（避免把"还没实现的 exe"伪装出来）
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{
@@ -53,4 +54,24 @@ pub fn build(b: *std.Build) void {
     const smoke_run = b.addRunArtifact(smoke);
     smoke_run.step.dependOn(b.getInstallStep());
     b.step("smoke", "跑 D3D11 离屏探针（出 BMP + 像素对账）").dependOn(&smoke_run.step);
+
+    // T4 探针：DrawList（矩形/圆角/边框/裁剪栈/alpha 混合）→ 提交 → 像素对账。
+    const probe4_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t4_drawlist.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    probe4_mod.addImport("gfx", gfx_mod);
+    const probe4 = b.addExecutable(.{ .name = "probe_t4_drawlist", .root_module = probe4_mod });
+    b.installArtifact(probe4);
+
+    const probe4_run = b.addRunArtifact(probe4);
+    probe4_run.step.dependOn(b.getInstallStep());
+    b.step("t4", "跑 T4 DrawList 探针（圆角/边框/裁剪/混合 + 像素对账）").dependOn(&probe4_run.step);
+
+    // 一把梭：外壳层单测 + T3 离屏 + T4 DrawList，提交前跑这个
+    const check_step = b.step("check", "全量验收：外壳层单测 + T3 离屏 + T4 DrawList");
+    check_step.dependOn(&b.addRunArtifact(shell_tests).step);
+    check_step.dependOn(&smoke_run.step);
+    check_step.dependOn(&probe4_run.step);
 }
