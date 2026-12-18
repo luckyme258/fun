@@ -1,0 +1,518 @@
+// litehtml -> C ABI 适配器
+//
+// 这一层唯一的职责是「类型转换 + 回调转发」：
+//   litehtml 的 C++ 类接口  ->  zigfly_host 里的 C 函数指针
+// 不含任何绘制逻辑、不含任何内存布局假设。Zig 侧只需要实现 zigfly_host。
+//
+// 生命周期：
+//   zigfly_canvas_create 分配 zig_canvas（document_container 的子类）
+//   zigfly_doc_create    用 createFromString 建文档，持有 canvas 指针
+//   zigfly_doc_destroy   释放文档（canvas 由调用方另行销毁）
+#include "zigfly/canvas.h"
+
+#include <litehtml.h>
+
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace litehtml;
+
+namespace
+{
+    inline int32_t to_i(pixel_t v)
+    {
+        return static_cast<int32_t>(std::lround(v.value()));
+    }
+
+    inline zigfly_rect to_rect(const position& p)
+    {
+        return zigfly_rect{to_i(p.x), to_i(p.y), to_i(p.width), to_i(p.height)};
+    }
+
+    inline zigfly_color to_color(const web_color& c)
+    {
+        return zigfly_color{c.red, c.green, c.blue, c.alpha};
+    }
+
+    // litehtml 的裁剪是单链表（内层在前）。这里摊平成定长数组，交给渲染器逐层求交。
+    inline void fill_clip(const clipping* clip, zigfly_clip* out)
+    {
+        out->count = 0;
+        for (const clipping* c = clip; c != nullptr; c = c->parent())
+        {
+            if (out->count >= ZIGFLY_MAX_CLIP_DEPTH) break;
+            out->rects[out->count++] = to_rect(c->pos());
+        }
+    }
+
+    inline zigfly_edge to_edge(const border& b)
+    {
+        zigfly_edge e;
+        e.width = b.width.value();
+        e.style = static_cast<int32_t>(b.style);
+        e.color = to_color(b.color);
+        return e;
+    }
+
+    inline void fill_bg_layer(const background_layer& layer, zigfly_bg_layer* out)
+    {
+        out->border_box = to_rect(layer.border_box);
+        out->clip_box   = to_rect(layer.clip_box);
+        out->origin_box = to_rect(layer.origin_box);
+        out->repeat     = static_cast<int32_t>(layer.repeat);
+        out->is_root    = layer.is_root ? 1 : 0;
+    }
+} // namespace
+
+class zig_canvas final : public litehtml::document_container
+{
+  public:
+    explicit zig_canvas(const zigfly_host& h) :
+        m_host(h)
+    {
+    }
+
+    void set_viewport_size(int32_t w, int32_t h)
+    {
+        m_vw = w;
+        m_vh = h;
+    }
+
+    // ---- 字体 ----
+    litehtml::uint_ptr create_font(const litehtml::font_description& descr, const litehtml::document*,
+                                   litehtml::font_metrics* fm) override
+    {
+        if (!m_host.create_font) return 0;
+
+        zigfly_font_desc d;
+        d.family             = descr.family.c_str();
+        d.size               = descr.size.value();
+        d.style              = static_cast<int32_t>(descr.style);
+        d.weight             = descr.weight;
+        d.decoration_line    = descr.decoration_line;
+        d.decoration_color   = to_color(descr.decoration_color);
+        d.decoration_thickness = -1;
+
+        zigfly_font_metrics m;
+        std::memset(&m, 0, sizeof(m));
+        uintptr_t h = m_host.create_font(m_host.user, &d, &m);
+
+        fm->font_size   = pixel_t(m.font_size);
+        fm->height      = pixel_t(m.height);
+        fm->ascent      = pixel_t(m.ascent);
+        fm->descent     = pixel_t(m.descent);
+        fm->x_height    = pixel_t(m.x_height);
+        fm->ch_width    = pixel_t(m.ch_width);
+        fm->line_height = pixel_t(m.line_height);
+        fm->draw_spaces = m.draw_spaces != 0;
+        fm->sub_shift   = pixel_t(m.sub_shift);
+        fm->super_shift = pixel_t(m.super_shift);
+        return h;
+    }
+
+    void delete_font(litehtml::uint_ptr hFont) override
+    {
+        if (m_host.delete_font) m_host.delete_font(m_host.user, hFont);
+    }
+
+    pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override
+    {
+        if (!m_host.text_width) return pixel_t(0);
+        return pixel_t(m_host.text_width(m_host.user, text ? text : "", hFont));
+    }
+
+    // ---- 文字 ----
+    void draw_text(litehtml::uint_ptr, const char* text, const litehtml::draw_text_opt& opt) override
+    {
+        if (!m_host.draw_text || !text) return;
+        zigfly_clip clip;
+        fill_clip(opt.clip, &clip);
+        m_host.draw_text(m_host.user, text, opt.font, to_color(opt.color), to_rect(opt.pos), &clip);
+    }
+
+    // ---- 列表标记 ----
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker,
+                          const litehtml::clipping* clip) override
+    {
+        if (!m_host.draw_list_marker) return;
+        zigfly_list_marker m;
+        m.marker_type   = static_cast<int32_t>(marker.marker_type);
+        m.color         = to_color(marker.color);
+        m.pos           = to_rect(marker.pos);
+        m.index         = marker.index;
+        m.image_id      = marker.image_id.has_value() ? static_cast<uintptr_t>(*marker.image_id) : 0;
+        m.font          = marker.font;
+        zigfly_clip c;
+        fill_clip(clip, &c);
+        m_host.draw_list_marker(m_host.user, &m, &c);
+    }
+
+    // ---- 背景 ----
+    void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer, const litehtml::web_color& color,
+                         const litehtml::clipping* clip) override
+    {
+        if (!m_host.draw_solid_fill) return;
+        zigfly_bg_layer l;
+        fill_bg_layer(layer, &l);
+        zigfly_clip c;
+        fill_clip(clip, &c);
+        m_host.draw_solid_fill(m_host.user, &l, to_color(color), &c);
+    }
+
+    void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                              const litehtml::background_layer::linear_gradient& gradient,
+                              const litehtml::clipping* clip) override
+    {
+        std::vector<zigfly_stop> stops;
+        stops.reserve(gradient.color_points.size());
+        for (const auto& cp : gradient.color_points)
+            stops.push_back(zigfly_stop{cp.offset, to_color(cp.color)});
+
+        zigfly_gradient g{};
+        g.kind       = ZIGFLY_GRADIENT_LINEAR;
+        g.stop_count = static_cast<int32_t>(stops.size());
+        g.stops      = stops.empty() ? nullptr : stops.data();
+        g.ax         = gradient.start.x;
+        g.ay         = gradient.start.y;
+        g.bx         = gradient.end.x;
+        g.by         = gradient.end.y;
+
+        emit_gradient(&layer, &g, clip);
+    }
+
+    void draw_radial_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                              const litehtml::background_layer::radial_gradient& gradient,
+                              const litehtml::clipping* clip) override
+    {
+        std::vector<zigfly_stop> stops;
+        stops.reserve(gradient.color_points.size());
+        for (const auto& cp : gradient.color_points)
+            stops.push_back(zigfly_stop{cp.offset, to_color(cp.color)});
+
+        zigfly_gradient g{};
+        g.kind       = ZIGFLY_GRADIENT_RADIAL;
+        g.stop_count = static_cast<int32_t>(stops.size());
+        g.stops      = stops.empty() ? nullptr : stops.data();
+        g.cx         = gradient.position.x;
+        g.cy         = gradient.position.y;
+        g.rx         = gradient.radius.x;
+        g.ry         = gradient.radius.y;
+
+        emit_gradient(&layer, &g, clip);
+    }
+
+    void draw_conic_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
+                             const litehtml::background_layer::conic_gradient& gradient,
+                             const litehtml::clipping* clip) override
+    {
+        std::vector<zigfly_stop> stops;
+        stops.reserve(gradient.color_points.size());
+        for (const auto& cp : gradient.color_points)
+            stops.push_back(zigfly_stop{cp.offset, to_color(cp.color)});
+
+        zigfly_gradient g{};
+        g.kind       = ZIGFLY_GRADIENT_CONIC;
+        g.stop_count = static_cast<int32_t>(stops.size());
+        g.stops      = stops.empty() ? nullptr : stops.data();
+        g.cx         = gradient.position.x;
+        g.cy         = gradient.position.y;
+        g.rx         = gradient.radius;
+        g.ry         = gradient.angle;
+
+        emit_gradient(&layer, &g, clip);
+    }
+
+    // ---- 边框 ----
+    void draw_borders(litehtml::uint_ptr, const litehtml::borders& borders, const litehtml::position& draw_pos,
+                      bool root, const litehtml::clipping* clip) override
+    {
+        if (!m_host.draw_borders) return;
+
+        zigfly_borders b;
+        b.top    = to_edge(borders.top);
+        b.right  = to_edge(borders.right);
+        b.bottom = to_edge(borders.bottom);
+        b.left   = to_edge(borders.left);
+
+        const border_radiuses& r = borders.radius;
+        b.radius_tl_x = r.top_left_x.value();
+        b.radius_tl_y = r.top_left_y.value();
+        b.radius_tr_x = r.top_right_x.value();
+        b.radius_tr_y = r.top_right_y.value();
+        b.radius_br_x = r.bottom_right_x.value();
+        b.radius_br_y = r.bottom_right_y.value();
+        b.radius_bl_x = r.bottom_left_x.value();
+        b.radius_bl_y = r.bottom_left_y.value();
+
+        zigfly_clip c;
+        fill_clip(clip, &c);
+        m_host.draw_borders(m_host.user, &b, to_rect(draw_pos), root ? 1 : 0, &c);
+    }
+
+    // ---- 图片 ----
+    litehtml::uint_ptr load_image(const std::string& src, const std::string& baseurl, bool redraw_on_ready) override
+    {
+        if (!m_host.load_image) return 0;
+        return m_host.load_image(m_host.user, src.c_str(), baseurl.c_str(), redraw_on_ready ? 1 : 0);
+    }
+
+    void get_image_size(litehtml::uint_ptr image_id, litehtml::size& sz) override
+    {
+        int32_t w = 0, h = 0;
+        if (m_host.get_image_size) m_host.get_image_size(m_host.user, image_id, &w, &h);
+        sz.width  = pixel_t(w);
+        sz.height = pixel_t(h);
+    }
+
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer, litehtml::uint_ptr image_id,
+                    const litehtml::clipping* clip) override
+    {
+        if (!m_host.draw_image) return;
+        zigfly_bg_layer l;
+        fill_bg_layer(layer, &l);
+        zigfly_clip c;
+        fill_clip(clip, &c);
+        m_host.draw_image(m_host.user, &l, image_id, &c);
+    }
+
+    // ---- 表单小部件 ----
+    void draw_combobox_marker(litehtml::uint_ptr, const litehtml::position& pos, const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override
+    {
+        if (!m_host.draw_combobox_marker) return;
+        zigfly_clip c;
+        fill_clip(clip, &c);
+        m_host.draw_combobox_marker(m_host.user, to_rect(pos), to_color(color), &c);
+    }
+
+    void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position& pos, const litehtml::web_color& color,
+                              const litehtml::clipping* clip) override
+    {
+        if (!m_host.draw_checkbox_marker) return;
+        zigfly_clip c;
+        fill_clip(clip, &c);
+        m_host.draw_checkbox_marker(m_host.user, to_rect(pos), to_color(color), &c);
+    }
+
+    // ---- 环境 ----
+    pixel_t pt_to_px(float pt) const override
+    {
+        if (m_host.pt_to_px) return pixel_t(m_host.pt_to_px(m_host.user, pt));
+        return pixel_t(pt * 96.0f / 72.0f);
+    }
+
+    pixel_t get_default_font_size() const override
+    {
+        if (m_host.get_default_font_size) return pixel_t(m_host.get_default_font_size(m_host.user));
+        return pixel_t(16);
+    }
+
+    const char* get_default_font_name() const override
+    {
+        if (m_host.get_default_font_name) return m_host.get_default_font_name(m_host.user);
+        return "Segoe UI";
+    }
+
+    void get_viewport(litehtml::position& vp) const override
+    {
+        vp.x      = 0;
+        vp.y      = 0;
+        vp.width  = pixel_t(m_vw);
+        vp.height = pixel_t(m_vh);
+    }
+
+    void get_media_features(litehtml::media_features& media) const override
+    {
+        int32_t w = m_vw, h = m_vh, bits = 32, dpi = 96;
+        if (m_host.get_media_features)
+            m_host.get_media_features(m_host.user, &w, &h, &bits, &dpi);
+        media.type       = litehtml::media_type_screen;
+        media.width      = w;
+        media.height     = h;
+        media.color      = bits;
+        media.color_index = 0;
+        media.monochrome = 0;
+        media.resolution = dpi;
+    }
+
+    void get_language(std::string& language, std::string& culture) const override
+    {
+        char lang[32]    = {0};
+        char cultureBuf[32] = {0};
+        if (m_host.get_language)
+            m_host.get_language(m_host.user, lang, sizeof(lang), cultureBuf, sizeof(cultureBuf));
+        language = lang[0] ? lang : "zh";
+        culture  = cultureBuf[0] ? cultureBuf : "CN";
+    }
+
+    // ---- 文本处理 ----
+    void transform_text(std::string& text, litehtml::text_transform tt) override
+    {
+        if (!m_host.transform_text || text.empty()) return;
+        std::vector<char> buf(text.size() * 4 + 64);
+        int32_t n = m_host.transform_text(m_host.user, buf.data(), static_cast<int32_t>(buf.size()),
+                                          static_cast<int32_t>(tt));
+        if (n > 0 && static_cast<size_t>(n) < buf.size())
+        {
+            text.assign(buf.data(), static_cast<size_t>(n));
+        }
+    }
+
+    void import_css(std::string& text, const std::string& url, std::string& baseurl) override
+    {
+        if (!m_host.import_css) return;
+        std::vector<char> buf(256 * 1024);
+        int32_t n = m_host.import_css(m_host.user, buf.data(), static_cast<int32_t>(buf.size()), url.c_str(),
+                                      baseurl.c_str());
+        if (n > 0 && static_cast<size_t>(n) < buf.size())
+        {
+            text.assign(buf.data(), static_cast<size_t>(n));
+        }
+        (void)baseurl;
+    }
+
+    // ---- 壳与事件 ----
+    void set_caption(const char* caption) override
+    {
+        if (m_host.set_caption) m_host.set_caption(m_host.user, caption ? caption : "");
+    }
+
+    void set_base_url(const char* base_url) override
+    {
+        if (m_host.set_base_url) m_host.set_base_url(m_host.user, base_url ? base_url : "");
+    }
+
+    void link(const std::shared_ptr<litehtml::document>&, const litehtml::element::ptr&) override {}
+
+    void on_anchor_click(const char* url, const litehtml::element::ptr&) override
+    {
+        if (m_host.on_anchor_click) m_host.on_anchor_click(m_host.user, url ? url : "");
+    }
+
+    void on_mouse_event(const litehtml::element::ptr&, litehtml::mouse_event event) override
+    {
+        if (m_host.on_mouse_event) m_host.on_mouse_event(m_host.user, 0, static_cast<int32_t>(event));
+    }
+
+    void set_cursor(const char* cursor) override
+    {
+        if (m_host.set_cursor) m_host.set_cursor(m_host.user, cursor ? cursor : "");
+    }
+
+    litehtml::element::ptr create_element(const char* tag_name, const litehtml::string_map& attributes,
+                                          const std::shared_ptr<litehtml::document>&) override
+    {
+        if (!m_host.create_element) return nullptr;
+
+        std::vector<const char*> keys;
+        std::vector<const char*> vals;
+        keys.reserve(attributes.size());
+        vals.reserve(attributes.size());
+        for (const auto& kv : attributes)
+        {
+            keys.push_back(kv.first.c_str());
+            vals.push_back(kv.second.c_str());
+        }
+        int32_t made = m_host.create_element(m_host.user, tag_name ? tag_name : "",
+                                             keys.empty() ? nullptr : keys.data(),
+                                             vals.empty() ? nullptr : vals.data(),
+                                             static_cast<int32_t>(keys.size()));
+        return made ? litehtml::element::ptr() : nullptr; // 二期由宿主回传真实元素
+    }
+
+  private:
+    void emit_gradient(const litehtml::background_layer* layer, const zigfly_gradient* g,
+                       const litehtml::clipping* clip)
+    {
+        if (!m_host.draw_gradient) return;
+        zigfly_bg_layer l;
+        fill_bg_layer(*layer, &l);
+        zigfly_clip c;
+        fill_clip(clip, &c);
+        m_host.draw_gradient(m_host.user, &l, g, &c);
+    }
+
+    zigfly_host m_host;
+    int32_t     m_vw = 1024;
+    int32_t     m_vh = 768;
+};
+
+// ---------------------------------------------------------------------------
+// C ABI 实现
+// ---------------------------------------------------------------------------
+extern "C" {
+
+void* zigfly_canvas_create(const zigfly_host* host)
+{
+    if (!host) return nullptr;
+    return new zig_canvas(*host);
+}
+
+void zigfly_canvas_destroy(void* canvas)
+{
+    delete static_cast<zig_canvas*>(canvas);
+}
+
+void zigfly_canvas_set_viewport(void* canvas, int32_t width, int32_t height)
+{
+    if (!canvas) return;
+    static_cast<zig_canvas*>(canvas)->set_viewport_size(width, height);
+}
+
+void* zigfly_doc_create(void* canvas, const char* html, int32_t html_len)
+{
+    if (!canvas || !html) return nullptr;
+    std::string src(html, html_len > 0 ? static_cast<size_t>(html_len) : std::strlen(html));
+    auto doc = litehtml::document::createFromString(src, static_cast<zig_canvas*>(canvas));
+    if (!doc) return nullptr;
+    return new litehtml::document::ptr(doc);
+}
+
+void zigfly_doc_destroy(void* doc)
+{
+    delete static_cast<litehtml::document::ptr*>(doc);
+}
+
+// 注意：document::render() 的返回值是根渲染盒的内容高度，不含 <html>/<body> 外边距，
+// 不是页面总高。页面总高要用 document::height()。
+float zigfly_doc_render(void* doc, int32_t max_width)
+{
+    if (!doc) return 0.0f;
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    d->render(pixel_t(max_width));
+    return d->height().value();
+}
+
+float zigfly_doc_width(void* doc)
+{
+    if (!doc) return 0.0f;
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    return d->width().value();
+}
+
+void zigfly_doc_draw(void* doc, int32_t offset_x, int32_t offset_y, const zigfly_rect* clip)
+{
+    if (!doc) return;
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    if (clip)
+    {
+        litehtml::position pos(pixel_t(clip->x), pixel_t(clip->y), pixel_t(clip->w), pixel_t(clip->h));
+        d->draw(0, pixel_t(offset_x), pixel_t(offset_y), &pos);
+    }
+    else
+    {
+        d->draw(0, pixel_t(offset_x), pixel_t(offset_y), nullptr);
+    }
+}
+
+void zigfly_doc_set_viewport(void* doc, int32_t width, int32_t height)
+{
+    (void)doc;
+    (void)width;
+    (void)height;
+    // 视口变化通过 zigfly_canvas_set_viewport 生效，下次 render 会重新排版。
+}
+
+} // extern "C"
