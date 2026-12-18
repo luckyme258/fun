@@ -1,0 +1,347 @@
+//! D3D11 最小 COM 绑定（手写 extern，不用 @cImport —— 0.17.1 已移除它）。
+//!
+//! 来源：**移植自 MyZig（zcat）** `D:\codes\myzig\src\d3d11_backend\dx.zig`
+//! （自家代码，同样的 Zig 0.17.1，已在该机 AMD 老核显 + WARP 上实战验证）。
+//! 逐条差异：只保留 T3 用到的那部分槽位，交换链 / DXGI 工厂 / 采样器 / 混合态全部没搬
+//! （离屏路径不需要它们，等 T7 开窗口时再补回来）。
+//!
+//! 规矩（这条比代码重要）：**虚表槽位顺序必须与 mingw 的 d3d11.h 一致**，
+//! 未使用的槽位一律用 `*const anyopaque` 占位、绝不索引。少一个占位、错一个顺序，
+//! 表现都是访问违例，而且崩得毫无线索。
+
+const std = @import("std");
+
+pub const HRESULT = i32;
+pub const S_OK: HRESULT = 0;
+
+pub inline fn succeeded(hr: HRESULT) bool {
+    return hr >= 0;
+}
+
+pub const Guid = extern struct {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [8]u8,
+};
+
+// ---- 常量（数值取自 d3d11.h / dxgi.h / dxgiformat.h）----------------------
+pub const D3D11_SDK_VERSION: u32 = 7;
+pub const D3D_DRIVER_TYPE_HARDWARE: u32 = 1;
+pub const D3D_DRIVER_TYPE_WARP: u32 = 5;
+pub const D3D_FEATURE_LEVEL_10_0: u32 = 0xa000;
+pub const D3D_FEATURE_LEVEL_10_1: u32 = 0xa100;
+pub const D3D_FEATURE_LEVEL_11_0: u32 = 0xb000;
+
+pub const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28;
+pub const DXGI_FORMAT_R32G32_FLOAT: u32 = 16;
+pub const DXGI_FORMAT_R32G32B32A32_FLOAT: u32 = 2;
+
+pub const D3D11_USAGE_DEFAULT: u32 = 0;
+pub const D3D11_USAGE_IMMUTABLE: u32 = 1;
+pub const D3D11_USAGE_DYNAMIC: u32 = 2;
+pub const D3D11_USAGE_STAGING: u32 = 3;
+
+pub const D3D11_BIND_VERTEX_BUFFER: u32 = 0x1;
+pub const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
+
+pub const D3D11_CPU_ACCESS_WRITE: u32 = 0x10000;
+pub const D3D11_CPU_ACCESS_READ: u32 = 0x20000;
+
+pub const D3D11_MAP_READ: u32 = 1;
+pub const D3D11_MAP_WRITE_DISCARD: u32 = 4;
+
+pub const D3D11_INPUT_PER_VERTEX_DATA: u32 = 0;
+pub const D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST: u32 = 4;
+
+pub const FILL_SOLID: u32 = 3;
+pub const CULL_NONE: u32 = 1;
+
+// ---- 结构体 -------------------------------------------------------------
+pub const Texture2DDesc = extern struct {
+    width: u32,
+    height: u32,
+    mip_levels: u32,
+    array_size: u32,
+    format: u32,
+    sample_count: u32,
+    sample_quality: u32,
+    usage: u32,
+    bind_flags: u32,
+    cpu_access_flags: u32,
+    misc_flags: u32,
+};
+
+pub const SubresourceData = extern struct {
+    sys_mem: ?*const anyopaque,
+    sys_mem_pitch: u32,
+    sys_mem_slice_pitch: u32,
+};
+
+pub const MappedSubresource = extern struct {
+    data: ?*anyopaque,
+    row_pitch: u32,
+    depth_pitch: u32,
+};
+
+pub const Viewport = extern struct {
+    top_left_x: f32,
+    top_left_y: f32,
+    width: f32,
+    height: f32,
+    min_depth: f32,
+    max_depth: f32,
+};
+
+pub const BufferDesc = extern struct {
+    byte_width: u32,
+    usage: u32,
+    bind_flags: u32,
+    cpu_access_flags: u32,
+    misc_flags: u32,
+    structure_byte_stride: u32,
+};
+
+pub const InputElementDesc = extern struct {
+    semantic_name: [*:0]const u8,
+    semantic_index: u32,
+    format: u32,
+    input_slot: u32,
+    aligned_byte_offset: u32,
+    input_slot_class: u32,
+    instance_data_step_rate: u32,
+};
+
+pub const RasterizerDesc = extern struct {
+    fill_mode: u32,
+    cull_mode: u32,
+    front_counter_clockwise: i32,
+    depth_bias: i32,
+    depth_bias_clamp: f32,
+    slope_scaled_depth_bias: f32,
+    depth_clip_enable: i32,
+    scissor_enable: i32,
+    multisample_enable: i32,
+    antialiased_line_enable: i32,
+};
+
+// ---- 接口 ---------------------------------------------------------------
+pub const Blob = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*Blob) callconv(.winapi) u32,
+        GetBufferPointer: *const fn (*Blob) callconv(.winapi) *anyopaque,
+        GetBufferSize: *const fn (*Blob) callconv(.winapi) usize,
+    };
+    pub fn ptr(self: *Blob) *anyopaque {
+        return self.vtbl.GetBufferPointer(self);
+    }
+    pub fn len(self: *Blob) usize {
+        return self.vtbl.GetBufferSize(self);
+    }
+    pub fn release(self: *Blob) void {
+        _ = self.vtbl.Release(self);
+    }
+};
+
+/// 只当句柄持有、只需要 Release 的对象
+pub const Buffer = extern struct { vtbl: *const *const anyopaque };
+pub const Texture2D = extern struct { vtbl: *const *const anyopaque };
+pub const VertexShader = extern struct { vtbl: *const *const anyopaque };
+pub const PixelShader = extern struct { vtbl: *const *const anyopaque };
+pub const InputLayout = extern struct { vtbl: *const *const anyopaque };
+pub const RasterizerState = extern struct { vtbl: *const *const anyopaque };
+
+pub const RenderTargetView = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*RenderTargetView) callconv(.winapi) u32,
+        GetDevice: *const anyopaque,
+        GetPrivateData: *const anyopaque,
+        SetPrivateData: *const anyopaque,
+        SetPrivateDataInterface: *const anyopaque,
+        GetResource: *const anyopaque,
+        GetDesc: *const anyopaque,
+    };
+    pub fn release(self: *RenderTargetView) void {
+        _ = self.vtbl.Release(self);
+    }
+};
+
+/// ID3D11Device（槽位 0..40，只填我们用到的）
+pub const Device = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*Device) callconv(.winapi) u32,
+        CreateBuffer: *const fn (*Device, *const BufferDesc, ?*const SubresourceData, *?*Buffer) callconv(.winapi) HRESULT, // 3
+        CreateTexture1D: *const anyopaque,
+        CreateTexture2D: *const fn (*Device, *const Texture2DDesc, ?*const SubresourceData, *?*Texture2D) callconv(.winapi) HRESULT, // 5
+        CreateTexture3D: *const anyopaque,
+        CreateShaderResourceView: *const anyopaque,
+        CreateUnorderedAccessView: *const anyopaque,
+        CreateRenderTargetView: *const fn (*Device, ?*anyopaque, ?*const anyopaque, *?*RenderTargetView) callconv(.winapi) HRESULT, // 9
+        CreateDepthStencilView: *const anyopaque,
+        CreateInputLayout: *const fn (*Device, [*]const InputElementDesc, u32, *const anyopaque, usize, *?*InputLayout) callconv(.winapi) HRESULT, // 11
+        CreateVertexShader: *const fn (*Device, *const anyopaque, usize, ?*anyopaque, *?*VertexShader) callconv(.winapi) HRESULT, // 12
+        CreateGeometryShader: *const anyopaque,
+        CreateGeometryShaderWithStreamOutput: *const anyopaque,
+        CreatePixelShader: *const fn (*Device, *const anyopaque, usize, ?*anyopaque, *?*PixelShader) callconv(.winapi) HRESULT, // 15
+        CreateHullShader: *const anyopaque,
+        CreateDomainShader: *const anyopaque,
+        CreateComputeShader: *const anyopaque,
+        CreateClassLinkage: *const anyopaque,
+        CreateBlendState: *const anyopaque,
+        CreateDepthStencilState: *const anyopaque,
+        CreateRasterizerState: *const fn (*Device, *const RasterizerDesc, *?*RasterizerState) callconv(.winapi) HRESULT, // 22
+        CreateSamplerState: *const anyopaque,
+        CreateQuery: *const anyopaque,
+        CreatePredicate: *const anyopaque,
+        CreateCounter: *const anyopaque,
+        CreateDeferredContext: *const anyopaque,
+        OpenSharedResource: *const anyopaque,
+        CheckFormatSupport: *const anyopaque,
+        CheckMultisampleQualityLevels: *const anyopaque,
+        CheckCounterInfo: *const anyopaque,
+        CheckCounter: *const anyopaque,
+        CheckFeatureSupport: *const anyopaque,
+        GetPrivateData: *const anyopaque,
+        SetPrivateData: *const anyopaque,
+        SetPrivateDataInterface: *const anyopaque,
+        GetFeatureLevel: *const anyopaque,
+        GetCreationFlags: *const anyopaque,
+        GetDeviceRemovedReason: *const anyopaque,
+        GetImmediateContext: *const fn (*Device, *?*Context) callconv(.winapi) void, // 40
+    };
+    pub fn release(self: *Device) void {
+        _ = self.vtbl.Release(self);
+    }
+};
+
+/// ID3D11DeviceContext（槽位 0..50，只填我们用到的）
+pub const Context = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*Context) callconv(.winapi) u32,
+        GetDevice: *const anyopaque,
+        GetPrivateData: *const anyopaque,
+        SetPrivateData: *const anyopaque,
+        SetPrivateDataInterface: *const anyopaque,
+        VSSetConstantBuffers: *const anyopaque, // 7
+        PSSetShaderResources: *const anyopaque, // 8
+        PSSetShader: *const fn (*Context, ?*PixelShader, ?*const ?*anyopaque, u32) callconv(.winapi) void, // 9
+        PSSetSamplers: *const anyopaque, // 10
+        VSSetShader: *const fn (*Context, ?*VertexShader, ?*const ?*anyopaque, u32) callconv(.winapi) void, // 11
+        DrawIndexed: *const anyopaque,
+        Draw: *const fn (*Context, u32, u32) callconv(.winapi) void, // 13
+        Map: *const fn (*Context, *anyopaque, u32, u32, u32, *MappedSubresource) callconv(.winapi) HRESULT, // 14
+        UnMap: *const fn (*Context, *anyopaque, u32) callconv(.winapi) void, // 15
+        PSSetConstantBuffers: *const anyopaque, // 16
+        IASetInputLayout: *const fn (*Context, ?*InputLayout) callconv(.winapi) void, // 17
+        IASetVertexBuffers: *const fn (*Context, u32, u32, *const ?*Buffer, *const u32, *const u32) callconv(.winapi) void, // 18
+        IASetIndexBuffer: *const anyopaque,
+        DrawIndexedInstanced: *const anyopaque,
+        DrawInstanced: *const anyopaque,
+        GSSetConstantBuffers: *const anyopaque,
+        GSSetShader: *const anyopaque,
+        IASetPrimitiveTopology: *const fn (*Context, u32) callconv(.winapi) void, // 24
+        VSSetShaderResources: *const anyopaque,
+        VSSetSamplers: *const anyopaque,
+        Begin: *const anyopaque,
+        End: *const anyopaque,
+        GetData: *const anyopaque,
+        SetPredication: *const anyopaque,
+        GSSetShaderResources: *const anyopaque,
+        GSSetSamplers: *const anyopaque,
+        OMSetRenderTargets: *const fn (*Context, u32, ?*const ?*RenderTargetView, ?*anyopaque) callconv(.winapi) void, // 33
+        OMSetRenderTargetsAndUnorderedAccessViews: *const anyopaque,
+        OMSetBlendState: *const fn (*Context, ?*anyopaque, ?*const [4]f32, u32) callconv(.winapi) void, // 35
+        OMSetDepthStencilState: *const anyopaque,
+        SOSetTargets: *const anyopaque,
+        DrawAuto: *const anyopaque,
+        DrawIndexedInstancedIndirect: *const anyopaque,
+        DrawInstancedIndirect: *const anyopaque,
+        Dispatch: *const anyopaque,
+        DispatchIndirect: *const anyopaque,
+        RSSetState: *const fn (*Context, ?*RasterizerState) callconv(.winapi) void, // 43
+        RSSetViewports: *const fn (*Context, u32, *const Viewport) callconv(.winapi) void, // 44
+        RSSetScissorRects: *const anyopaque,
+        CopySubresourceRegion: *const anyopaque,
+        CopyResource: *const fn (*Context, *anyopaque, *anyopaque) callconv(.winapi) void, // 47
+        UpdateSubresource: *const anyopaque,
+        CopyStructureCount: *const anyopaque,
+        ClearRenderTargetView: *const fn (*Context, *RenderTargetView, *const [4]f32) callconv(.winapi) void, // 50
+    };
+    pub fn release(self: *Context) void {
+        _ = self.vtbl.Release(self);
+    }
+};
+
+// ---- DLL 入口 -----------------------------------------------------------
+pub extern "d3d11" fn D3D11CreateDevice(
+    adapter: ?*anyopaque,
+    driver_type: u32,
+    software: ?*anyopaque,
+    flags: u32,
+    feature_levels: ?[*]const u32,
+    num_feature_levels: u32,
+    sdk_version: u32,
+    out_device: *?*Device,
+    out_feature_level: ?*u32,
+    out_context: *?*Context,
+) callconv(.winapi) HRESULT;
+
+pub extern "d3dcompiler_47" fn D3DCompile(
+    src_data: *const anyopaque,
+    src_size: usize,
+    src_name: ?[*:0]const u8,
+    defines: ?*const anyopaque,
+    include: ?*anyopaque,
+    entrypoint: [*:0]const u8,
+    target: [*:0]const u8,
+    flags1: u32,
+    flags2: u32,
+    out_code: *?*Blob,
+    out_error: *?*Blob,
+) callconv(.winapi) HRESULT;
+
+/// 通用 IUnknown::Release（只当句柄持有的 COM 对象用）
+pub fn releaseUnknown(obj: *anyopaque) void {
+    const vtbl: *const *const IUnknownVtbl = @ptrCast(@alignCast(obj));
+    _ = vtbl.*.Release(obj);
+}
+
+const IUnknownVtbl = extern struct {
+    QueryInterface: *const anyopaque,
+    AddRef: *const anyopaque,
+    Release: *const fn (*anyopaque) callconv(.winapi) u32,
+};
+
+/// 编译一段 HLSL。失败时把编译器给的错误原文打出来（别自己猜为什么失败）。
+pub fn compileBlob(src: []const u8, entry: [*:0]const u8, profile: [*:0]const u8) ?*Blob {
+    var code: ?*Blob = null;
+    var err: ?*Blob = null;
+    const hr = D3DCompile(src.ptr, src.len, null, null, null, entry, profile, 0, 0, &code, &err);
+    if (!succeeded(hr) or code == null) {
+        if (err) |e| {
+            std.debug.print("[dx] shader {s} 编译失败: {s}\n", .{
+                entry,
+                @as([*:0]const u8, @ptrCast(e.ptr())),
+            });
+            e.release();
+        } else {
+            std.debug.print("[dx] shader {s} 编译失败，hr=0x{X:0>8}（无错误信息）\n", .{ entry, @as(u32, @bitCast(hr)) });
+        }
+        if (code) |c| c.release();
+        return null;
+    }
+    if (err) |e| e.release();
+    return code;
+}

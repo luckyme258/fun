@@ -32,4 +32,25 @@ pub fn build(b: *std.Build) void {
     const shell_tests = b.addTest(.{ .root_module = shell_mod });
     const test_step = b.step("test", "跑外壳层单测");
     test_step.dependOn(&b.addRunArtifact(shell_tests).step);
+
+    // T3 探针：D3D11 离屏渲染 → 读回 → 像素对账 → 存 BMP。
+    // 依赖系统 d3d11.dll / d3dcompiler_47.dll（Windows 自带），不打包、不需要 SDK。
+    const smoke_mod = b.createModule(.{
+        .root_source_file = b.path("test/smoke_d3d11.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    // 探针在 test/ 下，Zig 不允许越过模块根往外 import，所以把 gfx 变成一个具名模块
+    const gfx_mod = b.createModule(.{
+        .root_source_file = b.path("src/gfx/offscreen.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    smoke_mod.addImport("gfx", gfx_mod);
+    const smoke = b.addExecutable(.{ .name = "smoke_d3d11", .root_module = smoke_mod });
+    b.installArtifact(smoke);
+
+    const smoke_run = b.addRunArtifact(smoke);
+    smoke_run.step.dependOn(b.getInstallStep());
+    b.step("smoke", "跑 D3D11 离屏探针（出 BMP + 像素对账）").dependOn(&smoke_run.step);
 }

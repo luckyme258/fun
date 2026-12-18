@@ -14,6 +14,8 @@
 ### 解析与脚本（开源库，静态链接直接调用）
 
 > ⚠️ **版本前提（2026-12-18 实测修正）**：本机 `zig 0.17.1` 已**移除 `@cImport`**（`error: invalid builtin function: '@cImport'`），`zig translate-c` 仍在。文档中所有"经 `@cImport` 调用 C 头"的说法，实际落地方式都是二选一：① 先 `zig translate-c` 生成 `.zig` 绑定再 `@import`；② 只手写用到的那几十个 `extern` 声明与 `GUID` 常量。已实测的替代路径见 `docs/壳层移植与来源清单.md` 末节。
+>
+> 同一版本另外两处会直接编不过的删除（T3 实测踩到）：`std.heap.GeneralPurposeAllocator` 已移除（用 `page_allocator` / 新的分配器）；`std.fs.cwd()` 已移除（文件系统改为 `std.Io.Dir` + `Io` 实例，或直接调 `CreateFileW`）。
 
 | 模块 | 选用 | 语言 / 协议 | 说明 |
 |---|---|---|---|
@@ -99,6 +101,22 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 - 准备 WARP（软件光栅）回退路径，兼容老驱动；
 - 真正的性能瓶颈在 CPU（JS 执行、样式计算、布局），解析与 JS 直接复用 C 库原生性能。
 
+## 实施进度（按任务号）
+
+任务拆成 T1–T7，逐块落地、每块都要有可跑的验收数字。
+
+| 任务 | 内容 | 状态 |
+|---|---|---|
+| T1 | litehtml 适配层（纯 C ABI + 30 个虚函数转发） | ✅ 完成，`docs/T1-适配层说明.md` |
+| T3 | D3D11 离屏渲染器（设备/RT/清屏/矩形/读回） | ✅ 完成，硬件驱动 feature_level 11_0，6/6 像素探针命中，`docs/T3-离屏渲染说明.md` |
+| T2 | DirectWrite 字体层（真实字体度量） | 待做 |
+| T4 | DrawList + 2D 光栅原语（圆角/边框/裁剪栈） | 待做 |
+| T5 | 图片支持（WIC + `draw_image` + 背景语义） | 待做 |
+| T6 | 事件分发与增量重排（脏矩形） | 待做 |
+| T7 | 窗口壳（Win32 窗口 + 地址栏 + 导航） | 待做 |
+
+跑法：`zig build test`（外壳层单测 10/10）、`zig build smoke`（D3D11 离屏探针，出 `zig-out\t3_offscreen.bmp` + 像素对账）。
+
 ## 里程碑（草案）
 
 1. **骨架**：`build.zig` + Win32 窗口 + D3D11 清屏渲染，跑通 Zig 调 D3D11。
@@ -139,8 +157,10 @@ zigfly/
 ├─ include/zigfly/canvas.h     # T1：litehtml 适配的纯 C ABI（32 个回调）
 ├─ src/
 │  ├─ platform/                # litehtml document_container 适配器（C++）
+│  ├─ gfx/                     # T3：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig）
 │  └─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
-├─ docs/                       # 接入验证报告、T1 说明、壳层来源清单
+├─ test/                       # smoke_litehtml.cpp / smoke_adapter.c / smoke_d3d11.zig
+├─ docs/                       # 接入验证报告、T1 说明、T3 说明、壳层来源清单
 └─ build/
 ```
 
