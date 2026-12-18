@@ -1,7 +1,7 @@
 # 待办 / 工单
 
 状态取值：`待开工` · `进行中` · `阻塞` · `待复验` · `已完成`
-最后更新：2026-12-18
+最后更新：2026-12-19
 
 ## 状态总览
 
@@ -10,8 +10,13 @@
 | T7-A | litehtml 落到 `third_party` 并接进 `zig build check` | P0 | 已完成 | — |
 | T7-B | 真窗口 + DXGI swapchain + 事件驱动脏区 | P0 | 待开工 | T7-A |
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 待开工 | T7-B |
+| T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 待开工 | T7-A |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun` | P2 | 阻塞（等接口稳定） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 待复验 | — |
+
+> T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
+> 不先把「改树 + 重排」验干净，JS 绑定层无从下手。详见 `docs/T7-JS支持路线评估.md`。
+
 
 ---
 
@@ -95,6 +100,48 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ---
 
+## T7-D　可变树验证（改节点 + 重排，像素对账）
+
+**状态**：待开工　**优先级**：P0　**前置**：T7-A
+**背景**：`docs/T7-JS支持路线评估.md` 实测证明整页重建 16–189 ms 不可行，
+但同一棵树纯重排只要 0.81 / 5.28 / 20.50 ms（S/M/L）。litehtml 的 `element` 公开了
+`appendChild` / `removeChild` / `set_attr` / `apply_stylesheet`，`document` 有 `render_if_needed`
+与 `layout_generation`，所以「JS 改 DOM → 改树 → 重排」这条路（A′）有地基。
+**但这个地基目前只是读头文件推出来的，没验过。**
+
+### 动作
+
+1. 扩 `include/zigfly/canvas.h` 与适配层：暴露最小的改树面——按索引/路径取节点、
+   读 `get_attr`、写 `set_attr`、`appendChild`、`removeChild`、改文本节点内容。
+2. 新增探针 `test/probe_t7d_mutate.c`（或 .cpp，改文本需要 `el_text`），四组用例：
+   - ①改文本节点 ②改 `style` 属性 ③`appendChild` 新节点 ④`removeChild` 已有节点
+3. 每组都要做两件事：**测单次重排耗时** + **像素对账**（改动前/后各 draw 一帧到内存位图，比差异）。
+
+### 不做
+
+- 不在这一层做增量重排（局部脏区重排）。litehtml 只支持整棵树重排，
+  这一层先把「改对了没有」验清楚，性能优化留到接上 JS 之后按真实场景再谈。
+- 不引 libdom，不换 layout。
+
+### 验收（必须程序自证，不许看日志推断）
+
+- 改文本：像素差异只出现在该文本所在矩形内，其余区域**逐字节相等**。
+- 改 style：`background` 变化后，对应矩形颜色真的变了；`font-size` 变化后，**页高随之变化**。
+- `appendChild`：页高**增加**，且新节点的文字出现在 draw 回调里。
+- `removeChild`：页高**减少**，且被删节点的文字不再出现在 draw 回调里。
+- 四组各自的重排耗时打出来，和 T7-C 的「仅重排」参照值同档。
+- 关掉 `render_if_needed` 的缓存路径再跑一遍，确认结果一致（防止「测的是缓存命中」）。
+
+### 风险
+
+- `el_text` 的 `set_text` 在头文件里没有公开声明（`el_text.h` 只有 `get_text`），
+  可能要走 `element` 的其他入口或直接改 `m_text` 后手动失效。这是**本工单最大的未知**，
+  先读 `el_text.cpp` / `element.cpp` 的真实实现，再决定要不要给 litehtml 打一个最小补丁
+  （若打补丁，记进 `third_party/litehtml/SOURCE.txt`）。
+- 改树后 litehtml 的失效跟踪是否覆盖「文本内容变化」，必须实测，不能假设。
+
+---
+
 ## T8　C ABI 与命名空间改名 `zigfly` → `fun`
 
 **状态**：**阻塞**　**优先级**：P2
@@ -164,3 +211,6 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 - T1 适配层、T2 字体层、T3 离屏渲染、T4 DrawList、T5 图片、T6 脏矩形——全部 ✅，`zig build check` 全绿，HEAD `86d5a84`。
 - 2026-12-18：GitHub 仓库 `luckyme258/zigfly` → `luckyme258/fun`。仓库内代码零改动，仅本地 remote 切换；旧地址 301 重定向已验证。
 - 2026-12-19：T7-A 完成——litehtml 固定进 `third_party` 并接进 `zig build check`，`build_probe.bat` 删除。
+- 2026-12-19：JS 路线评估完成（不是工单，是 T7-D 的前置论证）——新增探针 `test/probe_t7c_rebuild.c`
+  与 `zig build t7c`，实测整页重建 ReleaseSmall 下 16.25 / 53.63 / 189.40 ms（S/M/L），否决 A 方案；
+  同时确认 litehtml 的树可变，改走 A′。结论落档 `docs/T7-JS支持路线评估.md`。

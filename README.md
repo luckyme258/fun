@@ -116,11 +116,13 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T7-A | litehtml 进主构建（源码固定进 `third_party` + 静态库 + 纯 C 探针） | ✅ 完成，`zig build adapter` 出 `RESULT: OK`（text=51 / fill=2 / border=5 / marker=2 / fonts=5），`docs/TODO.md` |
 | T7-B | 真窗口 + DXGI swapchain + 事件驱动脏区 | 待做（`docs/TODO.md`） |
 | T7-C | 真页面上屏 + 导航与地址栏 | 待做（`docs/TODO.md`） |
+| T7-D | 可变树验证（改节点 + 重排 + 像素对账） | 待做（`docs/TODO.md`）——JS 接入的前置 |
+| — | JS 路线评估：整页重建到底多贵 | ✅ 完成，ReleaseSmall 实测 16.25 / 53.63 / 189.40 ms（S/M/L = 2.8/11.5/41.9 KB），**否决整页重建**；同时确认 litehtml 的树可变（`appendChild`/`set_attr`/`render_if_needed`），改走「改树 + 重排」= 0.81 / 5.28 / 20.50 ms。详见 `docs/T7-JS支持路线评估.md` |
 
 跑法：`zig build check`（一把梭：外壳层单测 10/10 + 脏矩形单测 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK`；热缓存 7.12 秒跑完）。
-单跑分别是 `zig build test` / `zig build adapter` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`，并打印 240p/720p/1080p 三段全量 vs 增量的耗时）。
+单跑分别是 `zig build test` / `zig build adapter` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`，并打印 240p/720p/1080p 三段全量 vs 增量的耗时）/ `zig build t7c`（整页重建分段计时，加 `-Drelease=true` 看出货形态）。
 
-待办与工单统一记在 **`docs/TODO.md`**（T7-A 已完成、T7-B/C 待开工、T8 改名阻塞、T9 待复验）。
+待办与工单统一记在 **`docs/TODO.md`**（T7-A 已完成、T7-B/C 待开工、T7-D 待开工、T8 改名阻塞、T9 待复验）。
 
 ## 里程碑（草案）
 
@@ -166,7 +168,7 @@ zigfly/
 │  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
 │  └─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
 ├─ test/                       # smoke_*.{c,cpp,zig} / probe_t4_drawlist.zig / probe_t2_text.zig / probe_t5_image.zig / probe_t6_damage.zig / fixtures（JPEG 夹具 + 生成脚本）
-└─ docs/                       # 接入验证报告、T1–T6 说明、壳层来源清单、TODO.md（待办工单）
+└─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、壳层来源清单、TODO.md（待办工单）
 ```
 
 ## 许可证

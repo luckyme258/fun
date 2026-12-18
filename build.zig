@@ -233,4 +233,41 @@ pub fn build(b: *std.Build) void {
     adapter_run.step.dependOn(b.getInstallStep());
     b.step("adapter", "T7-A：litehtml 适配层 C ABI 探针（纯 C 驱动）").dependOn(&adapter_run.step);
     check_step.dependOn(&adapter_run.step);
+
+    // ------------------------------------------------------------------
+    // T7-C 决策探针：整页重建（解析 + 排版 + 遍历绘制）到底多贵
+    //
+    // 接 JS 的前置问题——litehtml 的树不是 W3C DOM，JS 改 DOM 只能整页重建。
+    // 这条路线成不成立，全看一次重建的 p95 落在 10ms / 50ms 哪一侧。
+    // 这个探针只测量，不进 check（耗时几十秒，且不参与回归）。
+    // ------------------------------------------------------------------
+    const probe7c_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+    });
+    probe7c_mod.link_libc = true;
+    probe7c_mod.link_libcpp = true;
+    probe7c_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe7c_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe7c_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7c_mod.addCSourceFiles(.{
+        .root = b.path("test"),
+        .files = &.{"probe_t7c_rebuild.c"},
+        .flags = &.{ "-std=c11" },
+    });
+    probe7c_mod.linkLibrary(litehtml_lib);
+
+    const probe7c_exe = b.addExecutable(.{
+        .name = "probe_t7c_rebuild",
+        .root_module = probe7c_mod,
+    });
+    b.installArtifact(probe7c_exe);
+
+    const probe7c_run = b.addRunArtifact(probe7c_exe);
+    probe7c_run.step.dependOn(b.getInstallStep());
+    b.step("t7c", "T7-C：整页重建耗时实测（create/render/draw 分段计时）").dependOn(&probe7c_run.step);
 }
