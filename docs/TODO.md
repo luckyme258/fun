@@ -12,7 +12,7 @@
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 待开工 | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
-| T7-E | QuickJS 接入 + 最小 DOM 绑定（headless 可验收） | P0 | 待开工 | T7-D |
+| T7-E | QuickJS 接入 + 最小 DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 待开工 | T7-D |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**17 文件 337 行，见本节强制重启点**） | P2 | 阻塞（等接口稳定） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 待复验 | — |
 
@@ -195,6 +195,32 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 **状态**：待开工　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
+
+### 落地依据（2026-12-19 实测，详见 `docs/T7-JS与DOM-资产盘点与路线.md`）
+
+**实现规格：`docs/T7-E-DOM绑定规格.md`（待评审）**。该文定死了对象模型（瘦包装、不做镜像）、
+接口三档（必须有 / 可空实现 / 明确不做）、11 条语义约定、事件模型、几何缓存、C ABI 新增声明，以及
+React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表、`querySelectorAll` 支持档位、事件对象继承链。
+
+- **目标不是"支持 JavaScript"，是 G1+G2 = 4,504 条 WPT 断言过 90%**：
+  `dom/nodes` 3,356 + `dom/events` 706 + `dom/collections` 174 + `dom/traversal` 268。
+- `dom/ranges` 956 条后置（富文本编辑器专用）。全量 9,284 条不现实。
+- 数据来源：MDN BCD 8.1.14（1,147 接口 / 10,626 条目，60 个核心接口 2,065 条）+ WPT 稀疏检出（1,271 页 / 2,733 用例 / 9,284 断言）。
+- 哨兵选 React 18.2（淘宝在用）+ Vue 3.5（时序更严），不追 React 19.3。
+- **不需要影子树**：litehtml 元素树即 DOM 形状（`parent()`/`children()`，`el_text` 持完整 `m_text`）。
+- **BOM 不在上述数据里**，`navigator.userAgent` / `setTimeout` / `location` 需另拉 `html/webappapis/`；UA 优先级高于多数断言（站点据此判断浏览器身份）。
+
+### 已有资产（不用造）
+
+`third_party/quickjs`、`third_party/zig-quickjs-ng`（已打 0.17.1 补丁）、`element::get_placement()`、`element::css()`、
+`document::create_element()`、`document::get_over_element()`、T2/T3/T4/T5/T6 全套渲染与图片解码、`zig build t7site` 探针。
+
+### 要补的四处接线
+
+1. `build.zig` 挂 quickjs（当前 0 处引用）。
+2. `src/js/bridge.zig`：JS 对象 ↔ litehtml 树（核心）。
+3. `canvas.h` 补 3 个导出：`node_rect` / `node_style` / `node_create`；几何读数按 `layout_generation` 缓存，否则每次读吃 6 ms 重排。
+4. 精简 testharness（在 QuickJS 里实现 `test()`/`assert_*`），否则 4,504 条没法自动化对账。
 
 ### 动作
 

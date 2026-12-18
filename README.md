@@ -120,7 +120,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T7-C | 真页面上屏 + 导航与地址栏 | 待做（`docs/TODO.md`） |
 | — | JS 路线评估：整页重建到底多贵 | ✅ 完成，ReleaseSmall 实测 16.25 / 53.63 / 189.40 ms（S/M/L = 2.8/11.5/41.9 KB），**否决整页重建**；同时确认 litehtml 的树可变（`appendChild`/`set_attr`/`render_if_needed`），改走「改树 + 重排」= 0.81 / 5.28 / 20.50 ms。详见 `docs/T7-JS支持路线评估.md` |
 | T7-D | 可变树验证（改节点 + 重排 + 指令对账） | ✅ 完成，34/34 断言 PASS。改属性 0.13 ms、改结构 6 ms（渲染树重建固定税）、重排 4–5.9 ms；6.4 KB 页面单次改动 ≈4.9–11.9 ms，对照整页重建 ≈24 ms。上游零改动，`docs/T7-D-可变树验证.md` |
-| T7-E | QuickJS 接入 + 最小 DOM 绑定 | 待做（`docs/TODO.md`） |
+| T7-E | QuickJS 接入 + 最小 DOM 绑定 | 待做。**路线已定**：目标 G1+G2 = 4,504 条 WPT 断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268），哨兵 React 18.2 / Vue 3.5；quickjs 与 litehtml 元素树均已就位，**不需要影子树**。`docs/T7-JS与DOM-资产盘点与路线.md` |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml） | ✅ 完成，`onlyeuro`（Shopify，内联 CSS 后 871.7 KB）首屏 **≈441 ms**（建树 424 ms / 布局 13.2 ms / 绘制 3.8 ms），页高 5,765 px，522 条文字指令；删 CSS 后页高 30,499 px（**CSS 压缩 5.3×**，flex/grid 生效）。**纠正**：litehtml 其实支持 `var()`（最小样例像素精确）。真实短板是**适配层没接图片**（`image_id` 恒 0）。`docs/T7-SITE-真实站点体检.md` |
 
 跑法：`zig build check`（一把梭：外壳层单测 10/10 + 脏矩形单测 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK`；热缓存 7.12 秒跑完）。
@@ -172,7 +172,7 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 │  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
 │  └─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
 ├─ test/                       # smoke_*.{c,cpp,zig} / probe_t4_drawlist.zig / probe_t2_text.zig / probe_t5_image.zig / probe_t6_damage.zig / fixtures（JPEG 夹具 + 生成脚本）
-└─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、T7-D 可变树验证、T7-S 真实站点体检、壳层来源清单、TODO.md（待办工单）
+└─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、T7-D 可变树验证、T7-S 真实站点体检、T7-JS与DOM 资产盘点与路线、T7-E DOM 绑定规格、壳层来源清单、TODO.md（待办工单）
 ```
 
 ## 许可证
