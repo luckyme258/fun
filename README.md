@@ -17,11 +17,13 @@
 |---|---|---|---|
 | HTML5 解析 + DOM 树 + CSS 语法解析 + URL/编码 | **Lexbor**（`ref/lexbor`） | C / Apache-2.0 | 一套覆盖解析侧全部需求 |
 | JS 引擎 | **QuickJS-NG**（`ref/quickjs`） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
+| QuickJS 的 Zig 构建 + 绑定 | **mitchellh/zig-quickjs-ng**（上游 URL 依赖） | Zig / MIT | 提供 Zig 模块 `quickjs`（`Runtime`/`Context`/`eval` 等，覆盖约 95% API）并自动链接 quickjs-ng，替代手工写构建胶水 |
 | CSS 层叠 / 计算样式 / 选择器匹配 | **libcss**（NetSurf） | C / MIT | 选择器匹配、层叠、继承、计算样式 |
 | 布局排版 | **litehtml** | C++ / BSD-3 | 现成 HTML/CSS 布局+渲染库（block/inline/flex/表格）；用 `zig c++` 编成静态库，C 接口包一层调用 |
 | Bidi 双向文本（若需跨平台） | **SheenBidi** | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
 | SVG | **plutosvg / nanosvg** | C/C++ / MIT、Zlib | 起步可暂缓，后续再补 |
 | Canvas 2D | **nanovg / Blend2D** | C / C++ | 起步可直接用 D3D11 画矩形/文字，够用再说 |
+| CPU 软件光栅兜底（二期可选） | **vancluever/z2d**（上游 URL 依赖） | 纯 Zig / 334★ | 无 GPU/WARP 时的纯 Zig 2D 光栅，可做离屏和 SVG 底 |
 
 NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、libparserutils、libwapcaplet、libsvgtiny、libnsgif、libnsbmp 等。
 
@@ -77,6 +79,31 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 - litehtml（C++）：用 `zig c++` 编成 `.lib` / `.a` 再链接，不翻译。
 - 跨语言内存归属明确：QuickJS 的 `JSValue` 必须走其 API 释放，不与 Zig allocator 混用。
 - 协议合规：`third_party/` 下保留 Lexbor 的 `LICENSE` + `NOTICE`、QuickJS 的 `LICENSE`，注明来源提交；修改/翻译部分需标注（当前策略不翻译，只需原样保留）。
+
+### 依赖引入方式：直接引上游（不克隆到本地）
+
+外部 Zig 包统一走 Zig 包管理器的 URL 依赖，直接指向 GitHub 上游，不做本地 clone、不做 vendor 拷贝：
+
+```zon
+// build.zig.zon
+.dependencies = .{
+    .quickjs = .{
+        .url = "https://github.com/mitchellh/zig-quickjs-ng/archive/<commit>.tar.gz",
+        .hash = "<zig fetch --save 后自动填入>",
+    },
+    // 二期用到再加
+    .z2d = .{
+        .url = "https://github.com/vancluever/z2d/archive/<commit>.tar.gz",
+        .hash = "...",
+    },
+},
+```
+
+- 首次引入用 `zig fetch --save <url>` 自动写入版本和 hash；之后 `zig build` 自动拉取并缓存到全局 Zig cache，项目目录里不落源码。
+- `build.zig` 里 `b.dependency("quickjs", .{ .target = ..., .optimize = ... })` 取模块：`exe.root_module.addImport("quickjs", dep.module("quickjs"))` 并 `exe.linkLibrary(dep.artifact("quickjs-ng"))`。
+- zig-quickjs-ng 内部已锁定 quickjs-ng 的 commit 并一起编译，不需要我们再单独编 `ref/quickjs`（`ref/` 仅作阅读参考）。
+- 版本注意：zig-quickjs-ng 要求对应发布版 Zig（`build.zig.zon` 的 `minimum_zig_version` 目前标 0.14.0，实际以它 lock 的版本为准），与 MyZig 的 Zig 0.17.1 是否兼容需先验证；不兼容时退路是直接用 `zig cc` 编 `ref/quickjs` + 手写 `@cImport`。
+- 只有本地自研的 **MyZig（`D:\codes\myzig`）** 例外：按项目约定直接用本地文件夹 path 依赖，不 vendoring。
 
 ### 低配机器优化重点
 
