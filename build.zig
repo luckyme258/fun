@@ -308,4 +308,40 @@ pub fn build(b: *std.Build) void {
     probe7d_run.step.dependOn(b.getInstallStep());
     b.step("t7d", "T7-D：可变树验证（改文本/样式/追加/清空 + 重排 + 指令对账）").dependOn(&probe7d_run.step);
     check_step.dependOn(&probe7d_run.step);
+
+    // ------------------------------------------------------------------
+    // T7-SITE：真实站点体检
+    //
+    // 把抓下来的真页面塞进 litehtml，只出数字：解析/布局/绘制耗时、页面总高、
+    // 各类绘制指令条数、文本片段。用来回答「普通电商站到底能不能看」。
+    // 依赖外部 HTML 文件，所以不挂进 check。
+    // ------------------------------------------------------------------
+    const probeSite_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+    });
+    probeSite_mod.link_libc = true;
+    probeSite_mod.link_libcpp = true;
+    probeSite_mod.linkSystemLibrary("gdi32", .{});
+    probeSite_mod.linkSystemLibrary("user32", .{});
+    probeSite_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probeSite_mod.addSystemIncludePath(lh_root.path(b, p));
+    probeSite_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probeSite_mod.addCSourceFiles(.{
+        .root = b.path("test"),
+        .files = &.{"probe_site.c"},
+        .flags = &.{ "-std=c11" },
+    });
+    probeSite_mod.linkLibrary(litehtml_lib);
+
+    const probeSite_exe = b.addExecutable(.{
+        .name = "probe_site",
+        .root_module = probeSite_mod,
+    });
+    b.installArtifact(probeSite_exe);
+    b.step("t7site", "T7-SITE：真实站点体检（解析/布局/绘制耗时 + 指令统计）").dependOn(b.getInstallStep());
 }
