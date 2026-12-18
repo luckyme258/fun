@@ -11,7 +11,9 @@
 
 ## 拿来即用的组件清单
 
-### 解析与脚本（开源库，`@cImport` / 静态链接直接调用）
+### 解析与脚本（开源库，静态链接直接调用）
+
+> ⚠️ **版本前提（2026-12-18 实测修正）**：本机 `zig 0.17.1` 已**移除 `@cImport`**（`error: invalid builtin function: '@cImport'`），`zig translate-c` 仍在。文档中所有"经 `@cImport` 调用 C 头"的说法，实际落地方式都是二选一：① 先 `zig translate-c` 生成 `.zig` 绑定再 `@import`；② 只手写用到的那几十个 `extern` 声明与 `GUID` 常量。已实测的替代路径见 `docs/壳层移植与来源清单.md` 末节。
 
 | 模块 | 选用 | 语言 / 协议 | 说明 |
 |---|---|---|---|
@@ -31,7 +33,7 @@ NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、l
 
 | 模块 | 选用 | 说明 |
 |---|---|---|
-| 图形渲染 | **Direct3D 11**（DXGI SwapChain） | `@cImport` d3d11.h / dxgi.h，COM 虚表零开销调用 |
+| 图形渲染 | **Direct3D 11**（DXGI SwapChain） | d3d11.h / dxgi.h 经 `zig translate-c` 生成绑定后调用（`@cImport` 已从 0.17.1 移除），COM 虚表零开销 |
 | 文字排版 | **DirectWrite**（+ D2D1 可选） | 字形整形、字体回退、Bidi、文本测量 |
 | 图片解码 | **WIC**（Windows Imaging Component） | 直接解 PNG / JPEG / GIF / WebP / TIFF |
 | 网络 HTTP/HTTPS | **WinHTTP** | TLS、代理、重定向、Cookie 管理全带 |
@@ -75,7 +77,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 
 ## 构建与集成要点
 
-- 纯 C 库（Lexbor、QuickJS、SheenBidi、stb_image）：`zig build` 直接编译其 `.c`，或用 `zig cc` 产出静态库；全部经 `@cImport` 调 C 接口，再包一层 Zig 风格薄封装（参考 MyZig 封 D3D11 的方式）。
+- 纯 C 库（Lexbor、QuickJS、SheenBidi、stb_image）：`zig build` 直接编译其 `.c`，或用 `zig cc` 产出静态库；C 接口一律经 `zig translate-c` 生成的绑定（或手写 `extern`）调用，再包一层 Zig 风格薄封装（参考 MyZig 封 D3D11 的方式）。
 - litehtml（C++）：用 `zig c++` 编成 `.lib` / `.a` 再链接，不翻译。
 - 跨语言内存归属明确：QuickJS 的 `JSValue` 必须走其 API 释放，不与 Zig allocator 混用。
 - 协议合规：`third_party/` 下保留各库的 `LICENSE`（Lexbor 另须带 `NOTICE`），注明来源提交；修改过的第三方代码须标注“已修改”。目前入库的第三方代码只有 `third_party/quickjs`（MIT，原样保留）和 `third_party/zig-quickjs-ng`（MIT，已打补丁，LICENSE 保留）。
@@ -106,20 +108,40 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 5. **脚本**：接入 QuickJS（`third_party/zig-quickjs-ng`），跑通简单 `<script>`。
 6. **导航**：WinHTTP 抓取 + 页面加载流程。
 
+## 外壳层（`src/shell/`）来源
+
+外壳层的契约与"浏览器逻辑"不自写，**移植自作者本人的 QuickShark**（`E:\codes\QuickShark\zig\`，Git 提交 `fb1be4d`），逐文件来源与差异见 `docs/壳层移植与来源清单.md`。
+
+| 文件 | 来源 | 方式 |
+|---|---|---|
+| `api.zig` | QuickShark `zig/src/api.zig` | 改造：删 `switch_profile`、`crashed`→`failed` |
+| `history.zig` / `bookmarks.zig` | 同名 `core/*.zig` | 原样（只改 import 路径），上游单测一并搬来且通过 |
+| `downloads.zig` | `core/downloads.zig` | 改造：剥掉全部 WebView2 COM，保留表 / 进度 / 文件名提取语义 |
+| `scripts.zig` | `core/scripts.zig` | 改造：保留注入登记表，丢弃 COM 注册回调 |
+
+不移植的部分：`wv2.zig`、`bindings/webview2.zig`（7.9 MB）、`tabs.zig`（标签模型绑死 WebView2 控制器）、`profile.zig`、`exts.zig` / `crx.zig`、以及 `shell/main.zig`（约 2400 行自绘 chrome，是 MyZig Scene 代码，等重构完成、T4 Renderer 落地后按它的布局数值重画）。
+
+当前 `zig build test` 覆盖这一层，**10/10 通过**；`zig build` 刻意不产出 exe（内核未接上，不伪装可执行文件）。
+
 ## 目录结构
 
 ```
 zigfly/
 ├─ LICENSE                     # 项目协议（MIT）
 ├─ README.md                   # 本文档
+├─ build.zig                   # 目前只建外壳层 + `zig build test`
 ├─ ref/                        # 参考源码（浅克隆，不参与构建，已 gitignore）
 │  ├─ lexbor/                  # https://github.com/lexbor/lexbor  commit a3ef349
 │  └─ quickjs/                 # https://github.com/quickjs-ng/quickjs  commit c73f301
 ├─ third_party/                # 参与构建的第三方源码 + 各自 LICENSE
 │  ├─ quickjs/                 # quickjs-ng c73f301（MIT，原样）
 │  └─ zig-quickjs-ng/          # 构建+绑定脚手架 eb1d44c（MIT，已打 0.17.1 补丁）
-├─ src/                        # Zig 源码
-└─ build.zig
+├─ include/zigfly/canvas.h     # T1：litehtml 适配的纯 C ABI（32 个回调）
+├─ src/
+│  ├─ platform/                # litehtml document_container 适配器（C++）
+│  └─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
+├─ docs/                       # 接入验证报告、T1 说明、壳层来源清单
+└─ build/
 ```
 
 ## 许可证
