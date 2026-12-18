@@ -2,18 +2,22 @@ const std = @import("std");
 
 // Zigfly 构建入口。
 //
-// 现状（2026-12-18）：
+// 现状（2026-12-19）：
 //   - 外壳层（src/shell）与它的单测在这里；
 //   - gfx（手写 D3D11 绑定 + 离屏渲染 + DrawList + DirectWrite 度量 + GDI 字形 + WIC 解图）作为具名模块 `gfx` 供探针 import；
-//   - C/C++ 侧（litehtml 适配器）目前仍由 `build/build_probe.bat` 单独验证，还没接进来。
+//   - C/C++ 侧已经接进来：litehtml 固定在 third_party/litehtml（3.68 MB，77 个 .cpp + gumbo 12 个 .c）
+//     编成静态库，适配层 src/platform/litehtml_adapter.cpp 与纯 C 探针 test/smoke_adapter.c 一起出 smoke_adapter.exe。
+//     原先的 build\build_probe.bat 已删除——它链接的 .zig-cache\lh_obj\*.o 是更早手工产出的，早已不存在。
 //
 // 用法：
-//   zig build check         全量验收：外壳层单测 + T3 离屏 + T4 DrawList + T2 字体 + T5 图片
+//   zig build check         全量验收：外壳层单测 + T3 + T4 + T2 + T5 + T6 + T7-A 适配层
 //   zig build test          只跑外壳层单测（不起窗口、不碰 D3D11）
+//   zig build adapter       T7-A：litehtml 适配层 C ABI 探针（纯 C 驱动）
 //   zig build smoke         T3：D3D11 离屏探针（出 zig-out\t3_offscreen.bmp）
 //   zig build t4            T4：DrawList 探针（出 zig-out\t4_drawlist.bmp）
 //   zig build t2            T2：字体层探针（出 zig-out\t2_text.bmp）
 //   zig build t5            T5：图片探针（出 zig-out\t5_image.bmp）
+//   zig build t6            T6：脏矩形探针（出 zig-out\t6_damage.bmp）
 //   zig build               目前没有产物（避免把"还没实现的 exe"伪装出来）
 
 pub fn build(b: *std.Build) void {
@@ -129,4 +133,104 @@ pub fn build(b: *std.Build) void {
     probe6_run.step.dependOn(b.getInstallStep());
     b.step("t6", "跑 T6 脏矩形探针（合并 + 区域提交 + 增量==全量像素对账）").dependOn(&probe6_run.step);
     check_step.dependOn(&probe6_run.step);
+
+    // ------------------------------------------------------------------
+    // T7-A：litehtml（C++）侧进主构建
+    //
+    // 以前 C/C++ 侧只能靠 build\build_probe.bat 手工编，而且它链接的
+    // .zig-cache\lh_obj\*.o 是更早手工产出的、清缓存后就没了 —— 那条路已经断。
+    // 现在源码固定在 third_party/litehtml，一条 `zig build check` 全覆盖。
+    //
+    // 来源：litehtml/litehtml @ 646872a4（2026-12-16），只保留 include/、src/、LICENSE。
+    // ------------------------------------------------------------------
+    const lh_root = b.path("third_party/litehtml");
+    const lh_incs = [_][]const u8{ "include", "include/litehtml", "src", "src/gumbo/src" };
+
+    // ① litehtml 本体：C++ 核心 + gumbo 的 C 解析器，编成静态库给适配层和后续主程序共用
+    const litehtml_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+    });
+    litehtml_mod.link_libc = true;
+    litehtml_mod.link_libcpp = true;
+    for (lh_incs) |p| litehtml_mod.addSystemIncludePath(lh_root.path(b, p));
+    litehtml_mod.addCSourceFiles(.{
+        .root = lh_root.path(b, "src"),
+        .files = &.{
+            "background.cpp",          "codepoint.cpp",     "control_text_layout.cpp",
+            "css_borders.cpp",         "css_grid.cpp",      "css_length.cpp",
+            "css_parser.cpp",          "css_properties.cpp", "css_selector.cpp",
+            "css_tokenizer.cpp",       "document.cpp",      "document_container.cpp",
+            "el_anchor.cpp",           "el_base.cpp",       "el_before_after.cpp",
+            "el_body.cpp",             "el_break.cpp",      "el_button.cpp",
+            "el_cdata.cpp",            "el_comment.cpp",    "el_div.cpp",
+            "el_font.cpp",             "el_form.cpp",       "el_image.cpp",
+            "el_input.cpp",            "el_label.cpp",      "el_link.cpp",
+            "el_optgroup.cpp",         "el_option.cpp",     "el_para.cpp",
+            "el_script.cpp",           "el_select.cpp",     "el_space.cpp",
+            "el_style.cpp",            "el_svg.cpp",        "el_table.cpp",
+            "el_td.cpp",               "el_text.cpp",       "el_textarea.cpp",
+            "el_title.cpp",            "el_tr.cpp",         "element.cpp",
+            "encodings.cpp",           "flex_item.cpp",     "flex_line.cpp",
+            "formatting_context.cpp",  "gradient.cpp",      "grid_placement.cpp",
+            "grid_sizing.cpp",         "html.cpp",          "html_microsyntaxes.cpp",
+            "html_tag.cpp",            "iterators.cpp",     "line_box.cpp",
+            "mask.cpp",                "media_query.cpp",   "num_cvt.cpp",
+            "render_block.cpp",        "render_block_context.cpp", "render_flex.cpp",
+            "render_grid.cpp",         "render_image.cpp",  "render_inline_context.cpp",
+            "render_item.cpp",         "render_multicol.cpp", "render_table.cpp",
+            "render_text.cpp",         "string_id.cpp",     "strtod.cpp",
+            "style.cpp",               "stylesheet.cpp",    "svg_paint.cpp",
+            "table.cpp",               "url.cpp",           "url_path.cpp",
+            "utf8_strings.cpp",        "web_color.cpp",
+        },
+        .flags = &.{ "-std=c++17" },
+    });
+    litehtml_mod.addCSourceFiles(.{
+        .root = lh_root.path(b, "src/gumbo/src"),
+        .files = &.{
+            "attribute.c",       "char_ref.c",    "char_ref_gperf.c",
+            "error.c",           "parser.c",      "string_buffer.c",
+            "string_piece.c",    "tag.c",         "tokenizer.c",
+            "utf8.c",            "util.c",        "vector.c",
+        },
+        .flags = &.{ "-std=c11" },
+    });
+    const litehtml_lib = b.addLibrary(.{
+        .name = "litehtml",
+        .root_module = litehtml_mod,
+        .linkage = .static,
+    });
+
+    // ② 适配层 + 纯 C 驱动探针：证明 zigfly/canvas.h 这套 C ABI 能被非 C++ 代码直接调用
+    const adapter_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+    });
+    adapter_mod.link_libc = true;
+    adapter_mod.link_libcpp = true;
+    adapter_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| adapter_mod.addSystemIncludePath(lh_root.path(b, p));
+    adapter_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    adapter_mod.addCSourceFiles(.{
+        .root = b.path("test"),
+        .files = &.{"smoke_adapter.c"},
+        .flags = &.{ "-std=c11" },
+    });
+    adapter_mod.linkLibrary(litehtml_lib);
+
+    const adapter_exe = b.addExecutable(.{
+        .name = "smoke_adapter",
+        .root_module = adapter_mod,
+    });
+    b.installArtifact(adapter_exe);
+
+    const adapter_run = b.addRunArtifact(adapter_exe);
+    adapter_run.step.dependOn(b.getInstallStep());
+    b.step("adapter", "T7-A：litehtml 适配层 C ABI 探针（纯 C 驱动）").dependOn(&adapter_run.step);
+    check_step.dependOn(&adapter_run.step);
 }

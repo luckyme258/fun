@@ -113,17 +113,20 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T4 | DrawList + 2D 光栅原语（圆角/边框/裁剪栈） | ✅ 完成，19/19 像素对账命中，`docs/T4-DrawList说明.md` |
 | T5 | 图片支持（WIC + `draw_image` + 背景语义） | ✅ 完成，17/17 像素对账命中，`docs/T5-图片支持说明.md` |
 | T6 | 增量重绘（脏矩形 + 区域提交 + 图片去重） | ✅ 完成，16/16 像素对账命中（增量 == 全量逐字节相同），实测只补一块脏区快 4.45×/13.36×/13.69×（240p/720p/1080p），`docs/T6-脏矩形说明.md` |
-| T7 | 事件分发 + 窗口壳（Win32 窗口 + 地址栏 + 导航） | 待做 |
+| T7-A | litehtml 进主构建（源码固定进 `third_party` + 静态库 + 纯 C 探针） | ✅ 完成，`zig build adapter` 出 `RESULT: OK`（text=51 / fill=2 / border=5 / marker=2 / fonts=5），`docs/TODO.md` |
+| T7-B | 真窗口 + DXGI swapchain + 事件驱动脏区 | 待做（`docs/TODO.md`） |
+| T7-C | 真页面上屏 + 导航与地址栏 | 待做（`docs/TODO.md`） |
 
-跑法：`zig build check`（一把梭：外壳层单测 10/10 + 脏矩形单测 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16）。
-单跑分别是 `zig build test` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`，并打印 240p/720p/1080p 三段全量 vs 增量的耗时）。
+跑法：`zig build check`（一把梭：外壳层单测 10/10 + 脏矩形单测 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK`；热缓存 7.12 秒跑完）。
+单跑分别是 `zig build test` / `zig build adapter` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`，并打印 240p/720p/1080p 三段全量 vs 增量的耗时）。
+
+待办与工单统一记在 **`docs/TODO.md`**（T7-A 已完成、T7-B/C 待开工、T8 改名阻塞、T9 待复验）。
 
 ## 里程碑（草案）
 
 1. **骨架**：`build.zig` + Win32 窗口 + D3D11 清屏渲染，跑通 Zig 调 D3D11。
 2. **文本**：DirectWrite 字形渲染 + 缓存，显示一行中文。
-3. **解析**：接入 Lexbor，解析 HTML 生成 DOM 树并简单绘制。
-4. **布局**：接入 litehtml（或先自写基础盒模型 block / inline / 文本流）。
+3. **解析 + 布局**：litehtml（自带 gumbo 解析 HTML）→ 排版 → 经 `zigfly_host` 的 C 回调出绘制指令。**T7-A 已落地**：`zig build adapter` 出 `RESULT: OK`。不引 Lexbor——litehtml 的 gumbo 已经够用，多一个解析器只是多一份维护面。
 5. **脚本**：接入 QuickJS（`third_party/zig-quickjs-ng`），跑通简单 `<script>`。
 6. **导航**：WinHTTP 抓取 + 页面加载流程。
 
@@ -148,21 +151,22 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 zigfly/
 ├─ LICENSE                     # 项目协议（MIT）
 ├─ README.md                   # 本文档
-├─ build.zig                   # 目前只建外壳层 + `zig build test`
+├─ build.zig                   # 外壳层单测 + gfx 探针（T3/T4/T2/T5/T6）+ litehtml 静态库与适配层探针
 ├─ ref/                        # 参考源码（浅克隆，不参与构建，已 gitignore）
 │  ├─ lexbor/                  # https://github.com/lexbor/lexbor  commit a3ef349
+│  ├─ litehtml/                # https://github.com/litehtml/litehtml  commit 646872a4（已复制进 third_party）
 │  └─ quickjs/                 # https://github.com/quickjs-ng/quickjs  commit c73f301
 ├─ third_party/                # 参与构建的第三方源码 + 各自 LICENSE
 │  ├─ quickjs/                 # quickjs-ng c73f301（MIT，原样）
-│  └─ zig-quickjs-ng/          # 构建+绑定脚手架 eb1d44c（MIT，已打 0.17.1 补丁）
+│  ├─ zig-quickjs-ng/          # 构建+绑定脚手架 eb1d44c（MIT，已打 0.17.1 补丁）
+│  └─ litehtml/                # litehtml 646872a4（BSD-3；只留 include/ + src/，来源见 SOURCE.txt）
 ├─ include/zigfly/canvas.h     # T1：litehtml 适配的纯 C ABI（32 个回调）
 ├─ src/
 │  ├─ platform/                # litehtml document_container 适配器（C++）
 │  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
 │  └─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
 ├─ test/                       # smoke_*.{c,cpp,zig} / probe_t4_drawlist.zig / probe_t2_text.zig / probe_t5_image.zig / probe_t6_damage.zig / fixtures（JPEG 夹具 + 生成脚本）
-├─ docs/                       # 接入验证报告、T1–T6 说明、壳层来源清单
-└─ build/
+└─ docs/                       # 接入验证报告、T1–T6 说明、壳层来源清单、TODO.md（待办工单）
 ```
 
 ## 许可证

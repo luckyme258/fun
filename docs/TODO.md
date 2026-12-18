@@ -7,7 +7,7 @@
 
 | 编号 | 事项 | 优先级 | 状态 | 前置 |
 |---|---|---|---|---|
-| T7-A | litehtml 落到 `third_party` 并接进 `zig build check` | P0 | 待开工 | — |
+| T7-A | litehtml 落到 `third_party` 并接进 `zig build check` | P0 | 已完成 | — |
 | T7-B | 真窗口 + DXGI swapchain + 事件驱动脏区 | P0 | 待开工 | T7-A |
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 待开工 | T7-B |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun` | P2 | 阻塞（等接口稳定） | T7-C |
@@ -17,8 +17,7 @@
 
 ## T7-A　litehtml 落到 third_party 并接进构建
 
-**状态**：待开工　**优先级**：P0
-
+**状态**：已完成（2026-12-19）　**优先级**：P0
 ### 现状（2026-12-18 实测）
 
 - `third_party/` 下只有 `quickjs`、`zig-quickjs-ng`，**没有 litehtml**。
@@ -41,6 +40,14 @@
 
 - 一条 `zig build check` 能编通 adapter 并跑过 smoke，不需要手工 bat。
 - `third_party/litehtml` 入库，clone 下来即可构建。
+
+### 落地结果（2026-12-19）
+
+- `third_party/litehtml`：209 个文件 / 3.68 MB，只留 `include/` + `src/` + `LICENSE` + `SOURCE.txt`（记来源 `646872a4`，2026-12-16）。
+- `build.zig` 新增：`litehtml_mod`（静态库，77 个 .cpp + gumbo 12 个 .c）、`adapter_mod`（适配层 + 纯 C 探针）、`adapter` step，已挂进 `check`。
+- 首次全量编 89 个 C/C++ 源约 6 分钟（Debug，卡在 `encodings.cpp` 787 KB 与 `char_ref_gperf.c` 564 KB 两个巨型查表）；热缓存后 `zig build check` 7.12 秒。
+- 实测输出：`doc_create: OK` / `render#1: height = 328.0 px` / `draw: text=51 fill=2 border=5 marker=2 gradient=0 image=0 fonts=5` / `RESULT: OK`。
+- `build/build_probe.bat` 已删除：它链接的 `.zig-cache\lh_obj\*.o` 早已不存在，是条死路径，留着只会误导。
 
 ### 风险
 
@@ -156,3 +163,4 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 - T1 适配层、T2 字体层、T3 离屏渲染、T4 DrawList、T5 图片、T6 脏矩形——全部 ✅，`zig build check` 全绿，HEAD `86d5a84`。
 - 2026-12-18：GitHub 仓库 `luckyme258/zigfly` → `luckyme258/fun`。仓库内代码零改动，仅本地 remote 切换；旧地址 301 重定向已验证。
+- 2026-12-19：T7-A 完成——litehtml 固定进 `third_party` 并接进 `zig build check`，`build_probe.bat` 删除。

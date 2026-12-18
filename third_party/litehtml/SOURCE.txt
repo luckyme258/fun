@@ -1,0 +1,35 @@
+litehtml
+=======
+
+来源：https://github.com/litehtml/litehtml
+提交：646872a412feebcf57c247041a5436629b021986
+日期：2026-12-16
+许可：见本目录 LICENSE
+
+入库范围
+--------
+只保留 `include/` 与 `src/`（`src/gumbo` 是它自带的 HTML 解析器）。
+已剔除：`.github/`、`cmake/`、`containers/`、`doc/`、`support/`、`tests/`、
+`CMakeLists.txt`、`*.vcxproj*`、`.clang-format`、`.clang-tidy`、`src/gumbo/visualc/`。
+
+为什么不引 lexbor
+----------------
+litehtml 自带 gumbo，HTML 解析已经够用，多一个解析器只是多一份维护面。
+
+为什么不用 submodule
+------------------
+构建要可复现、离线可编，且上游仍在演进（本次 HEAD 刚加了 tooltip）。
+固定源码比 submodule 少一层 clone / CI 依赖。
+
+怎么用的
+--------
+- 由仓库根 `build.zig` 的 `litehtml_mod` 编成静态库 `litehtml`（77 个 .cpp + 12 个 .c）；
+- 适配层：`src/platform/litehtml_adapter.cpp`（C++ → 纯 C 回调表）；
+- 探针：`test/smoke_adapter.c`（纯 C 驱动，证明 ABI 不含任何 C++ 类型）；
+- 跑法：`zig build adapter`，或随 `zig build check` 一起跑；
+- 已废弃：`build/build_probe.bat`（它链接的 `.zig-cache\lh_obj\*.o` 早就不存在，跑不通）。
+
+升级方式
+--------
+把上游新版本的 `include/` 与 `src/` 覆盖进来，改本文件的提交号，然后
+`zig build check`。若上游新增了 .cpp，需要同步更新 `build.zig` 的 `files` 列表。
