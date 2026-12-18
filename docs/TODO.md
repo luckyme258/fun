@@ -13,7 +13,7 @@
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
 | T7-E | QuickJS 接入 + 最小 DOM 绑定（headless 可验收） | P0 | 待开工 | T7-D |
-| T8 | C ABI 与命名空间改名 `zigfly` → `fun` | P2 | 阻塞（等接口稳定） | T7-C |
+| T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**17 文件 337 行，见本节强制重启点**） | P2 | 阻塞（等接口稳定） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 待复验 | — |
 
 > T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
@@ -233,9 +233,50 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 **状态**：**阻塞**　**优先级**：P2
 **触发条件**：T7-C 完成、`include/` 下对外头文件不再频繁变动。理由：T7 会改接口面，现在改要改两遍。
 
-### 现状（2026-12-18 实测 grep）
+> ### 别忘了这个工单
+> 产品名已于 **2026-12-19 定为 `fun`**——是最终名，不是代号。所以这项从「可选整理」升级为「必须做」。
+> **强制重启点**：每次准备对外提交 `include/`、或对外发布构建产物之前，先扫本节一遍。
+> 已改：GitHub 仓库名、本地目录（`E:\codes\fun`）、README 标题与目录树、`docs/壳层移植与来源清单.md`。
+> 未改：`include/zigfly/`、全部 `zigfly_*` / `ZIGFLY_*` 符号、探针文件名、`build.zig` 注释。
 
-排除 `third_party` / `ref` / `zig-out` / `.zig-cache` 后，**12 个文件**命中 `ZIGFLY|zigfly_host|Zigfly|zigfly`：
+### 现状（2026-12-19 复测）
+
+`Get-ChildItem -Recurse *.zig,*.c,*.cpp,*.h,*.md,*.json`，排除 `third_party|ref|.zig-cache|zig-out|.git`：
+
+**17 个文件、337 行**命中 `zigfly`（大小写不敏感）。比 2026-12-18 的 12 个文件多出来的，全是 T7-C/D/S 新增的探针：
+
+| 新增文件 | 命中 | 性质 |
+|---|---|---|
+| `test/probe_t7d_mutate.c` | 60 | 调 `zigfly_node_*` 与 `zigfly_host` |
+| `test/probe_t7c_rebuild.c` | 30 | 同上 |
+| `test/probe_site.c` | 25 | 同上 |
+
+按命中数排序的完整分布：
+
+```
+79  include\zigfly\canvas.h
+65  src\platform\litehtml_adapter.cpp
+60  test\probe_t7d_mutate.c
+30  test\probe_t7c_rebuild.c
+26  test\smoke_adapter.c
+25  test\probe_site.c
+16  docs\TODO.md
+ 9  docs\T7-D-可变树验证.md
+ 7  docs\T1-适配层说明.md
+ 5  docs\T7-JS支持路线评估.md
+ 4  README.md
+ 3  docs\T2-字体层说明.md
+ 2  test\smoke_litehtml.cpp
+ 2  build.zig
+ 2  src\shell\api.zig
+ 1  test\probe_t2_text.zig
+ 1  test\smoke_d3d11.zig
+```
+
+→ **改名前必须重新 grep，别照这份清单硬改**。探针只会越加越多，数字只会涨。
+→ 反例/样板：`docs/T7-SITE-真实站点体检.md` 是按新名写的，**0 命中**，新文档照这个写就不会再往回长。
+
+### 逐文件处理方式（2026-12-18 版，对上述 12 个文件仍有效）
 
 | 文件 | 命中性质 | 处理方式 |
 |---|---|---|
@@ -296,6 +337,9 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 - T1 适配层、T2 字体层、T3 离屏渲染、T4 DrawList、T5 图片、T6 脏矩形——全部 ✅，`zig build check` 全绿，HEAD `86d5a84`。
 - 2026-12-18：GitHub 仓库 `luckyme258/zigfly` → `luckyme258/fun`。仓库内代码零改动，仅本地 remote 切换；旧地址 301 重定向已验证。
+- 2026-12-19：**产品名定为 `fun`**（最终名，不再候选）。同日完成第一层改名：本地目录 `E:\codes\zigfly` → `E:\codes\fun`；
+  README 标题改 `# fun` 并在开头标注「代码前缀仍为 `zigfly_*`」；`docs/壳层移植与来源清单.md` 三处「Zigfly」改「fun」。
+  代码/ABI 层未动，归 T8，且 T8 已升级为「必须做」并加了强制重启点。
 - 2026-12-19：T7-A 完成——litehtml 固定进 `third_party` 并接进 `zig build check`，`build_probe.bat` 删除。
 - 2026-12-19：JS 路线评估完成（不是工单，是 T7-D 的前置论证）——新增探针 `test/probe_t7c_rebuild.c`
   与 `zig build t7c`，实测整页重建 ReleaseSmall 下 16.25 / 53.63 / 189.40 ms（S/M/L），否决 A 方案；

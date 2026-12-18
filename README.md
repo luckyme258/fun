@@ -1,6 +1,8 @@
-# Zigfly
+# fun
 
 用 **Zig + D3D11** 打造的低性能电脑友好的轻量级浏览器。
+
+> 仓库：`github.com/luckyme258/fun`（PRIVATE）。代码前缀仍为 `zigfly_*`/`include/zigfly/`，改名排在 T8，别按名字找文件。
 
 ## 定位
 
@@ -68,7 +70,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | `scene/scene.zig`、`diff.zig`、`core/frame_arena.zig` | 场景树、脏区 diff、帧 arena 分配 |
 | `layout/grid.zig`、`layout/layout.zig` | 自研 flex 布局思路（可对照 litehtml 输出） |
 
-集成时注意：zcat 当前把「状态 → 视图 → Scene → 批渲染」整套都做了，Zigfly 若只要绘制后端，应只引 `d3d11_backend` + `dwrite_text` + `win32` 这几个相对独立的模块，不要整体套它的 UI 框架；两者 Zig 版本需保持一致（0.17.1）。
+集成时注意：zcat 当前把「状态 → 视图 → Scene → 批渲染」整套都做了，fun 若只要绘制后端，应只引 `d3d11_backend` + `dwrite_text` + `win32` 这几个相对独立的模块，不要整体套它的 UI 框架；两者 Zig 版本需保持一致（0.17.1）。
 
 ### 复用 MyZig 的收益
 
@@ -152,7 +154,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 ## 目录结构
 
 ```
-zigfly/
+fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 ├─ LICENSE                     # 项目协议（MIT）
 ├─ README.md                   # 本文档
 ├─ build.zig                   # 外壳层单测 + gfx 探针（T3/T4/T2/T5/T6）+ litehtml 静态库与适配层探针
@@ -164,7 +166,7 @@ zigfly/
 │  ├─ quickjs/                 # quickjs-ng c73f301（MIT，原样）
 │  ├─ zig-quickjs-ng/          # 构建+绑定脚手架 eb1d44c（MIT，已打 0.17.1 补丁）
 │  └─ litehtml/                # litehtml 646872a4（BSD-3；只留 include/ + src/，来源见 SOURCE.txt）
-├─ include/zigfly/canvas.h     # T1：litehtml 适配的纯 C ABI（32 个回调）
+├─ include/zigfly/canvas.h     # T1：litehtml 适配的纯 C ABI（32 个回调）——目录名待 T8 改 include/fun/
 ├─ src/
 │  ├─ platform/                # litehtml document_container 适配器（C++）
 │  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
