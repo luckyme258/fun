@@ -270,4 +270,42 @@ pub fn build(b: *std.Build) void {
     const probe7c_run = b.addRunArtifact(probe7c_exe);
     probe7c_run.step.dependOn(b.getInstallStep());
     b.step("t7c", "T7-C：整页重建耗时实测（create/render/draw 分段计时）").dependOn(&probe7c_run.step);
+
+    // ------------------------------------------------------------------
+    // T7-D：可变树验证
+    //
+    // 验的是「改完树 render 认不认」，四组用例各自测重排耗时 + 绘制指令对账。
+    // 全部走 litehtml 的公开 API（append_children_from_string / set_attr /
+    // parse_attributes / compute_styles / invalidate_layout_cache），无上游补丁。
+    // ------------------------------------------------------------------
+    const probe7d_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+    });
+    probe7d_mod.link_libc = true;
+    probe7d_mod.link_libcpp = true;
+    probe7d_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe7d_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe7d_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7d_mod.addCSourceFiles(.{
+        .root = b.path("test"),
+        .files = &.{"probe_t7d_mutate.c"},
+        .flags = &.{ "-std=c11" },
+    });
+    probe7d_mod.linkLibrary(litehtml_lib);
+
+    const probe7d_exe = b.addExecutable(.{
+        .name = "probe_t7d_mutate",
+        .root_module = probe7d_mod,
+    });
+    b.installArtifact(probe7d_exe);
+
+    const probe7d_run = b.addRunArtifact(probe7d_exe);
+    probe7d_run.step.dependOn(b.getInstallStep());
+    b.step("t7d", "T7-D：可变树验证（改文本/样式/追加/清空 + 重排 + 指令对账）").dependOn(&probe7d_run.step);
+    check_step.dependOn(&probe7d_run.step);
 }

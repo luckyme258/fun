@@ -218,6 +218,50 @@ void zigfly_doc_draw(void* doc, int32_t offset_x, int32_t offset_y, const zigfly
 // 视口尺寸变化（会触发重新排版，下次 render 生效）
 void zigfly_doc_set_viewport(void* doc, int32_t width, int32_t height);
 
+// ---------------------------------------------------------------------------
+// 可变树（T7-D）
+//
+// litehtml 的树本来就是可改的，只是没对外暴露。这组接口把 element 树包成不透明句柄，
+// 让宿主（以及将来的 JS 绑定层）能改节点后重新排版，而不必整份 HTML 重新解析。
+//
+// 句柄是 element* 的裸值，生命周期跟随文档：**文档销毁后所有句柄立即失效**。
+// 句柄 0 表示无效。
+//
+// 两条改动的代价完全不同，别混用：
+//   - 属性变化（zigfly_node_set_attr）：不动树结构，只重算样式并作废布局缓存，
+//     **不重建渲染树**，随后 render 即可。
+//   - 子树内容变化（zigfly_node_set_html）：内部走 gumbo 解析片段 + 重算样式
+//     + rebuild_render_tree，是 O(文档节点数) 的，比只改属性贵。
+// ---------------------------------------------------------------------------
+typedef uintptr_t zigfly_node;
+
+// 文档根元素（<html>）。
+zigfly_node zigfly_doc_root(void* doc);
+
+// 在 node 的子树里找第 index 个 tag 匹配的元素（tag 名大小写不敏感，index 从 0 起）。
+// node 传 0 表示从文档根开始；只匹配 node 自身之后的后代，不含 node 自己。
+zigfly_node zigfly_node_find(void* doc, zigfly_node node, const char* tag, int32_t index);
+
+// node 的直接子元素个数。
+int32_t zigfly_node_child_count(void* doc, zigfly_node node);
+
+// 读属性值，返回写入的字节数；0 表示该属性不存在。
+int32_t zigfly_node_get_attr(void* doc, zigfly_node node, const char* name, char* out, int32_t cap);
+
+// 写属性并让新样式立即生效：set_attr + parse_attributes + compute_styles + 作废布局缓存。
+// 不改结构，所以不重建渲染树。返回 1 成功。
+int32_t zigfly_node_set_attr(void* doc, zigfly_node node, const char* name, const char* value);
+
+// 用 HTML 片段设置 node 的子节点（= textContent / innerHTML 的底层）：
+//   replace = 1 → 清空原有子节点后写入（innerHTML 语义）
+//   replace = 0 → 追加到末尾（appendChild 语义）
+// 内部会重算样式并重建渲染树。返回 1 成功。
+int32_t zigfly_node_set_html(void* doc, zigfly_node node, const char* html, int32_t replace);
+
+// 文档的排版代号。每次 render 都会自增；任何作废布局缓存的操作也会让它变。
+// 用来证伪「测到的是缓存命中的旧布局」。
+uint64_t zigfly_doc_layout_generation(void* doc);
+
 #ifdef __cplusplus
 }
 #endif

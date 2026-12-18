@@ -515,4 +515,128 @@ void zigfly_doc_set_viewport(void* doc, int32_t width, int32_t height)
     // 视口变化通过 zigfly_canvas_set_viewport 生效，下次 render 会重新排版。
 }
 
+// ---------------------------------------------------------------------------
+// 可变树（T7-D）
+//
+// 全部落在 litehtml 的公开 API 上，没有改上游一行代码：
+//   属性变化：element::set_attr → parse_attributes → compute_styles → document::invalidate_layout_cache
+//   内容变化：document::append_children_from_string（内部 gumbo 解析片段 + 应用样式 + rebuild_render_tree）
+// ---------------------------------------------------------------------------
+namespace
+{
+    inline element* as_el(zigfly_node n)
+    {
+        return reinterpret_cast<element*>(n);
+    }
+
+    inline zigfly_node as_node(element* e)
+    {
+        return reinterpret_cast<zigfly_node>(e);
+    }
+
+    // 标签名比较：ASCII 大小写不敏感（litehtml 自己也是这么比的）
+    inline bool tag_name_eq(const char* a, const char* b)
+    {
+        if (!a || !b) return false;
+        for (; *a && *b; ++a, ++b)
+        {
+            char ca = *a, cb = *b;
+            if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+            if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+            if (ca != cb) return false;
+        }
+        return *a == '\0' && *b == '\0';
+    }
+
+    // 深度优先找第 index 个 tag 匹配的后代（不含 node 自身）
+    element* find_nth(element* node, const char* tag, int32_t index, int32_t& seen)
+    {
+        if (!node) return nullptr;
+        for (const auto& child : node->children())
+        {
+            if (!child) continue;
+            if (tag_name_eq(child->get_tagName(), tag))
+            {
+                if (seen == index) return child.get();
+                ++seen;
+            }
+            if (element* hit = find_nth(child.get(), tag, index, seen)) return hit;
+        }
+        return nullptr;
+    }
+} // namespace
+
+zigfly_node zigfly_doc_root(void* doc)
+{
+    if (!doc) return 0;
+    auto& d  = *static_cast<litehtml::document::ptr*>(doc);
+    auto  rt = d->root();
+    return as_node(rt.get());
+}
+
+zigfly_node zigfly_node_find(void* doc, zigfly_node node, const char* tag, int32_t index)
+{
+    if (!doc || !tag) return 0;
+    auto&     d    = *static_cast<litehtml::document::ptr*>(doc);
+    element*  from = node ? as_el(node) : d->root().get();
+    int32_t   seen = 0;
+    return as_node(find_nth(from, tag, index, seen));
+}
+
+int32_t zigfly_node_child_count(void* doc, zigfly_node node)
+{
+    (void)doc;
+    element* e = as_el(node);
+    if (!e) return 0;
+    return static_cast<int32_t>(e->children().size());
+}
+
+int32_t zigfly_node_get_attr(void* doc, zigfly_node node, const char* name, char* out, int32_t cap)
+{
+    (void)doc;
+    element* e = as_el(node);
+    if (!e || !name || !out || cap <= 0) return 0;
+    const char* v = e->get_attr(name, nullptr);
+    if (!v) return 0;
+    const int32_t n = static_cast<int32_t>(std::strlen(v));
+    const int32_t w = n < cap - 1 ? n : cap - 1;
+    std::memcpy(out, v, static_cast<size_t>(w));
+    out[w] = '\0';
+    return w;
+}
+
+int32_t zigfly_node_set_attr(void* doc, zigfly_node node, const char* name, const char* value)
+{
+    if (!doc || !name) return 0;
+    element* e = as_el(node);
+    if (!e) return 0;
+
+    e->set_attr(name, value ? value : "");
+    // set_attr 只更新属性表：不重算样式、不 invalidate。必须手动补齐后面两步。
+    e->parse_attributes();
+    e->compute_styles(true);
+
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    d->invalidate_layout_cache();
+    return 1;
+}
+
+int32_t zigfly_node_set_html(void* doc, zigfly_node node, const char* html, int32_t replace)
+{
+    if (!doc || !html) return 0;
+    element* e = as_el(node);
+    if (!e) return 0;
+
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    d->append_children_from_string(*e, html, replace != 0);
+    return 1;
+}
+
+uint64_t zigfly_doc_layout_generation(void* doc)
+{
+    if (!doc) return 0;
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    return d->layout_generation();
+}
+
 } // extern "C"

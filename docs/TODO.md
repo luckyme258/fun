@@ -10,7 +10,8 @@
 | T7-A | litehtml 落到 `third_party` 并接进 `zig build check` | P0 | 已完成 | — |
 | T7-B | 真窗口 + DXGI swapchain + 事件驱动脏区 | P0 | 待开工 | T7-A |
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 待开工 | T7-B |
-| T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 待开工 | T7-A |
+| T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
+| T7-E | QuickJS 接入 + 最小 DOM 绑定（headless 可验收） | P0 | 待开工 | T7-D |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun` | P2 | 阻塞（等接口稳定） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 待复验 | — |
 
@@ -100,9 +101,10 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ---
 
-## T7-D　可变树验证（改节点 + 重排，像素对账）
+## T7-D　可变树验证（改节点 + 重排）
 
-**状态**：待开工　**优先级**：P0　**前置**：T7-A
+**状态**：已完成（2026-12-19）　**优先级**：P0　**前置**：T7-A
+**结论**：成立，上游零改动。详见 `docs/T7-D-可变树验证.md`。
 **背景**：`docs/T7-JS支持路线评估.md` 实测证明整页重建 16–189 ms 不可行，
 但同一棵树纯重排只要 0.81 / 5.28 / 20.50 ms（S/M/L）。litehtml 的 `element` 公开了
 `appendChild` / `removeChild` / `set_attr` / `apply_stylesheet`，`document` 有 `render_if_needed`
@@ -132,13 +134,59 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 - 四组各自的重排耗时打出来，和 T7-C 的「仅重排」参照值同档。
 - 关掉 `render_if_needed` 的缓存路径再跑一遍，确认结果一致（防止「测的是缓存命中」）。
 
+### 落地结果（2026-12-19）
+
+- **没有打补丁**。原以为 `el_text` 缺 `set_text` 必须改上游，实际 `document::append_children_from_string(parent, html, replace)` 是公开的，内部已经做完了「gumbo 解析片段 → 三层样式 → compute_styles → rebuild_render_tree」。用它实现 `textContent` / `innerHTML` / `appendChild`。
+- 属性改动走 `set_attr` + `parse_attributes` + `compute_styles(true)` + `invalidate_layout_cache`，**不重建渲染树**，只要 0.13 ms。
+- `include/zigfly/canvas.h` 新增 7 个函数：`zigfly_doc_root` / `zigfly_node_find` / `zigfly_node_child_count` / `zigfly_node_get_attr` / `zigfly_node_set_attr` / `zigfly_node_set_html` / `zigfly_doc_layout_generation`。
+- 探针 `test/probe_t7d_mutate.c`，入口 `zig build t7d`，已挂进 `zig build check` 作为回归。**34 项断言全 PASS，exit=0**。
+- 小页面（120.8 px）四组用例：改树 0.055–0.225 ms，重排+绘制 0.056–0.107 ms。
+- 大页面（6.4 KB / 4290 px / 1696 条指令）：改文本 ≈11.4 ms、追加 ≈11.9 ms、改样式 ≈4.9 ms（真实管线，含视口裁剪绘制）；对照整页重建 ≈24 ms。
+- 关键发现：**结构性改动的 6 ms 是 `rebuild_render_tree()` 的固定税**（O(文档节点数)），不是排版成本；排版稳定在 4–5.9 ms。
+- 视口裁剪绘制 0.55–0.75 ms vs 全页绘制 2.7–6.5 ms，**必须按视口画**。
+
+### 风险 / 已知约束
+
+- 句柄是 `element*` 裸值，文档销毁后失效。接 JS 时必须做文档级生命周期管理，不能让 JS 侧留悬空引用。
+- 结构性改动有约 6 ms 的渲染树重建固定税，**同一帧内多次改动必须合并成一次 render**，否则成本线性叠加。
+- 「改单一文本节点」目前只能走 `append_children_from_string`（清空+重建），吃那 6 ms。给 `el_text` 加直通 setter 是可选优化，不是必须。
+
+---
+
+## T7-E　QuickJS 接入 + 最小 DOM 绑定
+
+**状态**：待开工　**优先级**：P0　**前置**：T7-D
+**目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
+
+### 动作
+
+1. 用已有的 `third_party/quickjs`（或 `zig-quickjs-ng`）建 runtime/context，跑通「执行一段脚本返回数字」。
+2. 把 `document` / `element` 包成 JS 对象：`document.getElementById` / `querySelectorAll`（先只做 id + tag）、
+   `textContent` / `innerHTML` / `getAttribute` / `setAttribute` / `appendChild` / `removeChild`。
+3. 绑定实现直接映射到 T7-D 的 7 个 C ABI 函数，**不新造一层中间树**。
+4. 改动入 dirty 集合，帧末统一 `render` 一次——这条是硬要求，不做就等于把 6 ms 固定税按改动次数翻倍。
+5. `<script>` 的提取：`el_script` 已经能拿到脚本文本，但要确认 litehtml 不会把脚本内容当可见文本排版。
+
+### 不做
+
+- 不做 `fetch` / `XHR`（没有网络层，见 T7-C）。
+- 不做完整的 WebIDL 生成器，先手写最小子集，按真实页面回头补。
+- 不做事件循环里的定时器精度（`setTimeout` 先给 0 延迟的排队语义就够）。
+
+### 验收（必须数字自证）
+
+- 一段脚本 `document.getElementById("t").textContent = "..."` 执行后，页面对应位置文字真的变了。
+- 一段脚本追加 3 个节点后，页高按预期增加，且**render 只被调用 1 次**（打印计数）。
+- 脚本改属性 → 样式生效（复用 T7-D 的指令对账）。
+- 脚本抛异常时进程不崩，错误信息能打出来。
+- `zig build check` 仍然全绿。
+
 ### 风险
 
-- `el_text` 的 `set_text` 在头文件里没有公开声明（`el_text.h` 只有 `get_text`），
-  可能要走 `element` 的其他入口或直接改 `m_text` 后手动失效。这是**本工单最大的未知**，
-  先读 `el_text.cpp` / `element.cpp` 的真实实现，再决定要不要给 litehtml 打一个最小补丁
-  （若打补丁，记进 `third_party/litehtml/SOURCE.txt`）。
-- 改树后 litehtml 的失效跟踪是否覆盖「文本内容变化」，必须实测，不能假设。
+- QuickJS 的 GC 与 litehtml 的元素生命周期是两套东西：JS 侧持有已删除节点的引用会悬空。
+  最小可行做法是文档级的「代」机制——文档销毁时整批失效。
+- litehtml 的 `el_script` 是否会参与排版、脚本文本是否会漏进可见文本，需要实测。
+- 绑定层手写容易出现「属性名对但语义不对」（比如 `innerHTML` 的 replace 语义）。
 
 ---
 
@@ -214,3 +262,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 - 2026-12-19：JS 路线评估完成（不是工单，是 T7-D 的前置论证）——新增探针 `test/probe_t7c_rebuild.c`
   与 `zig build t7c`，实测整页重建 ReleaseSmall 下 16.25 / 53.63 / 189.40 ms（S/M/L），否决 A 方案；
   同时确认 litehtml 的树可变，改走 A′。结论落档 `docs/T7-JS支持路线评估.md`。
+- 2026-12-19：T7-D 完成——可变树验证，上游零改动，新增 7 个 `zigfly_node*` C ABI 与
+  `test/probe_t7d_mutate.c`（`zig build t7d`，已挂进 `check`），34/34 断言 PASS。
+  结构改动约 12 ms、属性改动约 5 ms（6.4 KB 页面，真实管线），对照整页重建约 24 ms。
+  结论落档 `docs/T7-D-可变树验证.md`。
