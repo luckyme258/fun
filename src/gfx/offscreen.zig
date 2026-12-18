@@ -14,6 +14,8 @@ const std = @import("std");
 const dx = @import("dx.zig");
 
 pub const drawlist = @import("drawlist.zig");
+pub const text = @import("text.zig");
+pub const dwrite = @import("dwrite.zig");
 pub const Color = drawlist.Color;
 
 const Vertex = drawlist.Vertex;
@@ -23,12 +25,17 @@ const Vertex = drawlist.Vertex;
 pub const vb_capacity: usize = 32768;
 
 const shader_src =
+    \\Texture2D    atlas_tex : register(t0);
+    \\SamplerState atlas_smp : register(s0);
+    \\
     \\struct VSIn  {
     \\    float2 pos    : POSITION;
     \\    float4 col    : COLOR;
     \\    float2 local  : LOCAL;
     \\    float2 bxy    : BOX;
     \\    float2 params : PARAMS;   // x = 圆角半径, y = 边框宽度(0 = 实心)
+    \\    float2 uv     : TEXCOORD;
+    \\    float  mode   : TEXMODE;  // 0 = SDF 形状, 1 = 图集采样(字形)
     \\};
     \\struct VSOut {
     \\    float4 pos    : SV_POSITION;
@@ -36,6 +43,8 @@ const shader_src =
     \\    float2 local  : LOCAL;
     \\    float2 bxy    : BOX;
     \\    float2 params : PARAMS;
+    \\    float2 uv     : TEXCOORD;
+    \\    float  mode   : TEXMODE;
     \\};
     \\VSOut vs_main(VSIn i) {
     \\    VSOut o;
@@ -44,6 +53,8 @@ const shader_src =
     \\    o.local = i.local;
     \\    o.bxy = i.bxy;
     \\    o.params = i.params;
+    \\    o.uv = i.uv;
+    \\    o.mode = i.mode;
     \\    return o;
     \\}
     \\// 圆角矩形的有符号距离：<0 在内，>0 在外，单位是像素
@@ -52,6 +63,11 @@ const shader_src =
     \\    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
     \\}
     \\float4 ps_main(VSOut i) : SV_TARGET {
+    \\    if (i.mode > 0.5) {
+    \\        // 字形：图集 R8 存的是覆盖度，颜色由顶点给（跟浏览器一样，字形是蒙版）
+    \\        float a = atlas_tex.Sample(atlas_smp, i.uv).r;
+    \\        return float4(i.col.rgb, i.col.a * a);
+    \\    }
     \\    float d = sd_round_box(i.local, i.bxy, i.params.x);
     \\    float cov;
     \\    if (i.params.y > 0.0) {
@@ -83,6 +99,9 @@ pub const Renderer = struct {
     /// 实际拿到的驱动类型（1=硬件 5=WARP）与特性级别，供报告用
     driver_type: u32,
     feature_level: u32,
+    /// T2：字形图集（由 text.zig 的 Atlas 建好，这里只负责绑）
+    atlas_srv: ?*dx.ShaderResourceView = null,
+    atlas_sampler: ?*dx.SamplerState = null,
 
     pub fn init(width: u32, height: u32) !Renderer {
         var device: ?*dx.Device = null;
@@ -228,6 +247,24 @@ pub const Renderer = struct {
                 .input_slot_class = dx.D3D11_INPUT_PER_VERTEX_DATA,
                 .instance_data_step_rate = 0,
             },
+            .{
+                .semantic_name = "TEXCOORD",
+                .semantic_index = 0,
+                .format = dx.DXGI_FORMAT_R32G32_FLOAT,
+                .input_slot = 0,
+                .aligned_byte_offset = 48,
+                .input_slot_class = dx.D3D11_INPUT_PER_VERTEX_DATA,
+                .instance_data_step_rate = 0,
+            },
+            .{
+                .semantic_name = "TEXMODE",
+                .semantic_index = 0,
+                .format = dx.DXGI_FORMAT_R32_FLOAT,
+                .input_slot = 0,
+                .aligned_byte_offset = 56,
+                .input_slot_class = dx.D3D11_INPUT_PER_VERTEX_DATA,
+                .instance_data_step_rate = 0,
+            },
         };
         var layout: ?*dx.InputLayout = null;
         if (!dx.succeeded(device.?.vtbl.CreateInputLayout(
@@ -320,6 +357,12 @@ pub const Renderer = struct {
         dx.releaseUnknown(@ptrCast(self.rt));
         self.ctx.release();
         self.device.release();
+    }
+
+    /// 绑定字形图集（text.zig 里 Atlas::flush 建好 SRV/采样器之后调一次）
+    pub fn attachAtlas(self: *Renderer, srv: *dx.ShaderResourceView, sampler: *dx.SamplerState) void {
+        self.atlas_srv = srv;
+        self.atlas_sampler = sampler;
     }
 
     /// 清屏到某个颜色（整张渲染目标）
@@ -421,6 +464,16 @@ pub const Renderer = struct {
 
         // 混合态：SDF 抗锯齿边靠它落地（alpha 混合）
         self.ctx.vtbl.OMSetBlendState(self.ctx, @ptrCast(self.bs), null, 0xffff_ffff);
+
+        // 字形图集（没接文本层时这两条不设，着色器的 mode 分支也不会走到）
+        if (self.atlas_srv) |srv| {
+            var s: ?*dx.ShaderResourceView = srv;
+            self.ctx.vtbl.PSSetShaderResources(self.ctx, 0, 1, &s);
+        }
+        if (self.atlas_sampler) |smp| {
+            var s: ?*dx.SamplerState = smp;
+            self.ctx.vtbl.PSSetSamplers(self.ctx, 0, 1, &s);
+        }
     }
 
     /// 把渲染目标读回 CPU。返回 RGBA8、行紧凑（pitch = width*4）的拷贝。

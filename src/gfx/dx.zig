@@ -34,7 +34,9 @@ pub const D3D_FEATURE_LEVEL_10_1: u32 = 0xa100;
 pub const D3D_FEATURE_LEVEL_11_0: u32 = 0xb000;
 
 pub const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28;
+pub const DXGI_FORMAT_R8_UNORM: u32 = 61;
 pub const DXGI_FORMAT_R32G32_FLOAT: u32 = 16;
+pub const DXGI_FORMAT_R32_FLOAT: u32 = 41;
 pub const DXGI_FORMAT_R32G32B32A32_FLOAT: u32 = 2;
 
 pub const D3D11_USAGE_DEFAULT: u32 = 0;
@@ -43,6 +45,7 @@ pub const D3D11_USAGE_DYNAMIC: u32 = 2;
 pub const D3D11_USAGE_STAGING: u32 = 3;
 
 pub const D3D11_BIND_VERTEX_BUFFER: u32 = 0x1;
+pub const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
 pub const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
 
 pub const D3D11_CPU_ACCESS_WRITE: u32 = 0x10000;
@@ -56,6 +59,12 @@ pub const D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST: u32 = 4;
 
 pub const FILL_SOLID: u32 = 3;
 pub const CULL_NONE: u32 = 1;
+
+// ---- 采样（T2 字形图集要用）---------------------------------------------
+pub const D3D11_FILTER_MIN_MAG_MIP_LINEAR: u32 = 0x15;
+pub const D3D11_TEXTURE_ADDRESS_CLAMP: u32 = 3;
+pub const D3D11_COMPARISON_NEVER: u32 = 1;
+pub const D3D11_FLOAT32_MAX: f32 = 3.402823466e38;
 
 // ---- 混合（T4 起要用：SDF 抗锯齿边缘靠 alpha 混合落地）------------------
 pub const D3D11_BLEND_ONE: u32 = 2;
@@ -145,6 +154,19 @@ pub const Rect = extern struct {
     bottom: i32,
 };
 
+pub const SamplerDesc = extern struct {
+    filter: u32,
+    address_u: u32,
+    address_v: u32,
+    address_w: u32,
+    mip_lod_bias: f32,
+    max_anisotropy: u32,
+    comparison_func: u32,
+    border_color: [4]f32,
+    min_lod: f32,
+    max_lod: f32,
+};
+
 pub const RasterizerDesc = extern struct {
     fill_mode: u32,
     cull_mode: u32,
@@ -187,6 +209,8 @@ pub const PixelShader = extern struct { vtbl: *const *const anyopaque };
 pub const InputLayout = extern struct { vtbl: *const *const anyopaque };
 pub const RasterizerState = extern struct { vtbl: *const *const anyopaque };
 pub const BlendState = extern struct { vtbl: *const *const anyopaque };
+pub const ShaderResourceView = extern struct { vtbl: *const *const anyopaque };
+pub const SamplerState = extern struct { vtbl: *const *const anyopaque };
 
 pub const RenderTargetView = extern struct {
     vtbl: *const Vtbl,
@@ -217,7 +241,7 @@ pub const Device = extern struct {
         CreateTexture1D: *const anyopaque,
         CreateTexture2D: *const fn (*Device, *const Texture2DDesc, ?*const SubresourceData, *?*Texture2D) callconv(.winapi) HRESULT, // 5
         CreateTexture3D: *const anyopaque,
-        CreateShaderResourceView: *const anyopaque,
+        CreateShaderResourceView: *const fn (*Device, *anyopaque, ?*const anyopaque, *?*ShaderResourceView) callconv(.winapi) HRESULT, // 7
         CreateUnorderedAccessView: *const anyopaque,
         CreateRenderTargetView: *const fn (*Device, ?*anyopaque, ?*const anyopaque, *?*RenderTargetView) callconv(.winapi) HRESULT, // 9
         CreateDepthStencilView: *const anyopaque,
@@ -233,7 +257,7 @@ pub const Device = extern struct {
         CreateBlendState: *const fn (*Device, *const BlendDesc, *?*BlendState) callconv(.winapi) HRESULT, // 20
         CreateDepthStencilState: *const anyopaque,
         CreateRasterizerState: *const fn (*Device, *const RasterizerDesc, *?*RasterizerState) callconv(.winapi) HRESULT, // 22
-        CreateSamplerState: *const anyopaque,
+        CreateSamplerState: *const fn (*Device, *const SamplerDesc, *?*SamplerState) callconv(.winapi) HRESULT, // 23
         CreateQuery: *const anyopaque,
         CreatePredicate: *const anyopaque,
         CreateCounter: *const anyopaque,
@@ -269,9 +293,9 @@ pub const Context = extern struct {
         SetPrivateData: *const anyopaque,
         SetPrivateDataInterface: *const anyopaque,
         VSSetConstantBuffers: *const anyopaque, // 7
-        PSSetShaderResources: *const anyopaque, // 8
+        PSSetShaderResources: *const fn (*Context, u32, u32, *const ?*ShaderResourceView) callconv(.winapi) void, // 8
         PSSetShader: *const fn (*Context, ?*PixelShader, ?*const ?*anyopaque, u32) callconv(.winapi) void, // 9
-        PSSetSamplers: *const anyopaque, // 10
+        PSSetSamplers: *const fn (*Context, u32, u32, *const ?*SamplerState) callconv(.winapi) void, // 10
         VSSetShader: *const fn (*Context, ?*VertexShader, ?*const ?*anyopaque, u32) callconv(.winapi) void, // 11
         DrawIndexed: *const anyopaque,
         Draw: *const fn (*Context, u32, u32) callconv(.winapi) void, // 13
@@ -309,7 +333,7 @@ pub const Context = extern struct {
         RSSetScissorRects: *const fn (*Context, u32, *const Rect) callconv(.winapi) void, // 45
         CopySubresourceRegion: *const anyopaque,
         CopyResource: *const fn (*Context, *anyopaque, *anyopaque) callconv(.winapi) void, // 47
-        UpdateSubresource: *const anyopaque,
+        UpdateSubresource: *const fn (*Context, *anyopaque, u32, ?*const anyopaque, ?*const anyopaque, u32, u32) callconv(.winapi) void, // 48
         CopyStructureCount: *const anyopaque,
         ClearRenderTargetView: *const fn (*Context, *RenderTargetView, *const [4]f32) callconv(.winapi) void, // 50
     };

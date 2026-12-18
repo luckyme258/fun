@@ -67,13 +67,15 @@ pub const Clip = struct {
     bottom: i32,
 };
 
-/// 顶点布局（stride 48）：
+/// 顶点布局（stride 60，全 f32）：
 ///   pos   @0   像素→NDC 后的裁剪空间坐标
 ///   col   @8   RGBA
 ///   local @24  相对形状中心的像素偏移（y 向下，SDF 靠 abs 抹掉方向）
 ///   half  @32  形状半宽半高
 ///   radius@40  圆角半径（px）
 ///   border@44  边框宽度（px），0 = 实心填充
+///   uv    @48  图集坐标（仅 mode=1 的字形图元用）
+///   mode  @56  0 = SDF 形状，1 = 纹理采样（字形）
 pub const Vertex = extern struct {
     pos: [2]f32,
     col: [4]f32,
@@ -81,6 +83,8 @@ pub const Vertex = extern struct {
     half: [2]f32,
     radius: f32,
     border: f32,
+    uv: [2]f32,
+    mode: f32,
 };
 
 /// 一个批次：同一裁剪矩形下的一段连续顶点
@@ -178,6 +182,21 @@ pub const DrawList = struct {
         try self.emit(x + hw, y + hh, hw, hh, radius, t, c);
     }
 
+    /// 字形图元：把图集里的一块 R8 覆盖度按 `c` 上色铺到这个矩形上（mode = 1）。
+    /// 坐标是像素、左上原点；uv 是图集归一化坐标。
+    pub fn drawGlyphQuad(
+        self: *DrawList,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        uv0: [2]f32,
+        uv1: [2]f32,
+        c: Color,
+    ) !void {
+        try self.emitEx(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0, 0, uv0, uv1, 1.0, c);
+    }
+
     // ---- 内部 ------------------------------------------------------------
     fn clipOf(self: *const DrawList, r: Rect) Clip {
         // 往外取整：裁剪区的右/下边界按 ceil，保证「半像素的裁剪边」不会漏一行
@@ -201,6 +220,22 @@ pub const DrawList = struct {
 
     /// 发一个形状：永远 6 个顶点（两个三角形），形状差异全在顶点属性里
     fn emit(self: *DrawList, cx: f32, cy: f32, hw: f32, hh: f32, radius: f32, border: f32, c: Color) !void {
+        try self.emitEx(cx, cy, hw, hh, radius, border, .{ 0, 0 }, .{ 0, 0 }, 0.0, c);
+    }
+
+    fn emitEx(
+        self: *DrawList,
+        cx: f32,
+        cy: f32,
+        hw: f32,
+        hh: f32,
+        radius: f32,
+        border: f32,
+        uv0: [2]f32,
+        uv1: [2]f32,
+        mode: f32,
+        c: Color,
+    ) !void {
         // `!(x > 0)` 顺带挡掉 NaN
         if (!(hw > 0.0) or !(hh > 0.0)) return;
 
@@ -223,9 +258,11 @@ pub const DrawList = struct {
             });
         }
 
-        // 四边形按形状外扩 1px：SDF 在边缘 1px 内做过渡，不外扩会把抗锯齿边切掉
-        const ex = hw + 1.0;
-        const ey = hh + 1.0;
+        // 形状：四边形外扩 1px（SDF 在边缘 1px 内做过渡，不外扩会把抗锯齿边切掉）。
+        // 字形（mode=1）：不扩，四边形严格贴合图集块，靠线性采样对齐纹素。
+        const pad: f32 = if (mode > 0.5) 0.0 else 1.0;
+        const ex = hw + pad;
+        const ey = hh + pad;
         const r = @min(radius, @min(hw, hh));
         const col = c.toF32();
         const W: f32 = @floatFromInt(self.width);
@@ -233,6 +270,9 @@ pub const DrawList = struct {
 
         const xs = [4]f32{ cx - ex, cx + ex, cx + ex, cx - ex };
         const ys = [4]f32{ cy - ey, cy - ey, cy + ey, cy + ey };
+        // 与 xs/ys 对应的 uv 角
+        const us = [4]f32{ uv0[0], uv1[0], uv1[0], uv0[0] };
+        const vs = [4]f32{ uv0[1], uv0[1], uv1[1], uv1[1] };
         const order = [6]u8{ 0, 1, 2, 0, 2, 3 };
 
         try self.verts.ensureUnusedCapacity(self.alloc, 6);
@@ -246,6 +286,8 @@ pub const DrawList = struct {
                 .half = .{ hw, hh },
                 .radius = r,
                 .border = border,
+                .uv = .{ us[i], vs[i] },
+                .mode = mode,
             });
         }
         self.spans.items[self.spans.items.len - 1].count += 6;
