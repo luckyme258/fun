@@ -17,7 +17,7 @@
 |---|---|---|---|
 | HTML5 解析 + DOM 树 + CSS 语法解析 + URL/编码 | **Lexbor**（`ref/lexbor`） | C / Apache-2.0 | 一套覆盖解析侧全部需求 |
 | JS 引擎 | **QuickJS-NG**（`ref/quickjs`） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
-| QuickJS 的 Zig 构建 + 绑定 | **mitchellh/zig-quickjs-ng**（上游 URL 依赖） | Zig / MIT | 提供 Zig 模块 `quickjs`（`Runtime`/`Context`/`eval` 等，覆盖约 95% API）并自动链接 quickjs-ng，替代手工写构建胶水 |
+| QuickJS 的 Zig 构建 + 绑定 | **mitchellh/zig-quickjs-ng**（上游 URL 依赖，**暂不建议直接用**） | Zig / MIT | 提供 Zig 模块 `quickjs` 并自动链接 quickjs-ng，但官方仅支持到 Zig 0.14，0.17.1 实测需打 5 处补丁才跑通；现阶段以 `zig cc` 编 `ref/quickjs` + 自写 `@cImport` 为主 |
 | CSS 层叠 / 计算样式 / 选择器匹配 | **libcss**（NetSurf） | C / MIT | 选择器匹配、层叠、继承、计算样式 |
 | 布局排版 | **litehtml** | C++ / BSD-3 | 现成 HTML/CSS 布局+渲染库（block/inline/flex/表格）；用 `zig c++` 编成静态库，C 接口包一层调用 |
 | Bidi 双向文本（若需跨平台） | **SheenBidi** | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
@@ -102,7 +102,9 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 - 首次引入用 `zig fetch --save <url>` 自动写入版本和 hash；之后 `zig build` 自动拉取并缓存到全局 Zig cache，项目目录里不落源码。
 - `build.zig` 里 `b.dependency("quickjs", .{ .target = ..., .optimize = ... })` 取模块：`exe.root_module.addImport("quickjs", dep.module("quickjs"))` 并 `exe.linkLibrary(dep.artifact("quickjs-ng"))`。
 - zig-quickjs-ng 内部已锁定 quickjs-ng 的 commit 并一起编译，不需要我们再单独编 `ref/quickjs`（`ref/` 仅作阅读参考）。
-- 版本注意：zig-quickjs-ng 要求对应发布版 Zig（`build.zig.zon` 的 `minimum_zig_version` 目前标 0.14.0，实际以它 lock 的版本为准），与 MyZig 的 Zig 0.17.1 是否兼容需先验证；不兼容时退路是直接用 `zig cc` 编 `ref/quickjs` + 手写 `@cImport`。
+- 版本注意（2026-12-18 实测，Zig 0.17.1）：
+  - **zig-quickjs-ng 官方目前不兼容 Zig 0.17.1**（仓库最后提交 2026-01-06，面向 0.14）。直接引入会在构建脚本报 `linkLibrary` / `linkLibC` / `addIncludePath` / `addCSourceFiles` 等 API 已移除；打完补丁后 `src/value.zig` 还有 `@bitCast` 到 extern enum 的编译错误。实测在 0.17.1 下需要动 5 处（`exe.root_module.linkLibrary`、`lib.root_module.link_libc = true`、`lib.root_module.addIncludePath`、`lib.root_module.addCSourceFiles`、`Value.fromCVal`/`cval` 改用 `@enumFromInt`/`@intFromEnum` 逐字段构造），改完后 `ctx.eval("1+2")` 可跑通。但它要求“直接引上游 URL”不能带补丁 → 要么等上游/提 PR，要么退回 **`zig cc` 编 `ref/quickjs` + 手写少量 `@cImport` 绑定**（推荐，最稳，只写用到的 API）。
+  - `vancluever/z2d` 的 `minimum_zig_version = "0.17.0"`，与 0.17.1 兼容，可直接作为上游 URL 依赖。
 - 只有本地自研的 **MyZig（`D:\codes\myzig`）** 例外：按项目约定直接用本地文件夹 path 依赖，不 vendoring。
 
 ### 低配机器优化重点
