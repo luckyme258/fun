@@ -91,7 +91,6 @@ pub const Atlas = struct {
     device: *dx.Device,
     texture: ?*dx.Texture2D = null,
     srv: ?*dx.ShaderResourceView = null,
-    sampler: ?*dx.SamplerState = null,
 
     pub fn init(alloc: std.mem.Allocator, device: *dx.Device, size: u32) !Atlas {
         const px = try alloc.alloc(u8, @as(usize, size) * @as(usize, size));
@@ -100,7 +99,6 @@ pub const Atlas = struct {
     }
 
     pub fn deinit(self: *Atlas, alloc: std.mem.Allocator) void {
-        if (self.sampler) |s| dx.releaseUnknown(@ptrCast(s));
         if (self.srv) |s| dx.releaseUnknown(@ptrCast(s));
         if (self.texture) |t| dx.releaseUnknown(@ptrCast(t));
         alloc.free(self.pixels);
@@ -175,22 +173,6 @@ pub const Atlas = struct {
             if (!dx.succeeded(self.device.vtbl.CreateShaderResourceView(self.device, @ptrCast(tex.?), null, &srv)) or srv == null)
                 return;
             self.srv = srv.?;
-
-            const sd = dx.SamplerDesc{
-                .filter = dx.D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-                .address_u = dx.D3D11_TEXTURE_ADDRESS_CLAMP,
-                .address_v = dx.D3D11_TEXTURE_ADDRESS_CLAMP,
-                .address_w = dx.D3D11_TEXTURE_ADDRESS_CLAMP,
-                .mip_lod_bias = 0,
-                .max_anisotropy = 1,
-                .comparison_func = dx.D3D11_COMPARISON_NEVER,
-                .border_color = .{ 0, 0, 0, 0 },
-                .min_lod = 0,
-                .max_lod = dx.D3D11_FLOAT32_MAX,
-            };
-            var smp: ?*dx.SamplerState = null;
-            if (!dx.succeeded(self.device.vtbl.CreateSamplerState(self.device, &sd, &smp)) or smp == null) return;
-            self.sampler = smp.?;
         }
 
         if (!self.dirty) return;

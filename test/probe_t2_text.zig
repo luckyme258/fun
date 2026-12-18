@@ -164,9 +164,7 @@ pub fn main() !void {
         if (atlas.texture != null) "已建" else "未建",
     });
 
-    if (atlas.srv) |srv| {
-        if (atlas.sampler) |smp| r.attachAtlas(srv, smp);
-    }
+    if (atlas.srv) |srv| r.attachTexture(0, srv);
 
     // 两张图集都在用：这里分开提交两次，验完各自的对账再说（合页是 T5 的事）
     r.clear(.{ .r = bg[0], .g = bg[1], .b = bg[2], .a = 255 });

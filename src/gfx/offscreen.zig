@@ -16,6 +16,8 @@ const dx = @import("dx.zig");
 pub const drawlist = @import("drawlist.zig");
 pub const text = @import("text.zig");
 pub const dwrite = @import("dwrite.zig");
+pub const image = @import("image.zig");
+pub const wic = @import("wic.zig");
 pub const Color = drawlist.Color;
 
 const Vertex = drawlist.Vertex;
@@ -23,6 +25,9 @@ const Vertex = drawlist.Vertex;
 /// 顶点缓冲容量（顶点数）。一个形状 6 顶点，3.2 万顶点 ≈ 5400 个图元一批，
 /// 超了就分块 Map/Unmap 多趟提交，不丢图元。
 pub const vb_capacity: usize = 32768;
+
+/// 同时能绑定的贴图槽数（0 = 字形图集，1.. = 图片）。8 张够一屏，超了就不再登记。
+pub const max_textures: usize = 8;
 
 const shader_src =
     \\Texture2D    atlas_tex : register(t0);
@@ -63,6 +68,11 @@ const shader_src =
     \\    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
     \\}
     \\float4 ps_main(VSOut i) : SV_TARGET {
+    \\    if (i.mode > 1.5) {
+    \\        // 图片：BGRA 全彩（预乘 alpha），顶点色做乘算，等于 CSS 的 opacity/蒙版都免费
+    \\        float4 t = atlas_tex.Sample(atlas_smp, i.uv);
+    \\        return float4(t.rgb * i.col.rgb, t.a * i.col.a);
+    \\    }
     \\    if (i.mode > 0.5) {
     \\        // 字形：图集 R8 存的是覆盖度，颜色由顶点给（跟浏览器一样，字形是蒙版）
     \\        float a = atlas_tex.Sample(atlas_smp, i.uv).r;
@@ -99,9 +109,10 @@ pub const Renderer = struct {
     /// 实际拿到的驱动类型（1=硬件 5=WARP）与特性级别，供报告用
     driver_type: u32,
     feature_level: u32,
-    /// T2：字形图集（由 text.zig 的 Atlas 建好，这里只负责绑）
-    atlas_srv: ?*dx.ShaderResourceView = null,
-    atlas_sampler: ?*dx.SamplerState = null,
+    /// 共用的采样器（双线性 + CLAMP），字形与图片都用它
+    sampler: *dx.SamplerState,
+    /// 贴图槽：id → SRV。0 号默认给字形图集，1.. 给图片（T5）。只存指针不拥有。
+    tex_srvs: [max_textures]?*dx.ShaderResourceView = @splat(null),
 
     pub fn init(width: u32, height: u32) !Renderer {
         var device: ?*dx.Device = null;
@@ -325,6 +336,24 @@ pub const Renderer = struct {
         if (!dx.succeeded(device.?.vtbl.CreateBlendState(device.?, &bs_desc, &bs)) or bs == null)
             return error.BlendStateFailed;
 
+        // 采样器：字形图集和图片共用一个（双线性 + CLAMP）。
+        // 图片缩放要的就是双线性；字形那边靠「落点取整 + 纹素对齐」保持锐利，不靠 filter。
+        const sd = dx.SamplerDesc{
+            .filter = dx.D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            .address_u = dx.D3D11_TEXTURE_ADDRESS_CLAMP,
+            .address_v = dx.D3D11_TEXTURE_ADDRESS_CLAMP,
+            .address_w = dx.D3D11_TEXTURE_ADDRESS_CLAMP,
+            .mip_lod_bias = 0,
+            .max_anisotropy = 1,
+            .comparison_func = dx.D3D11_COMPARISON_NEVER,
+            .border_color = .{ 0, 0, 0, 0 },
+            .min_lod = 0,
+            .max_lod = dx.D3D11_FLOAT32_MAX,
+        };
+        var smp: ?*dx.SamplerState = null;
+        if (!dx.succeeded(device.?.vtbl.CreateSamplerState(device.?, &sd, &smp)) or smp == null)
+            return error.SamplerFailed;
+
         return .{
             .width = width,
             .height = height,
@@ -339,6 +368,7 @@ pub const Renderer = struct {
             .vb = vb.?,
             .rs = rs.?,
             .bs = bs.?,
+            .sampler = smp.?,
             .driver_type = driver,
             .feature_level = fl,
         };
@@ -352,6 +382,7 @@ pub const Renderer = struct {
         dx.releaseUnknown(@ptrCast(self.vs));
         dx.releaseUnknown(@ptrCast(self.bs));
         dx.releaseUnknown(@ptrCast(self.rs));
+        dx.releaseUnknown(@ptrCast(self.sampler));
         dx.releaseUnknown(@ptrCast(self.staging));
         self.rtv.release();
         dx.releaseUnknown(@ptrCast(self.rt));
@@ -359,10 +390,11 @@ pub const Renderer = struct {
         self.device.release();
     }
 
-    /// 绑定字形图集（text.zig 里 Atlas::flush 建好 SRV/采样器之后调一次）
-    pub fn attachAtlas(self: *Renderer, srv: *dx.ShaderResourceView, sampler: *dx.SamplerState) void {
-        self.atlas_srv = srv;
-        self.atlas_sampler = sampler;
+    /// 登记一张贴图（id 与 DrawList.setTexture 的参数一致）。
+    /// SRV 的生命周期由调用方（Atlas / Image）管，Renderer 只存指针、不负责释放。
+    pub fn attachTexture(self: *Renderer, id: u32, srv: ?*dx.ShaderResourceView) void {
+        if (id >= max_textures) return;
+        self.tex_srvs[id] = srv;
     }
 
     /// 清屏到某个颜色（整张渲染目标）
@@ -418,6 +450,9 @@ pub const Renderer = struct {
                     .bottom = sp.clip.bottom,
                 };
                 self.ctx.vtbl.RSSetScissorRects(self.ctx, 1, &rect);
+                // 贴图跟着批次走：一个 Draw 只能绑一个 SRV，换图必须已经切过批次
+                var srv_opt: ?*dx.ShaderResourceView = if (sp.tex < max_textures) self.tex_srvs[sp.tex] else null;
+                self.ctx.vtbl.PSSetShaderResources(self.ctx, 0, 1, &srv_opt);
                 self.ctx.vtbl.Draw(self.ctx, @intCast(b - a), @intCast(a - base));
             }
             base = chunk_end;
@@ -465,15 +500,9 @@ pub const Renderer = struct {
         // 混合态：SDF 抗锯齿边靠它落地（alpha 混合）
         self.ctx.vtbl.OMSetBlendState(self.ctx, @ptrCast(self.bs), null, 0xffff_ffff);
 
-        // 字形图集（没接文本层时这两条不设，着色器的 mode 分支也不会走到）
-        if (self.atlas_srv) |srv| {
-            var s: ?*dx.ShaderResourceView = srv;
-            self.ctx.vtbl.PSSetShaderResources(self.ctx, 0, 1, &s);
-        }
-        if (self.atlas_sampler) |smp| {
-            var s: ?*dx.SamplerState = smp;
-            self.ctx.vtbl.PSSetSamplers(self.ctx, 0, 1, &s);
-        }
+        // 采样器：字形和图片共用（槽 0）
+        var smp: ?*dx.SamplerState = self.sampler;
+        self.ctx.vtbl.PSSetSamplers(self.ctx, 0, 1, &smp);
     }
 
     /// 把渲染目标读回 CPU。返回 RGBA8、行紧凑（pitch = width*4）的拷贝。
@@ -575,6 +604,11 @@ extern "kernel32" fn WriteFile(
 ) callconv(.winapi) i32;
 
 extern "kernel32" fn CloseHandle(obj: HANDLE) callconv(.winapi) i32;
+
+/// 把一段字节写到相对路径（相对当前工作目录）。探针造夹具、落盘验图都用它。
+pub fn writeFile(path: []const u8, data: []const u8) !void {
+    try writeFileRaw(path, data);
+}
 
 fn writeFileRaw(path: []const u8, data: []const u8) !void {
     var wide: [1024]u16 = undefined;

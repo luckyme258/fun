@@ -87,9 +87,11 @@ pub const Vertex = extern struct {
     mode: f32,
 };
 
-/// 一个批次：同一裁剪矩形下的一段连续顶点
+/// 一个批次：同一裁剪矩形 + 同一张贴图下的一段连续顶点。
+/// 贴图变化也必须切批（一次 Draw 只能绑一个 SRV 槽 0）。
 pub const Span = struct {
     clip: Clip,
+    tex: u32 = 0,
     start: u32,
     count: u32,
 };
@@ -104,6 +106,8 @@ pub const DrawList = struct {
     spans: std.ArrayList(Span) = .empty,
     clip_stack: [max_clip_depth]Rect = undefined,
     clip_depth: usize = 0,
+    /// 当前要绑的贴图 id（0 = 字形图集，1.. = 图片；具体映射由 Renderer 维护）
+    cur_tex: u32 = 0,
     alloc: std.mem.Allocator,
 
     pub fn init(alloc: std.mem.Allocator, width: u32, height: u32) DrawList {
@@ -120,7 +124,13 @@ pub const DrawList = struct {
         self.verts.clearRetainingCapacity();
         self.spans.clearRetainingCapacity();
         self.clip_depth = 0;
+        self.cur_tex = 0;
         self.clear_color = clear_color;
+    }
+
+    /// 切换后续图元用的贴图（同一裁剪下换图会切一个新批次）
+    pub fn setTexture(self: *DrawList, id: u32) void {
+        self.cur_tex = id;
     }
 
     // ---- 统计（验收时要打数字，不靠肉眼）---------------------------------
@@ -184,6 +194,12 @@ pub const DrawList = struct {
 
     /// 字形图元：把图集里的一块 R8 覆盖度按 `c` 上色铺到这个矩形上（mode = 1）。
     /// 坐标是像素、左上原点；uv 是图集归一化坐标。
+    ///
+    /// 落点对齐整像素：图集里只有一份（单相位）光栅结果，如果四边形落在小数坐标上，
+    /// 双线性采样会把边缘再插值一遍——表现就是字发软、个别笔画一亮一暗。
+    /// 取整后 1 纹素 = 1 像素，采样点在纹素中心，锐度回到光栅时的水平。
+    /// 代价是笔位有 ≤0.5px 的量化误差（长行最多差半像素），肉眼不可见；
+    /// 真要消除它得上分相位缓存（每字形 4 份），那是后面的优化，不是正确性。
     pub fn drawGlyphQuad(
         self: *DrawList,
         x: f32,
@@ -194,7 +210,26 @@ pub const DrawList = struct {
         uv1: [2]f32,
         c: Color,
     ) !void {
-        try self.emitEx(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0, 0, uv0, uv1, 1.0, c);
+        const gx = @round(x);
+        const gy = @round(y);
+        try self.emitEx(gx + w * 0.5, gy + h * 0.5, w * 0.5, h * 0.5, 0, 0, uv0, uv1, 1.0, c);
+    }
+
+    /// 图片图元：把贴图（id 由 setTexture 指定）的 uv 区域铺到这个矩形上（mode = 2）。
+    /// 跟字形不同，这里采样的是 BGRA 全彩 + alpha，颜色直接来自纹理，顶点色只做乘算
+    /// （这样以后做 hover 遮罩/半透明图片不用改管线）。
+    /// 不取整：图片本来就要缩放，取整只会让缩放比例失真。
+    pub fn drawImage(
+        self: *DrawList,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        uv0: [2]f32,
+        uv1: [2]f32,
+        tint: Color,
+    ) !void {
+        try self.emitEx(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0, 0, uv0, uv1, 2.0, tint);
     }
 
     // ---- 内部 ------------------------------------------------------------
@@ -249,10 +284,12 @@ pub const DrawList = struct {
         if (sc.right <= sc.left or sc.bottom <= sc.top) return;
 
         const need_new_span = self.spans.items.len == 0 or
-            !sameClip(self.spans.items[self.spans.items.len - 1].clip, sc);
+            !sameClip(self.spans.items[self.spans.items.len - 1].clip, sc) or
+            self.spans.items[self.spans.items.len - 1].tex != self.cur_tex;
         if (need_new_span) {
             try self.spans.append(self.alloc, .{
                 .clip = sc,
+                .tex = self.cur_tex,
                 .start = @intCast(self.verts.items.len),
                 .count = 0,
             });

@@ -4,15 +4,16 @@ const std = @import("std");
 //
 // 现状（2026-12-18）：
 //   - 外壳层（src/shell）与它的单测在这里；
-//   - gfx（手写 D3D11 绑定 + 离屏渲染 + DrawList + DirectWrite 度量 + GDI 字形）作为具名模块 `gfx` 供探针 import；
+//   - gfx（手写 D3D11 绑定 + 离屏渲染 + DrawList + DirectWrite 度量 + GDI 字形 + WIC 解图）作为具名模块 `gfx` 供探针 import；
 //   - C/C++ 侧（litehtml 适配器）目前仍由 `build/build_probe.bat` 单独验证，还没接进来。
 //
 // 用法：
-//   zig build check         全量验收：外壳层单测 + T3 离屏 + T4 DrawList + T2 字体
+//   zig build check         全量验收：外壳层单测 + T3 离屏 + T4 DrawList + T2 字体 + T5 图片
 //   zig build test          只跑外壳层单测（不起窗口、不碰 D3D11）
 //   zig build smoke         T3：D3D11 离屏探针（出 zig-out\t3_offscreen.bmp）
 //   zig build t4            T4：DrawList 探针（出 zig-out\t4_drawlist.bmp）
 //   zig build t2            T2：字体层探针（出 zig-out\t2_text.bmp）
+//   zig build t5            T5：图片探针（出 zig-out\t5_image.bmp）
 //   zig build               目前没有产物（避免把"还没实现的 exe"伪装出来）
 
 pub fn build(b: *std.Build) void {
@@ -90,4 +91,19 @@ pub fn build(b: *std.Build) void {
     probe2_run.step.dependOn(b.getInstallStep());
     b.step("t2", "跑 T2 文字探针（DWrite 度量 + 字形图集 + 像素对账）").dependOn(&probe2_run.step);
     check_step.dependOn(&probe2_run.step);
+
+    // T5 探针：WIC 解图（PNG/JPEG）→ 纹理 → DrawList 图片图元 → 像素对账。
+    const probe5_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t5_image.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    probe5_mod.addImport("gfx", gfx_mod);
+    const probe5 = b.addExecutable(.{ .name = "probe_t5_image", .root_module = probe5_mod });
+    b.installArtifact(probe5);
+
+    const probe5_run = b.addRunArtifact(probe5);
+    probe5_run.step.dependOn(b.getInstallStep());
+    b.step("t5", "跑 T5 图片探针（WIC 解图 + 纹理 + background-size 几何）").dependOn(&probe5_run.step);
+    check_step.dependOn(&probe5_run.step);
 }
