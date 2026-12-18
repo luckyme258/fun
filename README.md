@@ -112,11 +112,11 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T2 | DirectWrite 字体层（真实字体度量 + GDI 灰度字形 + 图集 + 文本图元） | ✅ 完成，11/11 像素对账命中，`docs/T2-字体层说明.md` |
 | T4 | DrawList + 2D 光栅原语（圆角/边框/裁剪栈） | ✅ 完成，19/19 像素对账命中，`docs/T4-DrawList说明.md` |
 | T5 | 图片支持（WIC + `draw_image` + 背景语义） | ✅ 完成，17/17 像素对账命中，`docs/T5-图片支持说明.md` |
-| T6 | 事件分发与增量重排（脏矩形） | 待做 |
-| T7 | 窗口壳（Win32 窗口 + 地址栏 + 导航） | 待做 |
+| T6 | 增量重绘（脏矩形 + 区域提交 + 图片去重） | ✅ 完成，16/16 像素对账命中（增量 == 全量逐字节相同），`docs/T6-脏矩形说明.md` |
+| T7 | 事件分发 + 窗口壳（Win32 窗口 + 地址栏 + 导航） | 待做 |
 
-跑法：`zig build check`（一把梭：外壳层单测 10/10 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17）。
-单跑分别是 `zig build test` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）。
+跑法：`zig build check`（一把梭：外壳层单测 10/10 + 脏矩形单测 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16）。
+单跑分别是 `zig build test` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`）。
 
 ## 里程碑（草案）
 
@@ -158,10 +158,10 @@ zigfly/
 ├─ include/zigfly/canvas.h     # T1：litehtml 适配的纯 C ABI（32 个回调）
 ├─ src/
 │  ├─ platform/                # litehtml document_container 适配器（C++）
-│  ├─ gfx/                     # T3/T4/T2/T5：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig）+ DrawList（drawlist.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig）
+│  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
 │  └─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
-├─ test/                       # smoke_*.{c,cpp,zig} / probe_t4_drawlist.zig / probe_t2_text.zig / probe_t5_image.zig / fixtures（JPEG 夹具 + 生成脚本）
-├─ docs/                       # 接入验证报告、T1/T2/T3/T4/T5 说明、壳层来源清单
+├─ test/                       # smoke_*.{c,cpp,zig} / probe_t4_drawlist.zig / probe_t2_text.zig / probe_t5_image.zig / probe_t6_damage.zig / fixtures（JPEG 夹具 + 生成脚本）
+├─ docs/                       # 接入验证报告、T1–T6 说明、壳层来源清单
 └─ build/
 ```
 

@@ -33,8 +33,16 @@ pub fn build(b: *std.Build) void {
     shell_mod.link_libc = true;
 
     const shell_tests = b.addTest(.{ .root_module = shell_mod });
-    const test_step = b.step("test", "跑外壳层单测");
+    const test_step = b.step("test", "跑单测（外壳层 + 脏矩形）");
     test_step.dependOn(&b.addRunArtifact(shell_tests).step);
+
+    // 脏矩形是纯 CPU 逻辑（不碰 D3D），单独一个 test 目标，跟着 `zig build test` 一起跑
+    const dmg_mod = b.createModule(.{
+        .root_source_file = b.path("src/gfx/damage.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dmg_mod })).step);
 
     // T3 探针：D3D11 离屏渲染 → 读回 → 像素对账 → 存 BMP。
     // 依赖系统 d3d11.dll / d3dcompiler_47.dll（Windows 自带），不打包、不需要 SDK。
@@ -106,4 +114,19 @@ pub fn build(b: *std.Build) void {
     probe5_run.step.dependOn(b.getInstallStep());
     b.step("t5", "跑 T5 图片探针（WIC 解图 + 纹理 + background-size 几何）").dependOn(&probe5_run.step);
     check_step.dependOn(&probe5_run.step);
+
+    // T6 探针：脏矩形合并 → 只补画一块 → 与整帧重画逐字节对比。
+    const probe6_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t6_damage.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    probe6_mod.addImport("gfx", gfx_mod);
+    const probe6 = b.addExecutable(.{ .name = "probe_t6_damage", .root_module = probe6_mod });
+    b.installArtifact(probe6);
+
+    const probe6_run = b.addRunArtifact(probe6);
+    probe6_run.step.dependOn(b.getInstallStep());
+    b.step("t6", "跑 T6 脏矩形探针（合并 + 区域提交 + 增量==全量像素对账）").dependOn(&probe6_run.step);
+    check_step.dependOn(&probe6_run.step);
 }

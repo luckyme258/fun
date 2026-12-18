@@ -66,6 +66,51 @@ pub const Image = struct {
     }
 };
 
+/// 按路径去重的图片缓存：同一张图只解一次、只占一张纹理。
+/// 页面里 logo/图标会被引用几十次，没有去重光显存就爆了（T5 的 max_textures 只有 8 个槽）。
+pub const Cache = struct {
+    alloc: std.mem.Allocator,
+    device: *dx.Device,
+    map: std.StringHashMapUnmanaged(Image) = .empty,
+    /// 真实解码次数（验收用：取两次同一路径，这个数只能 +1）
+    decodes: usize = 0,
+    /// 累计占用字节（按 BGRA 算，报告里能看出解码开销）
+    decoded_bytes: usize = 0,
+
+    pub fn init(alloc: std.mem.Allocator, device: *dx.Device) Cache {
+        return .{ .alloc = alloc, .device = device };
+    }
+
+    pub fn deinit(self: *Cache) void {
+        var it = self.map.iterator();
+        while (it.next()) |kv| {
+            self.alloc.free(kv.key_ptr.*);
+            var img = kv.value_ptr.*;
+            img.deinit();
+        }
+        self.map.deinit(self.alloc);
+    }
+
+    /// 取（没有就解）。返回的指针由 Cache 持有，Cache.deinit 之前一直有效。
+    pub fn get(self: *Cache, path: []const u8) !*Image {
+        if (self.map.getPtr(path)) |p| return p;
+
+        var img = try Image.loadFile(self.alloc, self.device, path);
+        errdefer img.deinit();
+        const key = try self.alloc.dupe(u8, path);
+        errdefer self.alloc.free(key);
+
+        try self.map.put(self.alloc, key, img);
+        self.decodes += 1;
+        self.decoded_bytes += @as(usize, img.width) * @as(usize, img.height) * 4;
+        return self.map.getPtr(key).?;
+    }
+
+    pub fn count(self: *const Cache) usize {
+        return self.map.count();
+    }
+};
+
 /// CSS `background-size` 的几何：把图（iw×ih）铺进区域（bw×bh），返回目标矩形。
 ///
 /// - `stretch`：直接拉伸到区域（CSS 默认 `100% 100%`）

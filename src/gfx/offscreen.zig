@@ -18,6 +18,7 @@ pub const text = @import("text.zig");
 pub const dwrite = @import("dwrite.zig");
 pub const image = @import("image.zig");
 pub const wic = @import("wic.zig");
+pub const damage = @import("damage.zig");
 pub const Color = drawlist.Color;
 
 const Vertex = drawlist.Vertex;
@@ -421,6 +422,16 @@ pub const Renderer = struct {
 
     /// 提交但不改清屏色（给 fillRect 这种"只画一笔"的调用留着）。
     pub fn submitList(self: *Renderer, list: *drawlist.DrawList) void {
+        self.submitListClipped(list, null);
+    }
+
+    /// 只画 `clip` 框住的这一块（脏矩形重绘）。`clip` 与本批次的裁剪区求交，
+    /// 框外的像素一个都不碰 —— 屏上已有的内容原样留着，这才叫增量重绘。
+    /// `clip == null` 等价于整张画布。
+    pub fn submitListClipped(self: *Renderer, list: *drawlist.DrawList, clip: ?drawlist.Rect) void {
+        if (clip) |c| {
+            if (!(c.w > 0 and c.h > 0)) return; // 空区域直接不发 Draw
+        }
         self.bindPipeline();
 
         const total = list.verts.items.len;
@@ -449,6 +460,18 @@ pub const Renderer = struct {
                     .right = sp.clip.right,
                     .bottom = sp.clip.bottom,
                 };
+                if (clip) |c| {
+                    // 与本批次的裁剪求交：脏矩形只能让实际绘制范围变小
+                    const cl: i32 = @intFromFloat(@floor(c.x));
+                    const ct: i32 = @intFromFloat(@floor(c.y));
+                    const cr: i32 = @intFromFloat(@ceil(c.right()));
+                    const cb: i32 = @intFromFloat(@ceil(c.bottom()));
+                    rect.left = @max(rect.left, cl);
+                    rect.top = @max(rect.top, ct);
+                    rect.right = @min(rect.right, cr);
+                    rect.bottom = @min(rect.bottom, cb);
+                    if (rect.right <= rect.left or rect.bottom <= rect.top) continue;
+                }
                 self.ctx.vtbl.RSSetScissorRects(self.ctx, 1, &rect);
                 // 贴图跟着批次走：一个 Draw 只能绑一个 SRV，换图必须已经切过批次
                 var srv_opt: ?*dx.ShaderResourceView = if (sp.tex < max_textures) self.tex_srvs[sp.tex] else null;
