@@ -112,11 +112,11 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T2 | DirectWrite 字体层（真实字体度量 + GDI 灰度字形 + 图集 + 文本图元） | ✅ 完成，11/11 像素对账命中，`docs/T2-字体层说明.md` |
 | T4 | DrawList + 2D 光栅原语（圆角/边框/裁剪栈） | ✅ 完成，19/19 像素对账命中，`docs/T4-DrawList说明.md` |
 | T5 | 图片支持（WIC + `draw_image` + 背景语义） | ✅ 完成，17/17 像素对账命中，`docs/T5-图片支持说明.md` |
-| T6 | 增量重绘（脏矩形 + 区域提交 + 图片去重） | ✅ 完成，16/16 像素对账命中（增量 == 全量逐字节相同），`docs/T6-脏矩形说明.md` |
+| T6 | 增量重绘（脏矩形 + 区域提交 + 图片去重） | ✅ 完成，16/16 像素对账命中（增量 == 全量逐字节相同），实测只补一块脏区快 4.45×/13.36×/13.69×（240p/720p/1080p），`docs/T6-脏矩形说明.md` |
 | T7 | 事件分发 + 窗口壳（Win32 窗口 + 地址栏 + 导航） | 待做 |
 
 跑法：`zig build check`（一把梭：外壳层单测 10/10 + 脏矩形单测 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16）。
-单跑分别是 `zig build test` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`）。
+单跑分别是 `zig build test` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`，并打印 240p/720p/1080p 三段全量 vs 增量的耗时）。
 
 ## 里程碑（草案）
 

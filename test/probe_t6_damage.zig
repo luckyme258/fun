@@ -100,6 +100,113 @@ fn buildScene(list: *drawlist.DrawList, hi: usize) !void {
     try list.fillRect(12, 176, 200, 32, .{ .r = 0xF0, .g = 0xC0, .b = 0x40, .a = 255 });
 }
 
+// Zig 0.17 的 std.time 只剩常量（Timer/nanoTimestamp 都没了），计时直接问系统：
+// QPC 是 Windows 上唯一稳定的高精度计数器，频率开机固定，用它算纳秒。
+extern "kernel32" fn QueryPerformanceCounter(v: *i64) callconv(.winapi) i32;
+extern "kernel32" fn QueryPerformanceFrequency(v: *i64) callconv(.winapi) i32;
+
+fn nowNs() i64 {
+    var c: i64 = 0;
+    var f: i64 = 0;
+    _ = QueryPerformanceCounter(&c);
+    _ = QueryPerformanceFrequency(&f);
+    // c 可能已经很大（开机计数），c*1e9 会溢出 i64，所以走浮点
+    return @intFromFloat(@as(f64, @floatFromInt(c)) * 1_000_000_000.0 / @as(f64, @floatFromInt(@max(f, 1))));
+}
+
+/// 性能对账用的场景：铺满画布的圆角卡片网格（纯形状，不走贴图，避免读盘干扰计时）。
+/// 返回「第 k 张卡片」的脏矩形，增量那一路就拿它当脏区。
+fn buildGrid(list: *drawlist.DrawList, w: u32, h: u32, card: f32, gap: f32, k: usize) damage.Rect {
+    const fw: f32 = @floatFromInt(w);
+    const fh: f32 = @floatFromInt(h);
+    const cols: usize = @intFromFloat(@max(1, @floor((fw - gap) / (card + gap))));
+    const rows: usize = @intFromFloat(@max(1, @floor((fh - gap) / (card + gap))));
+
+    list.reset(.{ .r = bg.r, .g = bg.g, .b = bg.b, .a = 255 });
+    // 增量那一路不清屏，靠这一笔把脏区铺成底色（整帧渲染时它等同于清屏）
+    list.fillRect(0, 0, fw, fh, bg) catch {};
+
+    var i: usize = 0;
+    var hit = damage.Rect{ .left = 0, .top = 0, .right = 1, .bottom = 1 };
+    while (i < cols * rows) : (i += 1) {
+        const col: f32 = @floatFromInt(i % cols);
+        const row: f32 = @floatFromInt(i / cols);
+        const x = gap + col * (card + gap);
+        const y = gap + row * (card + gap);
+        list.fillRoundRect(x, y, card, card, card * 0.15, .{
+            .r = @truncate(64 + (i * 37) % 160),
+            .g = @truncate(64 + (i * 71) % 160),
+            .b = @truncate(64 + (i * 113) % 160),
+            .a = 255,
+        }) catch {};
+        if (i == k) hit = .{
+            .left = @as(i32, @intFromFloat(x)),
+            .top = @as(i32, @intFromFloat(y)),
+            .right = @as(i32, @intFromFloat(@ceil(x + card))) + 1,
+            .bottom = @as(i32, @intFromFloat(@ceil(y + card))) + 1,
+        };
+    }
+    return hit;
+}
+
+/// 量一帧多少钱：N 帧连着跑，最后读回一次逼 GPU 把活干完，总时长 / N = 吞吐。
+/// 两条路量的东西一样（同样的 list、同样的画布），差别只在「整帧提交」还是「只提交脏区」。
+/// 这台机器抖得厉害（同一份代码两次能差 2 倍），所以跑 3 轮取最小值 —— 最小值才是最接近
+/// 「没有被打断时这帧要多久」的那个数，平均值会被后台任务带跑。
+fn benchSize(alloc: std.mem.Allocator, w: u32, h: u32, iters: usize, card: f32) !void {
+    var r = try gfx.Renderer.init(w, h);
+    defer r.deinit();
+
+    var list = drawlist.DrawList.init(alloc, w, h);
+    defer list.deinit();
+    const patch = buildGrid(&list, w, h, card, 12, 5);
+
+    const pixels_total: u64 = @as(u64, w) * @as(u64, h);
+    const pixels_patch: u64 = @as(u64, @intCast(patch.width())) * @as(u64, @intCast(patch.height()));
+
+    var full_ns: i64 = std.math.maxInt(i64);
+    var incr_ns: i64 = std.math.maxInt(i64);
+    var round: usize = 0;
+    while (round < 3) : (round += 1) {
+        const t0 = nowNs();
+        var n: usize = 0;
+        while (n < iters) : (n += 1) {
+            r.clear(bg); // 全量：整屏清 + 整帧提交
+            r.submitList(&list);
+        }
+        const sink = try r.readback(alloc); // 逼同步
+        alloc.free(sink);
+        full_ns = @min(full_ns, nowNs() - t0);
+
+        const t1 = nowNs();
+        n = 0;
+        while (n < iters) : (n += 1) {
+            // 增量：不清屏（底色那笔在图元里，带同一个 clip 只刷脏区），只提交脏区
+            r.submitListClipped(&list, .{
+                .x = @floatFromInt(patch.left),
+                .y = @floatFromInt(patch.top),
+                .w = @floatFromInt(patch.width()),
+                .h = @floatFromInt(patch.height()),
+            });
+        }
+        const sink2 = try r.readback(alloc);
+        alloc.free(sink2);
+        incr_ns = @min(incr_ns, nowNs() - t1);
+    }
+
+    const full_us = @as(f64, @floatFromInt(full_ns)) / @as(f64, @floatFromInt(iters)) / 1000.0;
+    const incr_us = @as(f64, @floatFromInt(incr_ns)) / @as(f64, @floatFromInt(iters)) / 1000.0;
+
+    std.debug.print("[perf] {d}x{d}  图元={d} 顶点={d} 批次={d}  脏区 {d}x{d} = {d:.2}% 像素\n", .{
+        w, h, list.shapeCount(), list.verts.items.len, list.batchCount(),
+        patch.width(), patch.height(),
+        @as(f64, @floatFromInt(pixels_patch)) * 100.0 / @as(f64, @floatFromInt(pixels_total)),
+    });
+    std.debug.print("[perf] {d}x{d}  全量 {d:.1}us/帧   增量 {d:.1}us/帧   提速 {d:.2}x  ({d} 帧/轮)\n", .{
+        w, h, full_us, incr_us, full_us / @max(incr_us, 0.001), iters,
+    });
+}
+
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
 
@@ -298,6 +405,14 @@ pub fn main() !void {
         const s3 = std.fmt.bufPrint(&tmp, "脏区外变化 {d} 像素", .{outside_diff}) catch "?";
         ok("变化全在脏区内", outside_diff == 0, s3);
     }
+
+    // ================= 7) 性能：增量到底省了多少 ==========================
+    // 判据是吞吐：N 帧连着跑、最后读回一次逼 GPU 干完，总时长 / N。
+    // 两条路用同一张 list，唯一差别是「整屏清 + 整帧提交」还是「只提交脏区」。
+    std.debug.print("[perf] 计时口径：{s}\n", .{"N 帧连跑 + 一次读回同步，取 总时长/N"});
+    try benchSize(alloc, 320, 240, 400, 64);
+    try benchSize(alloc, 1280, 720, 120, 96);
+    try benchSize(alloc, 1920, 1080, 60, 120);
 
     try gfx.saveBmp("zig-out\\t6_damage.bmp", sent, canvas_w, canvas_h, alloc);
     std.debug.print("[t6] 已存 zig-out\\t6_damage.bmp（哨兵帧：只有一块被画过）\n", .{});
