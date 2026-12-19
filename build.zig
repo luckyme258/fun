@@ -578,6 +578,37 @@ pub fn build(b: *std.Build) void {
     const probe7eevent_run = b.addRunArtifact(probe7eevent);
     b.step("t7e-event", "T7-E C2：命中测试 + 事件派发（React onClick + useState）").dependOn(&probe7eevent_run.step);
 
+    // --- T7-E C12：Range 诊断探针 ---
+    const probe7erange_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_range.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe7erange_mod.link_libc = true;
+    probe7erange_mod.link_libcpp = true;
+    probe7erange_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe7erange_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe7erange_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7erange_mod.linkLibrary(litehtml_lib);
+    probe7erange_mod.linkLibrary(qjs_lib);
+
+    const probe7erange = b.addExecutable(.{
+        .name = "probe_t7e_range",
+        .root_module = probe7erange_mod,
+    });
+    probe7erange.stack_size = 16 * 1024 * 1024;
+    const probe7erange_run = b.addRunArtifact(probe7erange);
+    b.step("t7e-range", "T7-E C12：Range 诊断（PI 部分选区 / 活体边界）").dependOn(&probe7erange_run.step);
+
     // --- T7-E 诊断：Vue 3.5（只诊断，不算 C 档）---
     // 素材：https://unpkg.com/vue@3.5.13/dist/vue.global.prod.js  (157,924 B)
     const vue_dir = b.option([]const u8, "vue-dir", "目录里要有 vue.global.prod.js（Vue 3.5 完整版）") orelse "E:/codes/fun/.zig-cache/vue35";

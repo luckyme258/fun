@@ -564,3 +564,89 @@ Vue 3.5 多出三样 React 根本不碰的东西，全在 `dom/nodes` 断言之�
 | WPT `dom/nodes` | 2306 / 1232 / **53.43%**，逐文件对账 **零回归** |
 | `zig build check` | 34/34 |
 | react / event / hit 三探针 | 全绿 |
+
+## 15. C12　Range / `document.createRange`（53.43% → 61.27%）
+
+### 15.1 为什么先做 Range
+
+`dom/nodes` 里 Range 最早只出现在一个文件（`processing-instruction-attributes-clone-and-range.html`），
+但它不是"角落 API"：**React 18 的 `getClientRects`-less 分支、Vue 的 `v-html` 收尾、
+以及几乎所有富文本站点（编辑器、评论区、划词工具）都先 `document.createRange()` 再取内容**。
+缺 `createRange` 的浏览器在站点眼里就是"老 IE"，会走降级分支甚至直接不渲染。
+
+于是这一档的口径是：**先把 Range 的对象模型和活体语义做对，再谈几何**。
+
+### 15.2 做了什么
+
+在 `src/js/bridge.zig` 里新增（全部是原生 JS，不碰 C++ 侧）：
+
+| 层 | 内容 |
+|---|---|
+| 文档序 | `__rootOf` / `__pathOf` / `__cmpDoc` / `__containsNode`，并给 `Node` 补 `contains` / `compareDocumentPosition` |
+| 活体注册表 | `__ranges`：所有活体 Range 按创建顺序挂在这里，DOM 变更时统一回灌 |
+| 字符数据变更 | `__rangeChar`：`appendData` / `insertData` / `deleteData` / `replaceData` / `splitText` 之后搬移边界点偏移 |
+| 节点增删 | `__rangeNodeGone` / `__rangeNodeAdded`：被摘掉的子树里的边界点搬到父节点的原下标，新增节点让祖先侧偏移 +1 |
+| `Range.prototype` | 36 个成员：`setStart`/`setEnd`/4×`setXxxBefore\|After`、`collapse`、`selectNode`、`selectNodeContents`、`cloneRange`、`detach`、`compareBoundaryPoints`、`comparePoint`、`isPointInRange`、`intersectsNode`、`toString`、`deleteContents`、`extractContents`、`cloneContents`、`insertNode`、`surroundContents`、`createContextualFragment`、`getBoundingClientRect`、`getClientRects` |
+| 其他 | `Node.splitText`、`Node.normalize`、`g.Range`（可构造）、`g.AbstractRange`、`g.StaticRange`、`Node.prototype.createRange` |
+| `DOMParser` | HTML 分支复用 `parseHTML`；XML 分支自建 `__xmlParse`（元素/属性/文本/PI/注释/CDATA/DOCTYPE，不做命名空间与 DTD），`contentType = 'application/xml'` |
+
+`getBoundingClientRect` / `getClientRects` 目前返回 0 矩形（真几何要等 T7-B 上屏后的布局查询），
+这是刻意的：**先让调用方拿到"形状对但数值为 0"的对象，比抛 `undefined is not a function` 强得多**。
+
+### 15.3 探针 `zig build t7e-range`
+
+Range 的错法太隐蔽（范围塌缩、片段重复、多一个孩子都不会报错），所以先建探针再改：
+`test/probe_t7e_range.zig` 照抄 WPT 的 range 用例与活体场景，只把断言换成打印。
+12 个 label：`[setup] [wrap] [case1-clone] [case1-delete] [case3-clone] [case3-extract]
+[case2-clone] [live-inside] [live-cross] [chardata] [xml] [xml-range]`。
+
+探针立刻暴露三处确定性错误（都是"数字不对"，不是"猜出来的"）：
+
+1. **`__cmpPoints` 祖先分支不等式写反**：`if (i2 < o2)` 应为 `if (i2 >= o2)`。
+   后果极隐蔽——`setEnd` 直接把范围塌缩成一个点，`toString()` 返回空串。
+2. **`__rangePieces` 起点/终点枚举不截断**：祖先侧把"包含另一端的那一支"整棵收进来、
+   又在末尾把前缀收一遍，出现 5 个 `childNodes` 的重复。
+   改法：`stopStart`（终点在自己子树里时停在那一支之前）+ 逐层 `limit`
+   （该层正是终点则限 `eO`；是终点祖先则停在包含终点的那一支之前）+ 终点是起点祖先时不再收孩子。
+3. **`CharacterData` 方法把 PI 排除了**：原来用 `__isChar()` 判 `nodeType`，7（PI）不在内，
+   导致 PI 一个字节都改不动。新增 `__isCD()`（3/4/7/8）替换
+   `appendData/insertData/deleteData/replaceData/substringData/length`，
+   另给 PI 补了实例级 `toggleAttribute`（Node 版读写 `_attrs`，PI 的恒为空）。
+
+### 15.4 指标从哪来
+
+只跑 `dom/nodes` 会低估 Range 的覆盖：这个目录里 Range 只出现一次。
+所以额外稀疏检出 `dom/ranges`（53 个文件 / 88 条）作为 C12 的真指标：
+
+- 起点 8/84（9.52%）——29 条直接踩在 `new Range()` 抛 `Illegal constructor` 上；
+- 放开构造 + 补 `StaticRange` + 补 `Node.normalize`（含 `__rangeTextMerge`：
+  把被合并节点上的边界点搬到保留节点并重算偏移）→ **41/88（46.59%）**。
+
+`dom/nodes` 侧同步从 1232/2306 走到 **1419/2316（61.27%）**，逐文件对账**零回归**、净增 187 条。
+
+### 15.5 剩余失败分类（`dom/ranges`，47 条）
+
+| 类别 | 条数 | 结论 |
+|---|---|---|
+| `Range.expand`（Chrome 专有，非标准） | 8 | 不做，明确写进"不实现清单" |
+| shadow DOM（`attachShadow` / `ShadowRoot` 未实现） | 10 | 要做得先铺整层 shadow 基础设施，性价比待议 |
+| `Range-adopt-test` 三条 | 3 | 卡在我们 `ensurePreInsertionValidity` 太严（往已有根元素的 Document 追加元素直接抛 `HierarchyRequestError`），规范允许 adopt 后搬移 |
+| Attr 作容器（`Range-attribute-nodes`） | 8 | 规范要求 Attr 的 length 恒为 0、片段恒为空；我们的 Attr 没有 `children`，取值处一碰就炸 |
+| 跨根 `WrongDocumentError` 未抛 | 3 | `comparePoint` / `compareBoundaryPoints` 缺根比对（已补判，待下轮验证） |
+| `normalize` 细节（`endOffset` 期望 0 得 3） | 2 | 合并后边界点折叠顺序与规范差一步 |
+| `IndexSizeError` 未抛 | 2 | 偏移越界校验漏了字符数据一侧 |
+| 其余（迭代器/`getElementById` 缺失等） | 11 | 依赖我们还没做的 `NodeIterator` / `TreeWalker` / 完整 `Document` 接口 |
+
+结论：**这 47 条里没有一条是真实站点会走的路径**（没人对 Attr 建 Range，没人用 shadow 里的 Range 取文本），
+所以 C12 到此收口，不再为 `dom/ranges` 刷分。
+
+### 15.6 数字
+
+| 项 | 结果 |
+|---|---|
+| WPT `dom/nodes` | 2316 / 1419 / **61.27%**（C11.1 为 53.43%），逐文件对账**零回归**、净增 187 |
+| WPT `dom/ranges` | 88 / 41 / **46.59%**（起点 9.52%） |
+| 逐文件增量 | 11 个文件上涨，最大 `processing-instruction-attributes-clone-and-range` 16→136 |
+| `zig build check` | 34/34 |
+| react / vue / event / hit 四探针 | 全绿（C12 改动后重跑） |
+| `zig build t7e-range` | 12 段输出全部符合规范期望 |

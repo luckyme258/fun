@@ -316,6 +316,7 @@ pub const Prelude =
     \\    n.parentNode = this;
     \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
     \\    this.children.push(n);
+    \\    __rangeNodeAdded(this, this.children.length - 1);
     \\    if (g.__moNotify) g.__moNotify(this, 'childList', { added: [n], prev: this.children.length > 1 ? this.children[this.children.length - 2] : null, next: null });
     \\    if (this.__p) {
     \\      n.__p = __zf_append_child(this.__p, n.__serialize());
@@ -370,6 +371,13 @@ pub const Prelude =
     \\  };
     \\  // ---- CharacterData（Text / Comment 共用）----
     \\  Node.prototype.__isChar = function(){ return this.nodeType === 3 || this.nodeType === 8 || this.nodeType === 4; };
+    \\  // CharacterData 混入的真实成员范围：新规范把 ProcessingInstruction 也算进来，
+    \\  // 所以 appendData / insertData / deleteData / replaceData / substringData / length
+    \\  // 必须连 nodeType 7 一起处理（否则 PI 上一个字节都改不动）。
+    \\  Node.prototype.__isCD = function(){
+    \\    var t = this.nodeType;
+    \\    return t === 3 || t === 4 || t === 7 || t === 8;
+    \\  };
     \\  Node.prototype.__touch = function(){
     \\    var p = this.parentNode;
     \\    if (p) p.__syncUp();
@@ -378,42 +386,81 @@ pub const Prelude =
     \\  Node.prototype.__charNotify = function(oldText){
     \\    if (g.__moNotify && g.__moSubs.length) g.__moNotify(this, 'characterData', { oldValue: oldText });
     \\  };
-    \\  Node.prototype.appendData = function(s){ if (!this.__isChar()) return; var o = this._text; this._text += String(s); this.__charNotify(o); this.__touch(); };
+    \\  // ---- 活体 Range 的维护（规范 4.2.3 / 4.2.4）----
+    \\  // 所有边界点变化都要回灌到活着的 Range 上，否则「改字之后 range 还停在老偏移」。
+    \\  // 只存三样：容器、偏移、属于哪个文档。没有正交化，因为我们的树没有 shadow 边界。
+    \\  var __ranges = [];
+    \\  function __rangeAdj(off, container, node, offset, count, newLen){
+    \\    if (container !== node) return off;
+    \\    // 落在被替换区间右侧：整体左移 count、右补 newLen
+    \\    if (off > offset + count) return off - count + newLen;
+    \\    // 落在被替换区间内部（不含左端）：收到左端
+    \\    if (off > offset) return offset;
+    \\    return off;
+    \\  }
+    \\  function __rangeChar(node, offset, count, newLen){
+    \\    if (!__ranges.length) return;
+    \\    for (var i = 0; i < __ranges.length; i++) {
+    \\      var r = __ranges[i];
+    \\      r._sO = __rangeAdj(r._sO, r._sN, node, offset, count, newLen);
+    \\      r._eO = __rangeAdj(r._eO, r._eN, node, offset, count, newLen);
+    \\    }
+    \\  }
+    \\  function __rangeNodeGone(parent, node, index){
+    \\    if (!__ranges.length) return;
+    \\    for (var i = 0; i < __ranges.length; i++) {
+    \\      var r = __ranges[i];
+    \\      if (r._sN === node || __containsNode(node, r._sN)) { r._sN = parent; r._sO = index; }
+    \\      if (r._eN === node || __containsNode(node, r._eN)) { r._eN = parent; r._eO = index; }
+    \\    }
+    \\  }
+    \\  function __rangeNodeAdded(parent, index){
+    \\    if (!__ranges.length) return;
+    \\    for (var i = 0; i < __ranges.length; i++) {
+    \\      var r = __ranges[i];
+    \\      if (r._sN === parent && r._sO > index) r._sO++;
+    \\      if (r._eN === parent && r._eO > index) r._eO++;
+    \\    }
+    \\  }
+    \\  Node.prototype.appendData = function(s){ if (!this.__isCD()) return; var o = this._text; this._text += String(s); this.__charNotify(o); this.__touch(); };
     \\  Node.prototype.insertData = function(off, s){
-    \\    if (!this.__isChar()) return;
+    \\    if (!this.__isCD()) return;
     \\    off = off >>> 0; s = String(s);
     \\    if (off > this._text.length) domError('insertData offset out of range', 'INDEX_SIZE_ERR');
     \\    var o = this._text;
     \\    this._text = this._text.slice(0, off) + s + this._text.slice(off);
+    \\    __rangeChar(this, off, 0, s.length);
     \\    this.__charNotify(o);
     \\    this.__touch();
     \\  };
     \\  Node.prototype.deleteData = function(off, cnt){
-    \\    if (!this.__isChar()) return;
+    \\    if (!this.__isCD()) return;
     \\    off = off >>> 0; cnt = cnt >>> 0;
     \\    if (off > this._text.length) domError('deleteData offset out of range', 'INDEX_SIZE_ERR');
     \\    var o = this._text;
     \\    this._text = this._text.slice(0, off) + this._text.slice(off + cnt);
+    \\    __rangeChar(this, off, cnt, 0);
     \\    this.__charNotify(o);
     \\    this.__touch();
     \\  };
     \\  Node.prototype.replaceData = function(off, cnt, s){
-    \\    if (!this.__isChar()) return;
+    \\    if (!this.__isCD()) return;
     \\    off = off >>> 0; cnt = cnt >>> 0; s = String(s);
     \\    if (off > this._text.length) domError('replaceData offset out of range', 'INDEX_SIZE_ERR');
     \\    var o = this._text;
     \\    this._text = this._text.slice(0, off) + s + this._text.slice(off + cnt);
+    \\    __rangeChar(this, off, cnt, s.length);
     \\    this.__charNotify(o);
     \\    this.__touch();
     \\  };
     \\  Node.prototype.substringData = function(off, cnt){
-    \\    if (!this.__isChar()) return '';
+    \\    if (!this.__isCD()) return '';
     \\    off = off >>> 0; cnt = cnt >>> 0;
     \\    if (off > this._text.length) domError('substringData offset out of range', 'INDEX_SIZE_ERR');
     \\    return this._text.substr(off, cnt);
     \\  };
     \\  Object.defineProperty(Node.prototype, 'length', {
-    \\    get: function(){ return this.__isChar() ? this._text.length : 0; }
+    \\    get: function(){ return this.__isCD() ? this._text.length : 0; }
     \\  });
     \\  // 命名空间相关只读属性（WPT 的 namespace 用例几乎全靠它们判断）
     \\  Object.defineProperty(Node.prototype, 'localName', {
@@ -510,6 +557,7 @@ pub const Prelude =
     \\        prev: i > 0 ? this.children[i - 1] : null,
     \\        next: i + 1 < this.children.length ? this.children[i + 1] : null
     \\      });
+    \\      __rangeNodeGone(this, n, i);
     \\      this.children.splice(i, 1);
     \\    }
     \\    n.parentNode = null;
@@ -533,6 +581,7 @@ pub const Prelude =
     \\    n.parentNode = this;
     \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
     \\    this.children.splice(i, 0, n);
+    \\    __rangeNodeAdded(this, i);
     \\    if (g.__moNotify) g.__moNotify(this, 'childList', {
     \\      added: [n],
     \\      prev: i > 0 ? this.children[i - 1] : null,
@@ -702,6 +751,14 @@ pub const Prelude =
     \\    for (var i = 0; i < list.length; i++) parts.push(list[i][0] + '="' + __piEsc(list[i][1]) + '"');
     \\    return parts.join(' ');
     \\  }
+    \\  // PI 的 data 整体换掉：等于规范里的「替换 0..len」，活体 Range 必须收拢到 0。
+    \\  function __piSetData(n, s){
+    \\    var o = n._text || '';
+    \\    n._text = s;
+    \\    __rangeChar(n, 0, o.length, s.length);
+    \\    if (n.__charNotify) n.__charNotify(o);
+    \\    if (n.__p && n.parentNode) n.parentNode.__syncUp();
+    \\  }
     \\  function installPIAttrs(n){
     \\    n.getAttributeNames = function(){ return __piParse(this._text).map(function(p){ return p[0]; }); };
     \\    n.hasAttributes = function(){ return __piParse(this._text).length > 0; };
@@ -718,15 +775,29 @@ pub const Prelude =
     \\    n.setAttribute = function(name, value){
     \\      var nm = String(name), l = __piParse(this._text);
     \\      for (var i = 0; i < l.length; i++) {
-    \\        if (l[i][0] === nm) { l[i][1] = String(value); this._text = __piSer(l); return; }
+    \\        if (l[i][0] === nm) { l[i][1] = String(value); __piSetData(this, __piSer(l)); return; }
     \\      }
     \\      l.push([nm, String(value)]);
-    \\      this._text = __piSer(l);
+    \\      __piSetData(this, __piSer(l));
     \\    };
     \\    n.removeAttribute = function(name){
     \\      var nm = String(name), l = __piParse(this._text), out = [];
     \\      for (var i = 0; i < l.length; i++) if (l[i][0] !== nm) out.push(l[i]);
-    \\      this._text = __piSer(out);
+    \\      __piSetData(this, __piSer(out));
+    \\    };
+    \\    // toggleAttribute 也要按 PI 的属性表算：Node.prototype 那个版本读写 _attrs，
+    \\    // PI 的 _attrs 恒为空，会算错「有没有」并因此漏掉 data 重写。
+    \\    n.toggleAttribute = function(name, force){
+    \\      var nm = String(name), l = __piParse(this._text), has = false;
+    \\      for (var i = 0; i < l.length; i++) if (l[i][0] === nm) { has = true; break; }
+    \\      if (has) {
+    \\        if (force === true) return true;
+    \\        this.removeAttribute(nm);
+    \\        return false;
+    \\      }
+    \\      if (force === false) return false;
+    \\      this.setAttribute(nm, '');
+    \\      return true;
     \\    };
     \\    return n;
     \\  }
@@ -1634,8 +1705,10 @@ pub const Prelude =
     \\    },
     \\    set: function(v){
     \\      var old = this.children.slice();
+    \\      var o = this._text || '';
     \\      this.children = [];
     \\      this._text = String(v);
+    \\      __rangeChar(this, 0, o.length, this._text.length);
     \\      if (g.__moNotify && old.length) g.__moNotify(this, 'childList', { removed: old, prev: null, next: null });
     \\      this.__syncUp();
     \\    }
@@ -1649,6 +1722,7 @@ pub const Prelude =
     \\      if (this.nodeType !== 3 && this.nodeType !== 4 && this.nodeType !== 7 && this.nodeType !== 8) return;
     \\      var o = this._text;
     \\      this._text = String(v);
+    \\      __rangeChar(this, 0, o.length, this._text.length);
     \\      this.__charNotify(o);
     \\      var p = this.parentNode;
     \\      if (p) p.__syncUp();
@@ -1660,6 +1734,7 @@ pub const Prelude =
     \\      if (this.nodeType !== 3 && this.nodeType !== 4 && this.nodeType !== 7 && this.nodeType !== 8) return;
     \\      var o = this._text;
     \\      this._text = String(v);
+    \\      __rangeChar(this, 0, o.length, this._text.length);
     \\      this.__charNotify(o);
     \\      if (this.parentNode) this.parentNode.__syncUp();
     \\    }
@@ -1936,7 +2011,428 @@ pub const Prelude =
     \\      try { g[k] = konst[k]; } catch (e) {}
     \\    }
     \\  })();
+    \\  // ---- 文档序 / 包含关系 ----
+    \\  // 不用 compareDocumentPosition 打地基：那玩意儿本身要先有文档序，
+    \\  // 直接用「根 -> 节点」的下标路径做字典序比较，天然一致。
+    \\  function __rootOf(n){ while (n.parentNode) n = n.parentNode; return n; }
+    \\  function __pathOf(n){
+    \\    var p = [];
+    \\    while (n && n.parentNode) { p.unshift(n.parentNode.children.indexOf(n)); n = n.parentNode; }
+    \\    return p;
+    \\  }
+    \\  function __cmpDoc(a, b){
+    \\    if (a === b) return 0;
+    \\    var pa = __pathOf(a), pb = __pathOf(b);
+    \\    var m = pa.length < pb.length ? pa.length : pb.length;
+    \\    for (var i = 0; i < m; i++) if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+    \\    if (pa.length === pb.length) return 0;
+    \\    return pa.length < pb.length ? -1 : 1;
+    \\  }
+    \\  // n 是否包含 other（含自身）
+    \\  function __containsNode(n, other){
+    \\    if (!n || !other || n.nodeType === 2 || other.nodeType === 2) return false;
+    \\    if (n === other) return true;
+    \\    if (__rootOf(n) !== __rootOf(other)) return false;
+    \\    var pa = __pathOf(n), pb = __pathOf(other);
+    \\    if (pa.length >= pb.length) return false;
+    \\    for (var i = 0; i < pa.length; i++) if (pa[i] !== pb[i]) return false;
+    \\    return true;
+    \\  }
+    \\  Node.prototype.contains = function(other){ return __containsNode(this, other); };
+    \\  Node.prototype.compareDocumentPosition = function(other){
+    \\    if (!other || other.nodeType === undefined) throw new TypeError('compareDocumentPosition: argument is not a Node');
+    \\    if (other === this) return 0;
+    \\    // 不同树：DISCONNECTED(1) + IMPLEMENTATION_SPECIFIC(32)
+    \\    if (__rootOf(this) !== __rootOf(other)) return 1 | 32;
+    \\    // other 是祖先：PRECEDING(2) + CONTAINS(8)
+    \\    if (__containsNode(other, this)) return 2 | 8;
+    \\    // this 是祖先：FOLLOWING(4) + CONTAINED_BY(16)
+    \\    if (__containsNode(this, other)) return 4 | 16;
+    \\    return __cmpDoc(this, other) < 0 ? 4 : 2;
+    \\  };
+    \\  // ---- Range ----
+    \\  function __isCharData(n){ var t = n && n.nodeType; return t === 3 || t === 4 || t === 7 || t === 8; }
+    \\  function __nodeLen(n){
+    \\    if (!n) return 0;
+    \\    var t = n.nodeType;
+    \\    if (t === 3 || t === 4 || t === 7 || t === 8) return (n._text || '').length;
+    \\    if (t === 2) return (n.value === undefined || n.value === null) ? 0 : String(n.value).length;
+    \\    return n.children ? n.children.length : 0;
+    \\  }
+    \\  function __checkPoint(n, off, what){
+    \\    if (!n || n.nodeType === undefined) throw new TypeError(what + ': container is not a Node');
+    \\    if (n.nodeType === 10) domError(what + ': container is a DocumentType', 'INVALID_NODE_TYPE_ERR');
+    \\    var o = Number(off);
+    \\    if (o !== o) o = 0;
+    \\    if (o < 0 || o > __nodeLen(n)) domError(what + ': offset ' + o + ' out of range', 'INDEX_SIZE_ERR');
+    \\    return Math.floor(o);
+    \\  }
+    \\  // 两个边界点比先后：返回 -1 / 0 / 1
+    \\  function __cmpPoints(n1, o1, n2, o2){
+    \\    if (n1 === n2) return o1 === o2 ? 0 : (o1 < o2 ? -1 : 1);
+    \\    if (__containsNode(n1, n2)) {
+    \\      var i1 = __pathOf(n2)[__pathOf(n1).length];
+    \\      return i1 >= o1 ? -1 : 1;
+    \\    }
+    \\    if (__containsNode(n2, n1)) {
+    \\      var i2 = __pathOf(n1)[__pathOf(n2).length];
+    \\      return i2 >= o2 ? 1 : -1;
+    \\    }
+    \\    return __cmpDoc(n1, n2) < 0 ? -1 : 1;
+    \\  }
+    \\  // 改字符数据并同步活体 Range / MutationObserver / litehtml
+    \\  function __charReplace(n, off, cnt, s){
+    \\    var o = n._text || '';
+    \\    n._text = o.slice(0, off) + s + o.slice(off + cnt);
+    \\    __rangeChar(n, off, cnt, s.length);
+    \\    if (n.__charNotify) n.__charNotify(o);
+    \\    if (n.parentNode) n.parentNode.__syncUp();
+    \\  }
+    \\  function __textOf(n){
+    \\    if (__isCharData(n)) return n._text || '';
+    \\    var s = '';
+    \\    var kids = n.children || [];
+    \\    for (var i = 0; i < kids.length; i++) s += __textOf(kids[i]);
+    \\    return s;
+    \\  }
+    \\  // 把 Range 覆盖到的内容拆成「片段」列表：{node, from, to}
+    \\  // from/to 为 null = 整个节点都在范围内；否则是字符数据上的偏移区间（to 为 null 表示到末尾）。
+    \\  function __rangePieces(r){
+    \\    var out = [];
+    \\    if (r.collapsed) return out;
+    \\    var sN = r._sN, sO = r._sO, eN = r._eN, eO = r._eO, i;
+    \\    if (sN === eN) {
+    \\      if (__isCharData(sN)) { out.push({ node: sN, from: sO, to: eO }); return out; }
+    \\      var sk = sN.children || [];
+    \\    for (i = sO; i < eO; i++) out.push({ node: sk[i], from: null, to: null });
+    \\      return out;
+    \\    }
+    \\    // 起点若是元素/文档：只收「整个都在范围内」的孩子。终点在自己子树里时，
+    \\    // 要停在包含终点的那一支之前，否则那个孩子会被整个收一遍、再在末尾收一次前缀。
+    \\    if (__isCharData(sN)) out.push({ node: sN, from: sO, to: null });
+    \\    else {
+    \\      var stopStart = (sN.children || []).length;
+    \\      if (__containsNode(sN, eN)) stopStart = __pathOf(eN)[__pathOf(sN).length];
+    \\      var sk2 = sN.children || [];
+    \\      for (i = sO; i < stopStart; i++) out.push({ node: sk2[i], from: null, to: null });
+    \\    }
+    \\    // 往上走，逐层收「后继兄弟」。每一层都要有界：
+    \\    //   - 这一层正是终点 -> 只收到 eO 之前
+    \\    //   - 这一层是终点的祖先 -> 停在「包含终点的那一支」之前（那一支交给末端的终点处理）
+    \\    var anc = sN;
+    \\    while (anc && !(anc === eN || __containsNode(anc, eN))) {
+    \\      var p = anc.parentNode;
+    \\      if (!p) break;
+    \\      var idx = p.children.indexOf(anc);
+    \\      var limit = p.children.length;
+    \\      if (p === eN) limit = eO;
+    \\      else if (__containsNode(p, eN)) limit = __pathOf(eN)[__pathOf(p).length];
+    \\      for (var k = idx + 1; k < limit; k++) out.push({ node: p.children[k], from: null, to: null });
+    \\      anc = p;
+    \\    }
+    \\    // 终点：字符数据收 [0,eO)；元素/文档收下标 < eO 的孩子。
+    \\    // 终点是起点的祖先时什么都不用收——那些孩子要么在起点之前，要么已被上面的兄弟收过。
+    \\    if (__isCharData(eN)) out.push({ node: eN, from: 0, to: eO });
+    \\    else if (!__containsNode(eN, sN)) {
+    \\      var ek = eN.children || [];
+    \\      for (var m = 0; m < eO; m++) out.push({ node: ek[m], from: null, to: null });
+    \\    }
+    \\    return out;
+    \\  }
+    \\  function __RangeProto(){}
+    \\  var __RP = __RangeProto.prototype;
+    \\  function makeRange(d){
+    \\    var r = Object.create(__RP);
+    \\    r._doc = d || doc;
+    \\    r._sN = r._eN = r._doc;
+    \\    r._sO = r._eO = 0;
+    \\    __ranges.push(r);
+    \\    return r;
+    \\  }
+    \\  Object.defineProperty(__RP, 'startContainer', { get: function(){ return this._sN; } });
+    \\  Object.defineProperty(__RP, 'startOffset', { get: function(){ return this._sO; } });
+    \\  Object.defineProperty(__RP, 'endContainer', { get: function(){ return this._eN; } });
+    \\  Object.defineProperty(__RP, 'endOffset', { get: function(){ return this._eO; } });
+    \\  Object.defineProperty(__RP, 'collapsed', {
+    \\    get: function(){ return this._sN === this._eN && this._sO === this._eO; }
+    \\  });
+    \\  Object.defineProperty(__RP, 'commonAncestorContainer', {
+    \\    get: function(){
+    \\      var n = this._sN;
+    \\      while (n) {
+    \\        if (n === this._eN || __containsNode(n, this._eN)) return n;
+    \\        n = n.parentNode;
+    \\      }
+    \\      return null;
+    \\    }
+    \\  });
+    \\  __RP.setStart = function(node, offset){
+    \\    offset = __checkPoint(node, offset, 'setStart');
+    \\    this._sN = node; this._sO = offset;
+    \\    if (__cmpPoints(node, offset, this._eN, this._eO) > 0) { this._eN = node; this._eO = offset; }
+    \\  };
+    \\  __RP.setEnd = function(node, offset){
+    \\    offset = __checkPoint(node, offset, 'setEnd');
+    \\    this._eN = node; this._eO = offset;
+    \\    if (__cmpPoints(node, offset, this._sN, this._sO) < 0) { this._sN = node; this._sO = offset; }
+    \\  };
+    \\  __RP.setStartBefore = function(node){
+    \\    var p = node && node.parentNode;
+    \\    if (!p) domError('setStartBefore: node has no parent', 'INVALID_NODE_TYPE_ERR');
+    \\    this.setStart(p, p.children.indexOf(node));
+    \\  };
+    \\  __RP.setStartAfter = function(node){
+    \\    var p = node && node.parentNode;
+    \\    if (!p) domError('setStartAfter: node has no parent', 'INVALID_NODE_TYPE_ERR');
+    \\    this.setStart(p, p.children.indexOf(node) + 1);
+    \\  };
+    \\  __RP.setEndBefore = function(node){
+    \\    var p = node && node.parentNode;
+    \\    if (!p) domError('setEndBefore: node has no parent', 'INVALID_NODE_TYPE_ERR');
+    \\    this.setEnd(p, p.children.indexOf(node));
+    \\  };
+    \\  __RP.setEndAfter = function(node){
+    \\    var p = node && node.parentNode;
+    \\    if (!p) domError('setEndAfter: node has no parent', 'INVALID_NODE_TYPE_ERR');
+    \\    this.setEnd(p, p.children.indexOf(node) + 1);
+    \\  };
+    \\  __RP.collapse = function(toStart){
+    \\    if (toStart) { this._eN = this._sN; this._eO = this._sO; }
+    \\    else { this._sN = this._eN; this._sO = this._eO; }
+    \\  };
+    \\  __RP.selectNode = function(node){
+    \\    var p = node && node.parentNode;
+    \\    if (!p) domError('selectNode: node has no parent', 'INVALID_NODE_TYPE_ERR');
+    \\    var i = p.children.indexOf(node);
+    \\    this._sN = p; this._sO = i; this._eN = p; this._eO = i + 1;
+    \\  };
+    \\  __RP.selectNodeContents = function(node){
+    \\    if (!node || node.nodeType === 10) domError('selectNodeContents: invalid node', 'INVALID_NODE_TYPE_ERR');
+    \\    this._sN = node; this._sO = 0; this._eN = node; this._eO = __nodeLen(node);
+    \\  };
+    \\  __RP.cloneRange = function(){
+    \\    var r = makeRange(this._doc);
+    \\    r._sN = this._sN; r._sO = this._sO; r._eN = this._eN; r._eO = this._eO;
+    \\    return r;
+    \\  };
+    \\  __RP.detach = function(){
+    \\    var i = __ranges.indexOf(this);
+    \\    if (i >= 0) __ranges.splice(i, 1);
+    \\  };
+    \\  __RP.compareBoundaryPoints = function(how, src){
+    \\    if (!src || src._sN === undefined) throw new TypeError('compareBoundaryPoints: sourceRange is not a Range');
+    \\    how = how >>> 0;
+    \\    var a, b;
+    \\    if (how === 0) { a = [this._sN, this._sO]; b = [src._sN, src._sO]; }
+    \\    else if (how === 1) { a = [this._eN, this._eO]; b = [src._sN, src._sO]; }
+    \\    else if (how === 2) { a = [this._eN, this._eO]; b = [src._eN, src._eO]; }
+    \\    else if (how === 3) { a = [this._sN, this._sO]; b = [src._eN, src._eO]; }
+    \\    else domError('compareBoundaryPoints: invalid how', 'NOT_SUPPORTED_ERR');
+    \\    // 两个边界点必须在同一棵树里，否则规范要求 WrongDocumentError
+    \\    if (__rootOf(a[0]) !== __rootOf(b[0])) domError('compareBoundaryPoints: ranges have different roots', 'WRONG_DOCUMENT_ERR');
+    \\    return __cmpPoints(a[0], a[1], b[0], b[1]);
+    \\  };
+    \\  __RP.comparePoint = function(node, offset){
+    \\    offset = __checkPoint(node, offset, 'comparePoint');
+    \\    if (__rootOf(node) !== __rootOf(this._sN)) domError('comparePoint: node has a different root', 'WRONG_DOCUMENT_ERR');
+    \\    if (__cmpPoints(node, offset, this._sN, this._sO) < 0) return -1;
+    \\    if (__cmpPoints(node, offset, this._eN, this._eO) > 0) return 1;
+    \\    return 0;
+    \\  };
+    \\  __RP.isPointInRange = function(node, offset){
+    \\    // 规范：根不同返回 false（不是抛错）
+    \\    if (!node || node.nodeType === undefined) throw new TypeError('isPointInRange: container is not a Node');
+    \\    if (__rootOf(node) !== __rootOf(this._sN)) return false;
+    \\    return this.comparePoint(node, offset) === 0;
+    \\  };
+    \\  __RP.intersectsNode = function(node){
+    \\    if (!node) return false;
+    \\    if (__rootOf(node) !== __rootOf(this._sN)) return false;
+    \\    var p = node.parentNode;
+    \\    if (!p) return true;
+    \\    var i = p.children.indexOf(node);
+    \\    return __cmpPoints(p, i, this._eN, this._eO) < 0 && __cmpPoints(p, i + 1, this._sN, this._sO) > 0;
+    \\  };
+    \\  __RP.toString = function(){
+    \\    var ps = __rangePieces(this), out = '';
+    \\    for (var i = 0; i < ps.length; i++) {
+    \\      var p = ps[i];
+    \\      if (p.from === null) out += __textOf(p.node);
+    \\      else {
+    \\        var t = p.node._text || '';
+    \\        out += t.slice(p.from, p.to === null ? t.length : p.to);
+    \\      }
+    \\    }
+    \\    return out;
+    \\  };
+    \\  __RP.deleteContents = function(){
+    \\    if (this.collapsed) return;
+    \\    var sN = this._sN, sO = this._sO, eN = this._eN, eO = this._eO;
+    \\    if (sN === eN && __isCharData(sN)) {
+    \\      __charReplace(sN, sO, eO - sO, '');
+    \\      this._eN = sN; this._eO = sO;
+    \\      return;
+    \\    }
+    \\    var ps = __rangePieces(this);
+    \\    for (var i = ps.length - 1; i >= 0; i--) {
+    \\      var p = ps[i];
+    \\      if (p.from === null) { if (p.node.parentNode) p.node.parentNode.removeChild(p.node); }
+    \\      else {
+    \\        var t = p.node._text || '';
+    \\        __charReplace(p.node, p.from, (p.to === null ? t.length : p.to) - p.from, '');
+    \\      }
+    \\    }
+    \\    this._eN = sN; this._eO = sO;
+    \\  };
+    \\  __RP.extractContents = function(){
+    \\    var frag = (this._doc || doc).createDocumentFragment();
+    \\    if (this.collapsed) return frag;
+    \\    var sN = this._sN, sO = this._sO;
+    \\    var ps = __rangePieces(this);
+    \\    for (var i = 0; i < ps.length; i++) {
+    \\      var p = ps[i];
+    \\      if (p.from === null) {
+    \\        if (p.node.parentNode) p.node.parentNode.removeChild(p.node);
+    \\        frag.appendChild(p.node);
+    \\      } else {
+    \\        var t = p.node._text || '';
+    \\        var end = (p.to === null) ? t.length : p.to;
+    \\        var c = p.node.cloneNode(false);
+    \\        c._text = t.slice(p.from, end);
+    \\        frag.appendChild(c);
+    \\        __charReplace(p.node, p.from, end - p.from, '');
+    \\      }
+    \\    }
+    \\    this._eN = sN; this._eO = sO;
+    \\    return frag;
+    \\  };
+    \\  __RP.cloneContents = function(){
+    \\    var frag = (this._doc || doc).createDocumentFragment();
+    \\    var ps = __rangePieces(this);
+    \\    for (var i = 0; i < ps.length; i++) {
+    \\      var p = ps[i];
+    \\      if (p.from === null) frag.appendChild(p.node.cloneNode(true));
+    \\      else {
+    \\        var t = p.node._text || '';
+    \\        var end = (p.to === null) ? t.length : p.to;
+    \\        var c = p.node.cloneNode(false);
+    \\        c._text = t.slice(p.from, end);
+    \\        frag.appendChild(c);
+    \\      }
+    \\    }
+    \\    return frag;
+    \\  };
+    \\  __RP.insertNode = function(node){
+    \\    if (!node || node.nodeType === undefined) throw new TypeError('insertNode: node is required');
+    \\    var sN = this._sN, sO = this._sO;
+    \\    if (sN.nodeType === 3) {
+    \\      var rest = sN.splitText(sO);
+    \\      var p = rest.parentNode;
+    \\      if (p) p.insertBefore(node, rest);
+    \\      return;
+    \\    }
+    \\    if (__isCharData(sN)) domError('insertNode: cannot insert into a character data node', 'HIERARCHY_REQUEST_ERR');
+    \\    sN.insertBefore(node, sN.children[sO] || null);
+    \\  };
+    \\  __RP.surroundContents = function(n){
+    \\    if (!n || n.nodeType === undefined) throw new TypeError('surroundContents: node is required');
+    \\    var ps = __rangePieces(this);
+    \\    for (var i = 0; i < ps.length; i++) {
+    \\      if (ps[i].from !== null && ps[i].node.nodeType !== 3) {
+    \\        domError('surroundContents: partially contained non-Text node', 'INVALID_STATE_ERR');
+    \\      }
+    \\    }
+    \\    var frag = this.extractContents();
+    \\    while (n.firstChild) n.removeChild(n.firstChild);
+    \\    this.insertNode(n);
+    \\    n.appendChild(frag);
+    \\    this.selectNode(n);
+    \\  };
+    \\  __RP.createContextualFragment = function(html){
+    \\    var frag = (this._doc || doc).createDocumentFragment();
+    \\    var nodes = parseHTML(frag._doc || doc, String(html));
+    \\    for (var i = 0; i < nodes.length; i++) frag.appendChild(nodes[i]);
+    \\    return frag;
+    \\  };
+    \\  // 排版相关的两个：Range 没有自己的盒子，先把面积给 0（站点只拿它算浮层定位，
+    \\  // 真值要等 T7-C 上屏之后接 selection 再说）。
+    \\  __RP.getBoundingClientRect = function(){
+    \\    return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
+    \\  };
+    \\  __RP.getClientRects = function(){ return []; };
+    \\  // StaticRange：不可变边界点，站点上主要出现在 selection / composition 相关代码里。
+    \\  function __StaticRangeProto(){}
+    \\  var __SRP = __StaticRangeProto.prototype;
+    \\  Object.defineProperty(__SRP, 'startContainer', { get: function(){ return this._sN; } });
+    \\  Object.defineProperty(__SRP, 'startOffset', { get: function(){ return this._sO; } });
+    \\  Object.defineProperty(__SRP, 'endContainer', { get: function(){ return this._eN; } });
+    \\  Object.defineProperty(__SRP, 'endOffset', { get: function(){ return this._eO; } });
+    \\  Object.defineProperty(__SRP, 'collapsed', {
+    \\    get: function(){ return this._sN === this._eN && this._sO === this._eO; }
+    \\  });
+    \\  // 相邻文本节点合并（normalize 用）：边界点在 gone 上的，原地搬到 keep 并补偏移
+    \\  function __rangeTextMerge(keep, gone){
+    \\    if (!__ranges.length) return;
+    \\    var shift = (keep._text || '').length;
+    \\    for (var i = 0; i < __ranges.length; i++) {
+    \\      var r = __ranges[i];
+    \\      if (r._sN === gone) { r._sN = keep; r._sO += shift; }
+    \\      if (r._eN === gone) { r._eN = keep; r._eO += shift; }
+    \\    }
+    \\  }
+    \\  // Node.normalize()：先合并连续文本节点，再删空文本节点。
+    \\  // 顺序很重要——先合并再删空，否则「合并后变空」的节点会漏掉。
+    \\  Node.prototype.normalize = function(){
+    \\    var kids = this.children.slice();
+    \\    for (var i = 0; i < kids.length; i++) {
+    \\      var k = kids[i];
+    \\      if (k.nodeType === 3) {
+    \\        while (k.parentNode) {
+    \\          var idx = k.parentNode.children.indexOf(k);
+    \\          var nb = k.parentNode.children[idx + 1];
+    \\          if (!nb || nb.nodeType !== 3) break;
+    \\          __rangeTextMerge(k, nb);
+    \\          k._text = (k._text || '') + (nb._text || '');
+    \\          k.parentNode.removeChild(nb);
+    \\        }
+    \\        if (!(k._text || '').length && k.parentNode) k.parentNode.removeChild(k);
+    \\      } else if (k.nodeType === 1) {
+    \\        k.normalize();
+    \\      }
+    \\    }
+    \\    this.__syncUp();
+    \\  };
+    \\  // Text.splitText：insertNode 的必经之路，编辑器类站点也常用
+    \\  Node.prototype.splitText = function(off){
+    \\    if (this.nodeType !== 3) domError('splitText: node is not a Text', 'INVALID_STATE_ERR');
+    \\    off = off >>> 0;
+    \\    if (off > (this._text || '').length) domError('splitText: offset out of range', 'INDEX_SIZE_ERR');
+    \\    var rest = this.cloneNode(false);
+    \\    rest._text = (this._text || '').slice(off);
+    \\    __charReplace(this, off, (this._text || '').length - off, '');
+    \\    var p = this.parentNode;
+    \\    if (p) { var i = p.children.indexOf(this); p.insertBefore(rest, p.children[i + 1] || null); }
+    \\    return rest;
+    \\  };
     \\  g.Element = Node;
+    \\  g.AbstractRange = __RangeProto;
+    \\  // 规范里 Range 是可构造的（`new Range()` 就是「当前文档里的空 Range」），
+    \\  // 站点代码里也经常这么写，所以不能做成 Illegal constructor。
+    \\  g.Range = function Range(){
+    \\    return makeRange(g.document || doc);
+    \\  };
+    \\  g.Range.prototype = __RP;
+    \\  g.StaticRange = function StaticRange(init){
+    \\    if (!init || init.startContainer === undefined) throw new TypeError('StaticRange: init is required');
+    \\    var sN = init.startContainer, eN = init.endContainer;
+    \\    var sO = __checkPoint(sN, init.startOffset, 'StaticRange');
+    \\    var eO = __checkPoint(eN, init.endOffset, 'StaticRange');
+    \\    if (__cmpPoints(sN, sO, eN, eO) > 0) domError('StaticRange: start is after end', 'INVALID_STATE_ERR');
+    \\    this._sN = sN; this._sO = sO; this._eN = eN; this._eO = eO;
+    \\  };
+    \\  g.StaticRange.prototype = __SRP;
+    \\  // 任何节点上都能拿到它所属文档的 createRange（document 自己也在里面）
+    \\  Node.prototype.createRange = function(){ return makeRange(this._doc || (this.nodeType === 9 ? this : doc)); };
     \\  g.HTMLElement = Node;
     \\  g.HTMLDivElement = Node;
     \\  g.HTMLSpanElement = Node;
@@ -2089,6 +2585,125 @@ pub const Prelude =
     \\    if (!n) return null;
     \\    n.dispatchEvent(new FunEvent('click', { bubbles: true, cancelable: true }));
     \\    return n.tagName;
+    \\  };
+    \\  // ---- DOMParser ----
+    \\  // XML 分支没有现成解析器（litehtml 只有 gumbo 的 HTML 模式），这里自己扫一遍：
+    \\  // 只做 XML 用得到的四件事——元素、属性、文本、`<?target data?>`，
+    \\  // 外加注释 / CDATA / DOCTYPE 三个边角。不做命名空间解析、不做 DTD 校验。
+    \\  function __xmlUnent(x){
+    \\    return String(x).replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);/g, function(m, b){
+    \\      if (b.charAt(0) === '#') {
+    \\        var cp = (b.charAt(1) === 'x' || b.charAt(1) === 'X')
+    \\          ? parseInt(b.slice(2), 16) : parseInt(b.slice(1), 10);
+    \\        if (!isFinite(cp)) return m;
+    \\        try { return String.fromCodePoint(cp); } catch (e) { return m; }
+    \\      }
+    \\      var t = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+    \\      return Object.prototype.hasOwnProperty.call(t, b) ? t[b] : m;
+    \\    });
+    \\  }
+    \\  function __xmlParse(src){
+    \\    // XML 文档不能带 HTML 的骨架：把 newDocument 造出来的 html/head/body 清干净
+    \\    var d = newDocument();
+    \\    d.children.length = 0;
+    \\    d.documentElement = null;
+    \\    d.body = null;
+    \\    d.head = null;
+    \\    d.doctype = null;
+    \\    d.contentType = 'application/xml';
+    \\    var s = String(src), i = 0, n = s.length, stack = [];
+    \\    function push(nd){
+    \\      nd._doc = d;
+    \\      var p = stack.length ? stack[stack.length - 1] : null;
+    \\      if (p) { nd.parentNode = p; p.children.push(nd); }
+    \\      else { nd.parentNode = d; d.children.push(nd); }
+    \\    }
+    \\    while (i < n) {
+    \\      var lt = s.indexOf('<', i);
+    \\      if (lt < 0) lt = n;
+    \\      if (lt > i) push(d.createTextNode(__xmlUnent(s.slice(i, lt))));
+    \\      if (lt >= n) break;
+    \\      i = lt;
+    \\      if (s.substr(i, 4) === '<!--') {
+    \\        var ce = s.indexOf('-->', i + 4); if (ce < 0) ce = n;
+    \\        push(d.createComment(s.slice(i + 4, ce))); i = ce + 3; continue;
+    \\      }
+    \\      if (s.substr(i, 9) === '<![CDATA[') {
+    \\        var de = s.indexOf(']]>', i + 9); if (de < 0) de = n;
+    \\        push(new Node('#cdata-section', true, s.slice(i + 9, de), 4)); i = de + 3; continue;
+    \\      }
+    \\      if (s.substr(i, 2) === '<?') {
+    \\        var pe = s.indexOf('?>', i + 2); if (pe < 0) pe = n;
+    \\        var body = s.slice(i + 2, pe);
+    \\        var sp = body.search(/[ \t\r\n]/);
+    \\        var tgt = sp < 0 ? body : body.slice(0, sp);
+    \\        var dta = sp < 0 ? '' : body.slice(sp + 1);
+    \\        push(d.createProcessingInstruction(tgt, dta)); i = pe + 2; continue;
+    \\      }
+    \\      if (s.substr(i, 2) === '<!') {
+    \\        var dte = s.indexOf('>', i); if (dte < 0) dte = n;
+    \\        var dt = d.implementation.createDocumentType(s.slice(i + 2, dte).trim(), '', '');
+    \\        dt._doc = d;
+    \\        dt.parentNode = d;
+    \\        d.children.push(dt);
+    \\        d.doctype = dt;
+    \\        i = dte + 1; continue;
+    \\      }
+    \\      if (s.substr(i, 2) === '</') {
+    \\        var ge = s.indexOf('>', i); if (ge < 0) ge = n;
+    \\        if (stack.length) stack.pop();
+    \\        i = ge + 1; continue;
+    \\      }
+    \\      // 开始标签：名字保持原样（XML 区分大小写，不能走 Node 构造里的大写化）
+    \\      var j = i + 1, name = '';
+    \\      while (j < n && !/[ \t\r\n/>]/.test(s.charAt(j))) { name += s.charAt(j); j++; }
+    \\      var el = new Node(name, false, '');
+    \\      el.tagName = name; el.nodeName = name; el._ln = name; el._ns = null;
+    \\      var selfClosed = false;
+    \\      while (j < n) {
+    \\        while (j < n && /[ \t\r\n]/.test(s.charAt(j))) j++;
+    \\        if (j >= n) break;
+    \\        if (s.charAt(j) === '>') { j++; break; }
+    \\        if (s.substr(j, 2) === '/>') { j += 2; selfClosed = true; break; }
+    \\        var an = '';
+    \\        while (j < n && !/[ \t\r\n=/>]/.test(s.charAt(j))) { an += s.charAt(j); j++; }
+    \\        while (j < n && /[ \t\r\n]/.test(s.charAt(j))) j++;
+    \\        var av = '';
+    \\        if (s.charAt(j) === '=') {
+    \\          j++;
+    \\          while (j < n && /[ \t\r\n]/.test(s.charAt(j))) j++;
+    \\          var q = s.charAt(j);
+    \\          if (q === '"' || q === "'") {
+    \\            var qe = s.indexOf(q, j + 1); if (qe < 0) qe = n;
+    \\            av = __xmlUnent(s.slice(j + 1, qe));
+    \\            j = qe + 1;
+    \\          } else {
+    \\            while (j < n && !/[ \t\r\n/>]/.test(s.charAt(j))) { av += s.charAt(j); j++; }
+    \\            av = __xmlUnent(av);
+    \\          }
+    \\        }
+    \\        if (an) { if (el.__setAttrRaw) el.__setAttrRaw(an, av); else el._attrs[an] = av; }
+    \\      }
+    \\      push(el);
+    \\      if (!selfClosed) stack.push(el);
+    \\      i = j;
+    \\    }
+    \\    for (var k = 0; k < d.children.length; k++) {
+    \\      if (d.children[k].nodeType === 1 && !d.documentElement) d.documentElement = d.children[k];
+    \\    }
+    \\    return d;
+    \\  }
+    \\  g.DOMParser = function DOMParser(){};
+    \\  g.DOMParser.prototype.parseFromString = function(str, type){
+    \\    type = String(type === undefined ? 'text/html' : type);
+    \\    if (type === 'text/html') {
+    \\      var hd = newDocument();
+    \\      hd.contentType = 'text/html';
+    \\      var nodes = parseHTML(hd, String(str));
+    \\      for (var hi = 0; hi < nodes.length; hi++) hd.body.appendChild(nodes[hi]);
+    \\      return hd;
+    \\    }
+    \\    return __xmlParse(str);
     \\  };
     \\  g.window = g;
     \\  g.self = g;

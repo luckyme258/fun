@@ -12,7 +12,7 @@
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 待开工 | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
-| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` 53.43%，React 18.2 与 Vue 3.5 双哨兵全绿） | T7-D |
+| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **61.27%**、`dom/ranges` 46.59%，React 18.2 与 Vue 3.5 双哨兵全绿） | T7-D |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**17 文件 337 行，见本节强制重启点**） | P2 | 阻塞（等接口稳定） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 待复验 | — |
 
@@ -398,20 +398,38 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
   桥这一轮同步补进：`g.self`、`ownerDocument`、`document.nodeType=9`、11 个 `HTML*Element` 构造器、
   Promise 版 `MessageChannel` + `setTimeout` 兜底、`console` 记录到 `__logs`（否则 Promise 微任务里的异常永远看不见）。
 
-### T7-E 下一步（C8 及以后）
+### T7-E 下一步（C13 起）
 
-C5 三档 + C6 选择器 + C7-1/C7-2 已落地（1.82% → 25.79%）。剩下的缺口按实测失败数排：
+C5 三档 → C12 Range 已落地（1.82% → **61.27%**）。剩下的缺口按 C12 定稿日志（`.git/wpt_c12b.log`）的实测失败数排：
 
-1. **`Document-createEvent` 一个文件 252 条**：`createEvent` + 各事件接口的 `init*`、`instanceof`、默认 `bubbles`。
-   当前单块最大，且站点脚本（老 jQuery 尤其）真的用 `createEvent`。
-2. **`MutationObserver`（73 条）**：`MutationObserver-attributes` 34 + `sanity` 16 + 其它；需要真微任务投递，
-   跑测器的 `drainJobs` 已能排空 job queue。
-3. **`Node-cloneNode` 细节**（68 条）：属性节点身份、`_attrs` 顺序、克隆后 `ownerDocument`。
-4. **`attributes.html`（48 条）**：NamedNodeMap 的 `setNamedItem` 边界与 Attr 身份。
-5. **命名空间**（`Document-createElement-namespace` 49 + `lookupNamespaceURI` 35）：注意该文件还需要
-   `fetch` 和 `DOMParser`（29 条 DOMParser 缺失），属于「要真 XML 解析器」的一块，往后排。
+1. **命名空间一族（约 96 条）**：`Document-createElement-namespace` 40 + `Node-lookupNamespaceURI` 34 +
+   `Element-getElementsByTagNameNS` 16 + 非 ASCII 前缀等。要真做 `namespaceURI` / `prefix` / `localName`
+   三元组，不是加几个全局就行；这块同时能把 `ParentNode-querySelector-namespace-*` 一起带走。
+2. **`attributes.html` 26 + `namespaced-attribute-mutations` 20**：NamedNodeMap 的 `setNamedItem` 边界与 Attr 身份。
+3. **选择器转义 `ParentNode-querySelector-escapes` 33**：`CSS.escape` 语义与非法转义的容错。
+4. **活体集合与 form owner**：`form-owner-after-move` 28、`Element-getElementsByTagName` 19、
+   `getElementsByClassName-whitespace-class-names` 20 —— 都是"集合必须活"的同一类问题。
+5. **插入前校验细化**：`Node-replaceChild` 16 + `Node-removeChild` 16 + `Node-insertBefore` 15，
+   主要是 doctype 相关规则与"Document 已有根元素"的取舍（后者同时挡着 `Range-adopt-test` 3 条）。
 6. 伪类补齐：`:invalid`、`:has()`、`:checked` 等（`Element-closest` 剩 6 条）。
-7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定、
+   元素版 `getComputedStyle` 与 Range 版真几何（`getBoundingClientRect` 现在恒为 0 矩形）。
+
+### 已完成：T7-E C12 Range / `document.createRange`（53.43% → 61.27%）
+
+- **整套 Range**：文档序（`contains` / `compareDocumentPosition`）、活体范围注册表 `__ranges`、
+  字符数据变更回灌（`__rangeChar`）、节点增删的边界点搬移（`__rangeNodeGone` / `__rangeNodeAdded`）、
+  `Range.prototype` 36 个成员、`Node.splitText` / `Node.normalize`、`g.Range`（可构造）、`g.StaticRange`。
+- **`DOMParser` + 最小 XML 解析器 `__xmlParse`**（元素/属性/文本/PI/注释/CDATA/DOCTYPE）：
+  原先 68 条 `dom/nodes` 失败全部来自 `parseFromString(..., 'application/xml')`。
+- **探针 `zig build t7e-range`**（`test/probe_t7e_range.zig`，12 段 label）抓出三处确定性错误：
+  `__cmpPoints` 祖先分支不等式写反（`setEnd` 把范围塌缩）、`__rangePieces` 枚举不截断（片段重复）、
+  `__isChar()` 把 PI(`nodeType 7`) 排除在外（PI 一个字节改不动）。
+- **新指标 `dom/ranges`**（稀疏检出 53 文件 / 88 条）：8/84 → **41/88（46.59%）**。
+  剩余 47 条里 `Range.expand`（8，非标准）与 shadow DOM（10）占大头，Attr 作容器 8 条，
+  都不是真实站点会走的路径，**不再刷分**。
+- **数字**：`dom/nodes` 2316 / 1419 / **61.27%**（逐文件对账零回归，净增 187）；`check` 34/34；
+  react / vue / event / hit 四探针 C12 改动后重跑全绿。详见 `docs/T7-E-WPT基线.md` §15。
 
 ### 已完成：T7-E C11 元素接口 / Attr 节点 / PI 属性表（47.16% → 53.43%）
 
