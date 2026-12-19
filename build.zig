@@ -610,4 +610,45 @@ pub fn build(b: *std.Build) void {
 
     const probe7ehit_run = b.addRunArtifact(probe7ehit);
     b.step("t7e-hit", "T7-E C3：按真实坐标命中并派发（点哪儿打哪儿）").dependOn(&probe7ehit_run.step);
+
+    // --- T7-E C4：WPT 跑测器（度量工具，不是门禁）---
+    const wpt_list = b.option([]const u8, "wpt-list", "每行一个 .html 绝对路径的清单") orelse "C:/Windows/TEMP/wpt_filelist.txt";
+    const wpt_harness = b.option([]const u8, "wpt-harness", "harness 子集路径") orelse "test/wpt_harness.js";
+    const wpt_opts = b.addOptions();
+    wpt_opts.addOption([]const u8, "list", wpt_list);
+    wpt_opts.addOption([]const u8, "harness", wpt_harness);
+
+    const wpt_run_mod = b.createModule(.{
+        .root_source_file = b.path("tools/wpt_run.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    wpt_run_mod.link_libc = true;
+    wpt_run_mod.link_libcpp = true;
+    wpt_run_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| wpt_run_mod.addSystemIncludePath(lh_root.path(b, p));
+    wpt_run_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    wpt_run_mod.linkLibrary(litehtml_lib);
+    wpt_run_mod.linkLibrary(qjs_lib);
+    wpt_run_mod.addImport("opts", wpt_opts.createModule());
+
+    const wpt_run = b.addExecutable(.{
+        .name = "wpt_run",
+        .root_module = wpt_run_mod,
+    });
+    wpt_run.stack_size = 32 * 1024 * 1024;
+
+    // 不直接 run：清单要先由外部生成，用 zig build wpt 只出可执行文件
+    const wpt_install = b.addInstallArtifact(wpt_run, .{});
+    b.step("wpt", "T7-E C4：编出 WPT 跑测器（需要先准备 -Dwpt-list 指向的清单）").dependOn(&wpt_install.step);
+    b.step("wpt-run", "T7-E C4：跑清单里的 WPT 用例并把结果打到 stdout").dependOn(&b.addRunArtifact(wpt_run).step);
 }

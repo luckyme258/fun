@@ -1,0 +1,193 @@
+// fun 的 WPT harness 子集（T7-E C4）
+//
+// WPT 官方 testharness.js 有四千多行、依赖大量浏览器 API，直接跑只会测试 harness 自己。
+// 这里只实现「跑断言、记结果」必需的那一层，语义尽量贴 WPT：
+//   test / async_test / promise_test / setup / add_completion_callback / done
+//   assert_true / assert_false / assert_equals / assert_not_equals / assert_array_equals
+//   assert_throws_js / assert_throws_dom / assert_throws_exactly / assert_unreached / assert_in_array
+//
+// 结果写进 globalThis.__results = [{ name, status, msg }]，runner 读它汇总。
+// 所有断言失败都抛 AssertionError；被 try/catch 漏掉的异常由 runner 记为文件级错误。
+
+(function (g) {
+  var results = (g.__results = []);
+
+  function rec(name, status, msg) {
+    results.push({ name: String(name), status: status, msg: msg ? String(msg) : '' });
+  }
+  g.__rec = rec;
+
+  function AssertionError(msg) {
+    this.name = 'AssertionError';
+    this.message = msg;
+    this.stack = (new Error(msg)).stack;
+  }
+  AssertionError.prototype = Object.create(Error.prototype);
+  AssertionError.prototype.constructor = AssertionError;
+  g.AssertionError = AssertionError;
+
+  function fail(msg) { throw new AssertionError(msg); }
+
+  function show(v) {
+    if (typeof v === 'string') return '"' + v + '"';
+    if (v === null) return 'null';
+    if (v === undefined) return 'undefined';
+    if (typeof v === 'object') {
+      try { return JSON.stringify(v); } catch (e) { return String(v); }
+    }
+    return String(v);
+  }
+
+  // ---- 断言 ----
+  g.assert_true = function (v, msg) { if (!v) fail((msg || 'assert_true') + ': got ' + show(v)); };
+  g.assert_false = function (v, msg) { if (v) fail((msg || 'assert_false') + ': got ' + show(v)); };
+  g.assert_equals = function (actual, expected, msg) {
+    if (actual !== expected) fail((msg || 'assert_equals') + ': expected ' + show(expected) + ' got ' + show(actual));
+  };
+  g.assert_not_equals = function (actual, expected, msg) {
+    if (actual === expected) fail((msg || 'assert_not_equals') + ': both ' + show(actual));
+  };
+  g.assert_array_equals = function (actual, expected, msg) {
+    var a = actual && actual.length, b = expected && expected.length;
+    if (a !== b) fail((msg || 'assert_array_equals') + ': length ' + a + ' vs ' + b);
+    for (var i = 0; i < a; i++) {
+      if (actual[i] !== expected[i]) fail((msg || 'assert_array_equals') + ': [' + i + '] ' + show(actual[i]) + ' vs ' + show(expected[i]));
+    }
+  };
+  g.assert_object_equals = function (actual, expected, msg) {
+    var ka = Object.keys(actual || {}), kb = Object.keys(expected || {});
+    if (ka.length !== kb.length) fail((msg || 'assert_object_equals') + ': key count ' + ka.length + ' vs ' + kb.length);
+    for (var i = 0; i < ka.length; i++) {
+      if (actual[ka[i]] !== expected[ka[i]]) fail((msg || 'assert_object_equals') + ': ' + ka[i]);
+    }
+  };
+  g.assert_unreached = function (msg) { fail((msg || 'assert_unreached') + ': should not be reached'); };
+  g.assert_in_array = function (v, arr, msg) {
+    if (arr.indexOf(v) < 0) fail((msg || 'assert_in_array') + ': ' + show(v) + ' not in array');
+  };
+
+  // assert_throws_js(TypeError, fn)
+  g.assert_throws_js = function (ctor, fn, msg) {
+    try {
+      fn();
+    } catch (e) {
+      if (ctor && e instanceof ctor) return;
+      fail((msg || 'assert_throws_js') + ': threw ' + (e && e.name) + ' (' + (e && e.message) + '), expected ' + (ctor && ctor.name));
+    }
+    fail((msg || 'assert_throws_js') + ': did not throw, expected ' + (ctor && ctor.name));
+  };
+
+  // assert_throws_dom("HIERARCHY_REQUEST_ERR", fn) 或 assert_throws_dom(3, fn)
+  var DOM_CODES = {
+    INDEX_SIZE_ERR: 1, DOMSTRING_SIZE_ERR: 2, HIERARCHY_REQUEST_ERR: 3, WRONG_DOCUMENT_ERR: 4,
+    INVALID_CHARACTER_ERR: 5, NO_DATA_ALLOWED_ERR: 6, NO_MODIFICATION_ALLOWED_ERR: 7,
+    NOT_FOUND_ERR: 8, NOT_SUPPORTED_ERR: 9, INUSE_ATTRIBUTE_ERR: 10, INVALID_STATE_ERR: 11,
+    SYNTAX_ERR: 12, INVALID_MODIFICATION_ERR: 13, NAMESPACE_ERR: 14, INVALID_ACCESS_ERR: 15,
+    VALIDATION_ERR: 16, TYPE_MISMATCH_ERR: 17, SECURITY_ERR: 18, NETWORK_ERR: 19,
+    ABORT_ERR: 20, URL_MISMATCH_ERR: 21, QUOTA_EXCEEDED_ERR: 22, TIMEOUT_ERR: 23,
+    INVALID_NODE_TYPE_ERR: 24, DATA_CLONE_ERR: 25
+  };
+  g.assert_throws_dom = function (name, fn, msg) {
+    var want = typeof name === 'number' ? name : DOM_CODES[name];
+    try {
+      fn();
+    } catch (e) {
+      if (e && e.name === 'DOMException' && (want === undefined || e.code === want)) return;
+      fail((msg || 'assert_throws_dom') + ': threw ' + (e && e.name) + '/' + (e && e.code) + ', expected DOMException/' + name);
+    }
+    fail((msg || 'assert_throws_dom') + ': did not throw, expected ' + name);
+  };
+
+  g.assert_throws_exactly = function (expected, fn, msg) {
+    try {
+      fn();
+    } catch (e) {
+      if (e === expected) return;
+      fail((msg || 'assert_throws_exactly') + ': threw ' + show(e) + ', expected ' + show(expected));
+    }
+    fail((msg || 'assert_throws_exactly') + ': did not throw');
+  };
+
+  g.assert_readonly = function (obj, prop, msg) {
+    try {
+      obj[prop] = obj[prop];
+    } catch (e) {
+      return;
+    }
+    fail((msg || 'assert_readonly') + ': ' + prop + ' is writable');
+  };
+
+  // ---- 测试注册 ----
+  var pending = 0;
+
+  g.setup = function (opts) {
+    if (opts && opts.explicit_done) g.__explicit_done = true;
+  };
+
+  g.test = function (fn, name) {
+    try {
+      fn.call(g);
+      rec(name, 'PASS');
+    } catch (e) {
+      rec(name, 'FAIL', (e && e.name) + ': ' + (e && e.message));
+    }
+  };
+
+  g.async_test = function (fnOrName, maybeName) {
+    var name = typeof fnOrName === 'string' ? fnOrName : maybeName;
+    var finished = false;
+    var t = {
+      name: name,
+      step: function (fn) {
+        if (finished) return;
+        try {
+          fn.call(t);
+        } catch (e) {
+          finished = true;
+          rec(name, 'FAIL', (e && e.name) + ': ' + (e && e.message));
+        }
+      },
+      step_func: function (fn) { return function () { t.step(fn); }; },
+      step_timeout: function (fn) {
+        Promise.resolve().then(function () { t.step(fn); });
+        return 1;
+      },
+      done: function () {
+        if (finished) return;
+        finished = true;
+        rec(name, 'PASS');
+      },
+      set_timeout: function () {},
+      force_timeout: function () {
+        if (finished) return;
+        finished = true;
+        rec(name, 'FAIL', 'Timeout');
+      }
+    };
+    if (typeof fnOrName === 'function') t.step(fnOrName);
+    return t;
+  };
+
+  g.promise_test = function (fn, name) {
+    var p;
+    try {
+      p = fn.call(g);
+    } catch (e) {
+      rec(name, 'FAIL', (e && e.name) + ': ' + (e && e.message));
+      return;
+    }
+    if (!p || typeof p.then !== 'function') {
+      rec(name, 'FAIL', 'promise_test: did not return a promise');
+      return;
+    }
+    pending++;
+    p.then(
+      function () { pending--; rec(name, 'PASS'); },
+      function (e) { pending--; rec(name, 'FAIL', (e && e.name) + ': ' + (e && e.message)); }
+    );
+  };
+
+  g.add_completion_callback = function () {};
+  g.done = function () {};
+  g.step_timeout = function (fn) { Promise.resolve().then(fn); return 1; };
+})(this);

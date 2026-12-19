@@ -359,6 +359,30 @@ pub const Prelude =
     \\      if (this.parentNode) this.parentNode.__syncUp();
     \\    }
     \\  });
+    \\  // WPT 跑测模式（runner 里先设 __wpt=1）：给原型和 document 套一层记录器，
+    \\  // 谁读了不存在的成员就记一笔。QuickJS 的报错只有 "not a function"，没有属性名，
+    \\  // 不这么做就只能靠猜缺哪个 API。
+    \\  // 注意：必须在创建 doc.body 之前换掉 Node.prototype，否则已建实例的 __proto__
+    \\  // 还是旧对象，`document.body instanceof Node` 会变成 false（实测掉了 7 条通过）。
+    \\  if (g.__wpt) {
+    \\    var miss = g.__missing = {};
+    \\    function wrapRec(o, tag){
+    \\      return new Proxy(o, {
+    \\        get: function(t, k, r){
+    \\          // 必须把 receiver 传进去：直接写 t[k] 会让 getter 里的 this 变成裸对象，
+    \\          // 少数用例（textContent 之类）的行为会跟着变（实测通过数 36 -> 29）。
+    \\          var v = Reflect.get(t, k, r);
+    \\          if (v === undefined && typeof k === 'string' && !(k in t)) {
+    \\            var key = tag + '.' + k;
+    \\            miss[key] = (miss[key] || 0) + 1;
+    \\          }
+    \\          return v;
+    \\        }
+    \\      });
+    \\    }
+    \\    g.__wrapRec = wrapRec;
+    \\    Node.prototype = wrapRec(Node.prototype, 'Node');
+    \\  }
     \\  var doc = {
     \\    body: new Node('body', false, ''),
     \\    head: new Node('head', false, ''),
@@ -411,6 +435,8 @@ pub const Prelude =
     \\  g.Text = function Text(){};
     \\  doc.activeElement = doc.body;
     \\  if (doc.body.__p) g.__byPtr[doc.body.__p] = doc.body;
+    \\  // document 也套一层（原型已在上面对 doc 的创建之前换好了）
+    \\  if (g.__wpt) g.document = doc = g.__wrapRec(doc, 'document');
     \\
     \\  // 探针用：这一点下面是哪个元素（返回 'TAG@ptr'，没命中返回 '#none'）
     \\  g.__fun_hit = function(x, y){

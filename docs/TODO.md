@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C / C2 / C3 全部已过（2026-12-19，C3 = 真实坐标命中）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 / C3 已过 + C4 基线已建（2026-12-19，WPT dom/nodes 1.82%）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -398,15 +398,34 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
   桥这一轮同步补进：`g.self`、`ownerDocument`、`document.nodeType=9`、11 个 `HTML*Element` 构造器、
   Promise 版 `MessageChannel` + `setTimeout` 兜底、`console` 记录到 `__logs`（否则 Promise 微任务里的异常永远看不见）。
 
-### T7-E 下一步（C4）
+### T7-E 下一步（C5）
 
-1. **WPT G1 起步**：`dom/nodes`（3,356 条）一条还没跑。先做跑测框架：把 WPT 的
-   `testharness.js` 能用的子集接上（`test/assert_*` + `promise_test`），再批量跑、出通过率报表。
-2. **`create_element` 进 ABI**：稳态已经是局部重写（`__stats.maxNodes=1`），所以这条不再是为了性能，
-   而是为了 `parentNode` 之外的节点身份稳定（现在重写会让子树指针换一批）。
-3. **`value` tracker**：`Object.defineProperty(node, 'value', …)` 挂节点自身这条路径未实测（表单库常用）。
-4. **inline 元素矩形**：`span` 这类 inline 的 `get_placement()` 是 0，要量框得从 `render_item` 的 box 取。
-5. 栈配额按实测回调（现在 4MB 只到 65 层 JS 递归）。
+1. **按缺口清单补 DOM**（`docs/T7-E-WPT基线.md` §3、§4 有排序）：
+   `document.implementation` → `createDocumentFragment` / `append` / `prepend` / `replaceChildren`
+   → `createComment` / `createProcessingInstruction` / `doctype` → 命名空间三件套
+   → `cloneNode` / `attributes` → 选择器引擎。
+2. **选择器引擎**（唯一要写的新子系统）：先支持 `#id`、`.class`、`tag`、`[attr]`、后代/子代、`*`。
+3. **`create_element` 进 ABI**：稳态已是局部重写（`__stats.maxNodes=1`），这条是为了节点身份稳定。
+4. **`value` tracker**：`Object.defineProperty(node, 'value', …)` 挂节点自身这条路径未实测。
+5. **inline 元素矩形**：`span` 这类 inline 的 `get_placement()` 是 0，要量框得从 `render_item` 的 box 取。
+6. 栈配额按实测回调（现在 4MB 只到 65 层 JS 递归）。
+
+### 已完成：T7-E C4 WPT 基线
+
+自建跑测链路（`zig build wpt` → `zig-out/bin/wpt_run.exe` + `test/wpt_harness.js`），
+稀疏检出 WPT 的 `dom/nodes` 跑第一遍：
+
+```
+files=398  tests=1973  pass=36  fail=1937  script_err=90  rate=1.82%
+```
+
+- 加了一个只在本模式打开的「缺成员记录器」（Proxy + `Reflect.get(t,k,r)` 传 receiver），
+  QuickJS 只报 `not a function` 不带属性名，靠它才拿到缺口清单；实测对通过数零影响（36 → 36）。
+- 缺口 Top：`createDocumentFragment`(32 文件) / `document.implementation`(31) / `createComment`(22) /
+  `append`(20) / `createElementNS`(18) / `setAttributeNS`(12) / `createProcessingInstruction`(11)；
+  缺的全局：`MutationObserver`(64 次) / `DOMParser`(29) / `frames`(12)。
+- 踩坑：PowerShell 用 `*>` 重定向会把 stderr 每行截到 119 字符，必须 `2>&1 | Out-File -Width 4000`。
+- 详见 `docs/T7-E-WPT基线.md`。
 
 ### 已完成：T7-E C3 点哪儿打哪儿
 
