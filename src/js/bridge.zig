@@ -503,15 +503,18 @@ pub const Prelude =
     \\  // （React 的 dangerouslySetInnerHTML、WPT 的 innerHTML 用例）。
     \\  var VOID_TAGS = { area:1, base:1, br:1, col:1, embed:1, hr:1, img:1, input:1, link:1, meta:1, param:1, source:1, track:1, wbr:1 };
     \\  function parseHTML(d, str){
-    \\    var s = String(str), i = 0, out = [], stack = [], cur = out;
+    \\    var s = String(str), i = 0, out = [], stack = [], cur = out, owner = null;
+    \\    // 文本/注释也要挂 parentNode：不挂的话 previousSibling / textContent / 事件冒泡
+    \\    // 走到文本节点就断链（实测 `form + form`、`:last-child` 全栽在这上面）。
+    \\    function put(n){ if (owner) n.parentNode = owner; cur.push(n); }
     \\    while (i < s.length) {
     \\      var lt = s.indexOf('<', i);
-    \\      if (lt < 0) { if (i < s.length) cur.push(d.createTextNode(s.slice(i))); break; }
-    \\      if (lt > i) { cur.push(d.createTextNode(s.slice(i, lt))); i = lt; }
+    \\      if (lt < 0) { if (i < s.length) put(d.createTextNode(s.slice(i))); break; }
+    \\      if (lt > i) { put(d.createTextNode(s.slice(i, lt))); i = lt; }
     \\      if (s.substr(i, 4) === '<!--') {
     \\        var ce = s.indexOf('-->', i + 4);
     \\        if (ce < 0) ce = s.length;
-    \\        cur.push(d.createComment(s.slice(i + 4, ce)));
+    \\        put(d.createComment(s.slice(i + 4, ce)));
     \\        i = ce + 3; continue;
     \\      }
     \\      if (s.charAt(i + 1) === '/') {
@@ -521,7 +524,8 @@ pub const Prelude =
     \\        for (var k = stack.length - 1; k >= 0; k--) {
     \\          if (stack[k].tagName.toLowerCase() === nm) { stack.length = k; break; }
     \\        }
-    \\        cur = stack.length ? stack[stack.length - 1].children : out;
+    \\        if (stack.length) { cur = stack[stack.length - 1].children; owner = stack[stack.length - 1]; }
+    \\        else { cur = out; owner = null; }
     \\        i = ge + 1; continue;
     \\      }
     \\      if (s.charAt(i + 1) === '!') { var de = s.indexOf('>', i); i = de < 0 ? s.length : de + 1; continue; }
@@ -533,7 +537,7 @@ pub const Prelude =
     \\        else if (ch === '"' || ch === "'") quote = ch;
     \\        else if (ch === '>') { gt = j; break; }
     \\      }
-    \\      if (gt < 0) { cur.push(d.createTextNode(s.slice(i))); break; }
+    \\      if (gt < 0) { put(d.createTextNode(s.slice(i))); break; }
     \\      var body = s.slice(i + 1, gt);
     \\      var selfClose = body.charAt(body.length - 1) === '/';
     \\      if (selfClose) body = body.slice(0, -1);
@@ -547,9 +551,8 @@ pub const Prelude =
     \\        var val = am[3] !== undefined ? am[3] : am[4] !== undefined ? am[4] : am[5] !== undefined ? am[5] : '';
     \\        el.setAttribute(am[1].toLowerCase(), val);
     \\      }
-    \\      if (stack.length) el.parentNode = stack[stack.length - 1];
-    \\      cur.push(el);
-    \\      if (!VOID_TAGS[tag] && !selfClose) { stack.push(el); cur = el.children; }
+    \\      put(el);
+    \\      if (!VOID_TAGS[tag] && !selfClose) { stack.push(el); cur = el.children; owner = el; }
     \\      i = gt + 1;
     \\    }
     \\    return out;
@@ -635,6 +638,276 @@ pub const Prelude =
     \\      if (ns === '*') return true;
     \\      return n.namespaceURI === wantNs;
     \\    });
+    \\  };
+    \\  // ---- 选择器引擎（C6）----
+    \\  // 只有一条要求：够 WPT 的 querySelector/closest/matches 用例，也够真实站点自己用。
+    \\  // 语法子集：tag / * / #id / .class / [attr] / [attr=v|~=|^=|$=|*=] / :not(简单) / :scope
+    \\  // 组合符：后代（空格）、子代（>）。从右往左匹配。
+    \\  function cssUnescape(s){
+    \\    var out = '', i = 0;
+    \\    while (i < s.length) {
+    \\      var c = s.charAt(i);
+    \\      if (c !== '\\') { out += c; i++; continue; }
+    \\      i++;
+    \\      if (i >= s.length) break;
+    \\      var hex = '';
+    \\      while (i < s.length && hex.length < 6 && /[0-9a-fA-F]/.test(s.charAt(i))) { hex += s.charAt(i); i++; }
+    \\      if (hex) {
+    \\        if (s.charAt(i) === ' ') i++;
+    \\        var cp = parseInt(hex, 16);
+    \\        out += cp === 0 ? '\uFFFD' : String.fromCharCode(cp);
+    \\      } else { out += s.charAt(i); i++; }
+    \\    }
+    \\    return out;
+    \\  }
+    \\  // 读一个标识符（允许 \ 转义），返回 [标识符, 新位置]
+    \\  function cssIdent(s, i){
+    \\    var raw = '';
+    \\    while (i < s.length) {
+    \\      var c = s.charAt(i);
+    \\      if (c === '\\') { raw += c + s.charAt(i + 1); i += 2; continue; }
+    \\      if (/[a-zA-Z0-9_\-\u00A0-\uFFFF]/.test(c)) { raw += c; i++; continue; }
+    \\      break;
+    \\    }
+    \\    return [cssUnescape(raw), i];
+    \\  }
+    \\  function parseCompound(s, i){
+    \\    var c = { tag: null, id: null, classes: [], attrs: [], pseudos: [] };
+    \\    while (i < s.length) {
+    \\      var ch = s.charAt(i);
+    \\      if (ch === ' ' || ch === '>' || ch === '+' || ch === '~' || ch === ',') break;
+    \\      if (ch === '*') { c.tag = '*'; i++; continue; }
+    \\      if (ch === '#') { var r1 = cssIdent(s, i + 1); c.id = r1[0]; i = r1[1]; continue; }
+    \\      if (ch === '.') { var r2 = cssIdent(s, i + 1); c.classes.push(r2[0]); i = r2[1]; continue; }
+    \\      if (ch === '[') {
+    \\        i++;
+    \\        while (i < s.length && s.charAt(i) === ' ') i++;
+    \\        var r3 = cssIdent(s, i); var name = r3[0]; i = r3[1];
+    \\        while (i < s.length && s.charAt(i) === ' ') i++;
+    \\        var op = null, val = null;
+    \\        if (i < s.length && s.charAt(i) !== ']') {
+    \\          var two = s.substr(i, 2);
+    \\          if (two === '~=' || two === '^=' || two === '$=' || two === '*=' || two === '|=') { op = two; i += 2; }
+    \\          else if (s.charAt(i) === '=') { op = '='; i++; }
+    \\          while (i < s.length && s.charAt(i) === ' ') i++;
+    \\          var q = s.charAt(i);
+    \\          if (q === '"' || q === "'") {
+    \\            var e = i + 1, buf = '';
+    \\            while (e < s.length && s.charAt(e) !== q) {
+    \\              if (s.charAt(e) === '\\') { buf += s.charAt(e) + s.charAt(e + 1); e += 2; }
+    \\              else { buf += s.charAt(e); e++; }
+    \\            }
+    \\            val = cssUnescape(buf); i = e + 1;
+    \\          } else {
+    \\            var r4 = cssIdent(s, i); val = r4[0]; i = r4[1];
+    \\          }
+    \\          while (i < s.length && s.charAt(i) === ' ') i++;
+    \\        }
+    \\        if (s.charAt(i) !== ']') domError('querySelector: bad attribute selector', 'SYNTAX_ERR');
+    \\        i++;
+    \\        c.attrs.push({ name: name, op: op, value: val });
+    \\        continue;
+    \\      }
+    \\      if (ch === ':') {
+    \\        i++;
+    \\        var r5 = cssIdent(s, i); var pname = r5[0].toLowerCase(); i = r5[1];
+    \\        var arg = null;
+    \\        if (s.charAt(i) === '(') {
+    \\          var depth = 1, e2 = i + 1;
+    \\          while (e2 < s.length && depth > 0) {
+    \\            if (s.charAt(e2) === '(') depth++;
+    \\            else if (s.charAt(e2) === ')') depth--;
+    \\            e2++;
+    \\          }
+    \\          arg = s.slice(i + 1, e2 - 1).trim();
+    \\          i = e2;
+    \\        }
+    \\        c.pseudos.push({ name: pname, arg: arg });
+    \\        continue;
+    \\      }
+    \\      var r6 = cssIdent(s, i);
+    \\      if (!r6[0]) break;
+    \\      c.tag = r6[0].toLowerCase();
+    \\      i = r6[1];
+    \\    }
+    \\    return [c, i];
+    \\  }
+    \\  // 返回 [[part, part, ...], ...]：外层是逗号分隔的选择器表，内层左→右，part.comb 是它左边的组合符
+    \\  function parseSelectorList(text){
+    \\    var s = String(text), i = 0, list = [], parts = [], comb = null;
+    \\    while (i <= s.length) {
+    \\      while (i < s.length && /\s/.test(s.charAt(i))) {
+    \\        if (comb === null && parts.length) comb = ' ';
+    \\        i++;
+    \\      }
+    \\      if (i >= s.length) break;
+    \\      var ch = s.charAt(i);
+    \\      if (ch === ',') {
+    \\        if (!parts.length) domError('querySelector: empty selector', 'SYNTAX_ERR');
+    \\        list.push(parts); parts = []; comb = null; i++;
+    \\        continue;
+    \\      }
+    \\      if (ch === '>' || ch === '+' || ch === '~') { comb = ch; i++; continue; }
+    \\      var pc = parseCompound(s, i);
+    \\      if (pc[1] === i) { i++; continue; }
+    \\      var part = pc[0];
+    \\      part.comb = parts.length ? (comb || ' ') : null;
+    \\      comb = null;
+    \\      parts.push(part);
+    \\      i = pc[1];
+    \\    }
+    \\    if (parts.length) list.push(parts);
+    \\    if (!list.length) domError('querySelector: empty selector', 'SYNTAX_ERR');
+    \\    return list;
+    \\  }
+    \\  function matchCompound(el, c, scope){
+    \\    if (c.tag && c.tag !== '*' && el.tagName.toLowerCase() !== c.tag) return false;
+    \\    if (c.id !== null && (el._attrs['id'] === undefined ? '' : el._attrs['id']) !== c.id) return false;
+    \\    if (c.classes.length) {
+    \\      var cls = (el._attrs['class'] || '').split(/\s+/);
+    \\      for (var i = 0; i < c.classes.length; i++) if (cls.indexOf(c.classes[i]) < 0) return false;
+    \\    }
+    \\    for (var a = 0; a < c.attrs.length; a++) {
+    \\      var at = c.attrs[a];
+    \\      var av = el._attrs[el.__attrKey(at.name)];
+    \\      if (av === undefined) return false;
+    \\      if (at.op === null) continue;
+    \\      if (at.op === '=') { if (av !== at.value) return false; }
+    \\      else if (at.op === '~=') { if ((' ' + av + ' ').indexOf(' ' + at.value + ' ') < 0) return false; }
+    \\      else if (at.op === '^=') { if (!at.value || av.indexOf(at.value) !== 0) return false; }
+    \\      else if (at.op === '$=') { if (!at.value || av.slice(-at.value.length) !== at.value) return false; }
+    \\      else if (at.op === '*=') { if (!at.value || av.indexOf(at.value) < 0) return false; }
+    \\      else if (at.op === '|=') { if (av !== at.value && av.indexOf(at.value + '-') !== 0) return false; }
+    \\    }
+    \\    for (var p = 0; p < c.pseudos.length; p++) {
+    \\      var ps = c.pseudos[p];
+    \\      if (ps.name === 'scope') { if (el !== scope) return false; }
+    \\      else if (ps.name === 'root') { if (el.parentNode && el.parentNode.nodeType === 9) { /* ok */ } else return false; }
+    \\      else if (ps.name === 'first-child') { if (prevElementOf(el)) return false; }
+    \\      else if (ps.name === 'last-child') { if (nextElementOf(el)) return false; }
+    \\      else if (ps.name === 'only-child') { if (prevElementOf(el) || nextElementOf(el)) return false; }
+    \\      else if (ps.name === 'empty') {
+    \\        if (el.children.length || el._text) return false;
+    \\      }
+    \\      else if (ps.name === 'nth-child') { if (!nthMatch(el, ps.arg)) return false; }
+    \\      else if (ps.name === 'not') {
+    \\        var inner = parseSelectorList(ps.arg);
+    \\        if (matchSelectorParts(el, inner[0], inner[0].length - 1, scope)) return false;
+    \\      }
+    \\      else return false;  // 其它伪类（:invalid / :has / :checked …）不认，直接判不匹配
+    \\    }
+    \\    return true;
+    \\  }
+    \\  function prevElementOf(n){
+    \\    var p = n.previousSibling;
+    \\    while (p && p.nodeType !== 1) p = p.previousSibling;
+    \\    return p;
+    \\  }
+    \\  function nextElementOf(n){
+    \\    var p = n.nextSibling;
+    \\    while (p && p.nodeType !== 1) p = p.nextSibling;
+    \\    return p;
+    \\  }
+    \\  function nthMatch(el, arg){
+    \\    var s = String(arg || '').trim().toLowerCase();
+    \\    var parent = el.parentNode;
+    \\    if (!parent) return false;
+    \\    var idx = 1;
+    \\    for (var i = 0; i < parent.children.length; i++) {
+    \\      var c = parent.children[i];
+    \\      if (c === el) break;
+    \\      if (c.nodeType === 1) idx++;
+    \\    }
+    \\    if (s === 'odd') return idx % 2 === 1;
+    \\    if (s === 'even') return idx % 2 === 0;
+    \\    var n = parseInt(s, 10);
+    \\    return !isNaN(n) && idx === n;
+    \\  }
+    \\  function matchSelectorParts(el, parts, i, scope){
+    \\    if (!matchCompound(el, parts[i], scope)) return false;
+    \\    if (i === 0) return true;
+    \\    var comb = parts[i].comb;
+    \\    var p = el.parentNode;
+    \\    if (comb === '>') return !!(p && p.nodeType === 1 && matchSelectorParts(p, parts, i - 1, scope));
+    \\    // 兄弟组合符只能看「元素兄弟」：innerHTML 建出来的兄弟之间有空白文本节点，
+    \\    // 之前直接用 previousSibling 遇到文本就 return false，`form + form` 全挂。
+    \\    if (comb === '+') {
+    \\      var prev = prevElementOf(el);
+    \\      return !!(prev && matchSelectorParts(prev, parts, i - 1, scope));
+    \\    }
+    \\    if (comb === '~') {
+    \\      var sib = prevElementOf(el);
+    \\      while (sib) {
+    \\        if (matchSelectorParts(sib, parts, i - 1, scope)) return true;
+    \\        sib = prevElementOf(sib);
+    \\      }
+    \\      return false;
+    \\    }
+    \\    while (p && (p.nodeType === 1 || p === scope)) {
+    \\      if (matchSelectorParts(p, parts, i - 1, scope)) return true;
+    \\      if (p === scope) break;
+    \\      p = p.parentNode;
+    \\    }
+    \\    return false;
+    \\  }
+    \\  // 静态 NodeList 必须是「真对象 + 自有下标」，不能用 Proxy：
+    \\  // WPT 有个性能守卫用例对 NodeList 做 50,000 × 100 次下标读，Proxy 的 get 陷阱直接把它拖成假死。
+    \\  function staticList(arr){
+    \\    var o = {
+    \\      item: function(i){ return arr[i] || null; },
+    \\      forEach: function(fn, self){ for (var i = 0; i < arr.length; i++) fn.call(self, arr[i], i, o); }
+    \\    };
+    \\    for (var i = 0; i < arr.length; i++) o[i] = arr[i];
+    \\    Object.defineProperty(o, 'length', { value: arr.length, writable: true, configurable: true, enumerable: false });
+    \\    o[Symbol.iterator] = function(){
+    \\      var i = 0;
+    \\      return { next: function(){ return i < arr.length ? { value: arr[i++], done: false } : { value: undefined, done: true }; } };
+    \\    };
+    \\    o.keys = function(){ var i = 0; return { next: function(){ return i < arr.length ? { value: i++, done: false } : { value: undefined, done: true }; } }; };
+    \\    o.values = function(){ return o[Symbol.iterator](); };
+    \\    o.entries = function(){ var i = 0; return { next: function(){ return i < arr.length ? { value: [i, arr[i++]], done: false } : { value: undefined, done: true }; } }; };
+    \\    return o;
+    \\  }
+    \\  Node.prototype.querySelectorAll = function(sel){
+    \\    var scope = this, list = parseSelectorList(sel), out = [];
+    \\    (function walk(n){
+    \\      for (var i = 0; i < n.children.length; i++) {
+    \\        var c = n.children[i];
+    \\        if (c.nodeType === 1) {
+    \\          for (var s = 0; s < list.length; s++) {
+    \\            if (matchSelectorParts(c, list[s], list[s].length - 1, scope)) { out.push(c); break; }
+    \\          }
+    \\        }
+    \\        walk(c);
+    \\      }
+    \\    })(this);
+    \\    return staticList(out);
+    \\  };
+    \\  Node.prototype.querySelector = function(sel){
+    \\    var r = this.querySelectorAll(sel);
+    \\    return r.length ? r[0] : null;
+    \\  };
+    \\  Node.prototype.matches = function(sel){
+    \\    var list = parseSelectorList(sel);
+    \\    for (var i = 0; i < list.length; i++) if (matchSelectorParts(this, list[i], list[i].length - 1, this)) return true;
+    \\    return false;
+    \\  };
+    \\  Node.prototype.webkitMatchesSelector = Node.prototype.matches;
+    \\  Node.prototype.msMatchesSelector = Node.prototype.matches;
+    \\  Node.prototype.closest = function(sel){
+    \\    var list = parseSelectorList(sel), n = this;
+    \\    while (n && n.nodeType === 1) {
+    \\      for (var i = 0; i < list.length; i++) {
+    \\        if (matchSelectorParts(n, list[i], list[i].length - 1, this)) return n;
+    \\      }
+    \\      n = n.parentNode;
+    \\    }
+    \\    return null;
+    \\  };
+    \\  Node.prototype.getRootNode = function(){
+    \\    var n = this;
+    \\    while (n.parentNode) n = n.parentNode;
+    \\    return n;
     \\  };
     \\  // ---- 命名空间查询 ----
     \\  Node.prototype.lookupNamespaceURI = function(prefix){
@@ -959,8 +1232,8 @@ pub const Prelude =
     \\      if (!known[n]) domError('createEvent: unsupported interface ' + name, 'NOT_SUPPORTED_ERR');
     \\      return new FunEvent('');
     \\    };
-    \\    d.querySelector = function(){ return null; };
-    \\    d.querySelectorAll = function(){ return []; };
+    \\    d.querySelector = function(s){ return Node.prototype.querySelector.call(d, s); };
+    \\    d.querySelectorAll = function(s){ return Node.prototype.querySelectorAll.call(d, s); };
     \\    d.contentType = 'text/html';
     \\    d.getElementsByTagNameNS = function(ns, local){ return Node.prototype.getElementsByTagNameNS.call(d, ns, local); };
     \\    d.dispatchEvent = function(ev){ return dispatchTo(d, ev); };

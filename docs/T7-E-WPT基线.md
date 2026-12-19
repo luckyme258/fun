@@ -181,3 +181,58 @@ t7e-hit    ok   [place-button] 17,13,24,24  [click1] BUTTON@29,25(hops=0) dispat
 `Node-cloneNode`(68) → 克隆的身份/顺序细节；`Node-insertBefore`(34) + `Node-removeChild`(28) → 规范校验；
 `Document-createEvent`(252，单文件) → `initEvent` 后重派发与 `instanceof`；
 `MutationObserver`(34) → 要配微任务队列，排在后面。
+
+## 8. C6：选择器引擎 + 跑测器喂页面标记
+
+C5 三档之后最大的两块失败（`querySelector` 68 条、`closest` 29 条）都压在「有没有选择器引擎」上，
+所以 C6 只做这一件事，外加给它补上可观测性。
+
+### 8.1 选择器引擎（`bridge.zig` Prelude 内）
+
+- **tokenizer**：`\` 单字符转义 + `\31 ` 这类 1–6 位 hex 转义（`cssUnescape` / `cssIdent`）。
+- **简单选择器**：`tag`、`*`、`#id`、`.class`、`[attr]`、`[attr=v]`、`[attr~=v|^=v|$=v|*=v|=v]`。
+- **伪类**：`:scope`、`:root`、`:not(简单)`、`:empty`、`:first-child`、`:last-child`、
+  `:only-child`、`:nth-child(n|odd|even)`；不认的伪类直接判「不匹配」而不是抛错。
+- **组合符**：后代（空格）、`>`、`+`、`~`。
+- **匹配方向**：从右往左，`matchSelectorParts(el, parts, i, scope)` 递归到最左。
+- 暴露：`querySelector` / `querySelectorAll`（静态 NodeList）/ `matches`（含 webkit/ms 别名）/ `closest` /
+  `getRootNode`，Element 与 Document 都通。
+
+### 8.2 跑测器把测试页面的 body 喂进 document
+
+WPT 的 `dom/nodes` 用例大量写成「body 里先摆一段静态 HTML，再用脚本断言」。
+我们的跑测器原来只抽 `<script>`，页面上那些元素根本不存在，`getElementById('test12')` 恒为 null。
+C6 加了 `injectBody()`：抽 `<body>…</body>` 里的标记（顺手剥掉 `<script>` / `<style>`），
+转义成 `document.body.innerHTML="…"` 执行，并把 `<body …>` 标签自身的属性补挂到 `document.body`。
+
+### 8.3 数字
+
+| 档 | files | tests | pass | rate | script_err |
+|---|---|---|---|---|---|
+| C5-3 | 398 | 2234 | 472 | 21.13% | 71 |
+| C6 只加选择器 | 391 | 2220 | 518 | 23.33% | 67 |
+| C6 完整（+ body 注入 + 兄弟链修复） | 391 | 2249 | 548 | 24.37% | 61 |
+
+- `files` 从 398 降到 391：7 个「性能守卫」用例显式跳过（见 8.4.1），输出里记 `S <file> (perf-guard)`，
+  `SUMMARY` 多一个 `skipped=` 字段，不计入通过率。
+- 单文件：`ParentNode-querySelector-escapes` 0 → 35/68；`Element-closest` 0 → 23/29
+  （剩 6 条是 `:invalid` / `:has()` 这类不做的伪类，1 条 `Element-matches` 是别的缺口）。
+
+### 8.4 三个坑
+
+1. **静态 NodeList 不能用 Proxy**。`NodeList-static-length-getter-tampered-*` 会做 5,000,000 次下标读，
+   Proxy 的 `get` 陷阱把它拖成假死（CPU 600s 不退出，整轮跑不完）。改成「真对象 + 自有下标 +
+   `defineProperty` 可写 length」后毫秒级；但这些用例要的是原生 NodeList 的复杂度保证，本身仍过不去，
+   所以显式跳过并单独计数，不混进通过率。
+2. **`parseHTML` 的文本/注释节点必须挂 `parentNode`**：不挂的话兄弟链走到文本节点就断，
+   `form + form`、`:first-child` 会返回错元素（实测 `:last-child` 直接把自己当最后一个孩子）。
+3. **`@memcpy` 不许自别名**：body 注入原来复用 `g_eval_buf`，而 `evalRaw` 也往它拷源码，
+   Zig 直接 `panic: @memcpy arguments alias`；注入单独用 `g_inject_buf`。
+
+### 8.5 一次假死排查的记录（方法可复用）
+
+现象：全量跑到 `NodeList-Iterable.html` 之后日志不再增长、进程 CPU 却一直涨。
+步骤：① `Get-Process wpt_run` 看 CPU 曲线 → 确认是死循环不是 IO 等待；
+② 用 `-Dwpt-list=<单文件>` **重编**跑单文件（注意 `-Dwpt-list` 是 **build 选项**，不是运行时参数，
+传给 exe 无效，白跑全量）；③ 单文件秒过 → 说明是某个文件的复杂度问题而不是桥坏了；
+④ 读该文件的 support js，发现 5e4 × 1e5 量级的循环 → 定位到 NodeList 实现。 

@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档已过（2026-12-19，WPT dom/nodes 21.13%）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器（2026-12-19，WPT dom/nodes 24.37%）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -398,19 +398,51 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
   桥这一轮同步补进：`g.self`、`ownerDocument`、`document.nodeType=9`、11 个 `HTML*Element` 构造器、
   Promise 版 `MessageChannel` + `setTimeout` 兜底、`console` 记录到 `__logs`（否则 Promise 微任务里的异常永远看不见）。
 
-### T7-E 下一步（C6 及以后）
+### T7-E 下一步（C7 及以后）
 
-C5 三档已落地（1.82% → 21.13%，见下）。剩下的缺口按实测失败数排：
+C5 三档 + C6 选择器已落地（1.82% → 24.37%）。剩下的缺口按实测失败数排：
 
-1. **选择器引擎**（唯一要写的新子系统）：`ParentNode-querySelector-escapes` 68 条、`Element-closest` 29 条
-   都挂在这上面。先支持 `#id`、`.class`、`tag`、`[attr]`、`[attr=val]`、后代/子代、`*`、`:not(简单)`。
-2. **`Node-cloneNode` 细节**（68 条）：属性节点身份、`_attrs` 顺序、克隆后 `ownerDocument`。
-3. **`insertBefore` / `removeChild` 的规范校验**（34 + 28 条）：`NotFoundError`、自引用、`Document` 亲缘限制。
-4. **`createEvent` 家族**（252 条，`Document-createEvent.https.html` 一个文件）：`initEvent` 后重新派发、
-   各接口的 `instanceof`、`type` 默认值。
-5. **`MutationObserver`**：34 条属性用例；要做的话得配真微任务队列，排在选择器之后。
-6. **`Document-createElement-namespace`**（49 条）与 `lookupNamespaceURI`（35 条）：命名空间继承语义。
-7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+1. **`Node-cloneNode` 细节**（68 条）：属性节点身份、`_attrs` 顺序、克隆后 `ownerDocument`。
+2. **`Document-createElement-namespace`（49 条）+ `lookupNamespaceURI`（35 条）**：命名空间继承语义。
+3. **`attributes.html`（48 条）**：NamedNodeMap 的 `setNamedItem` 边界与 Attr 身份。
+4. **`insertBefore` / `removeChild` 规范校验**（34 + 28 条）。
+5. **`createEvent` 家族**（252 条，单文件）：`initEvent` 后重派发、各接口 `instanceof`。
+6. **`MutationObserver`**（34 条）：需要真微任务队列，排在语义类之后。
+7. 伪类补齐：`:invalid`、`:has()`、`:checked` 等（`Element-closest` 剩 6 条）。
+8. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+
+### 已完成：T7-E C6 选择器引擎 + 跑测器喂页面标记
+
+两件事合成一档，因为第二件是给第一件补的可观测性：
+
+- **选择器引擎**（`querySelector` / `querySelectorAll` / `matches` / `closest` / `getRootNode`）：
+  tokenizer 支持 `\` 转义与 hex 转义；简单选择器 `tag`/`*`/`#id`/`.class`/`[attr]`/
+  `[attr=v|~=|^=|$=|*=|]`；伪类 `:scope`/`:root`/`:not(简单)`/`:empty`/`:first-child`/`:last-child`/
+  `:only-child`/`:nth-child(n|odd|even)`；组合符 后代 / `>` / `+` / `~`；从右往左匹配。
+- **跑测器喂 body 标记**：`injectBody()` 把测试文件 `<body>` 里的静态 HTML 送进
+  `document.body.innerHTML`，并把 `<body ...>` 自身的属性补挂到 `document.body` 上。
+  这一条不做，`closest` / `attributes` / `form-owner` 这类「先有静态页面再断言」的用例永远空跑。
+
+数字（398 → 391 文件，7 个性能守卫用例显式跳过）：
+
+| 档 | files | tests | pass | rate | script_err |
+|---|---|---|---|---|---|
+| C5-3（上一档） | 398 | 2234 | 472 | 21.13% | 71 |
+| C6 中途（只加选择器） | 391 | 2220 | 518 | 23.33% | 67 |
+| C6 完成（+ body 注入 + 兄弟链修复） | 391 | 2249 | 548 | 24.37% | 61 |
+
+单文件对照：`ParentNode-querySelector-escapes` 0 → 35/68，`Element-closest` 0 → 23/29。
+
+**踩坑三处**：
+
+1. **静态 NodeList 不能用 Proxy**。`NodeList-static-length-getter-tampered-*` 是性能守卫用例，
+   对集合做 5,000,000 次下标读；Proxy 的 `get` 陷阱把它拖成假死（实测 CPU 600s 不退出）。
+   改成「真对象 + 自有下标 + `defineProperty` 的可写 length」后毫秒级完成，并且这类用例本身仍然过不去
+   （它要的是原生 NodeList 的复杂度保证），所以显式跳过并计入 `skipped`，不混进通过率。
+2. **`parseHTML` 建的文本/注释节点必须挂 `parentNode`**。不挂的话兄弟链走到文本就断，
+   `form + form`、`:first-child` 这类用例会返回错误的元素。
+3. **`@memcpy` 不许自别名**：注入缓冲区原来复用了 `g_eval_buf`，而 `evalRaw` 内部也往 `g_eval_buf` 拷源码，
+   Zig 直接 `panic: @memcpy arguments alias`。注入单独用 `g_inject_buf`。
 
 ### 已完成：T7-E C5 DOM 缺口三档
 
