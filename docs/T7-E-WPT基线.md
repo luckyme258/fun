@@ -419,3 +419,73 @@ TouchEvent 那几条用 `assert_implements_optional('ontouchstart' in document, 
 → C10 **273/273**（另 6 条 touch 记 SKIP）。
 逐文件对比 C9/C10 的 pass，只有这一个文件变化，没有别的文件被这次改动带坏。
 `zig build check` 34/34，三个探针全绿。
+
+## 13. C11：元素接口 / Attr 节点 / PI 属性表（47.16% → 53.43%）
+
+### 13.1 补全 HTML 元素接口全局
+
+`Node-cloneNode.html` 对每个标签做一次 `createElement(tag)`，再断言
+`node instanceof window.HTMLXxxElement`。我们只定义了 `HTMLDivElement` / `HTMLSpanElement`
+等不到十个名字，其余全局根本没有，`typeName in window` 直接 false。
+
+现在把标准列表里约 60 个 `HTML*Element` 全部挂上（都指到 `Node`）。
+per-tag 真类留到 T8 之后拆——现在只要求 `instanceof` 能过。
+
+### 13.2 构造函数必须是"独立函数 + Node 原型"
+
+`Text` / `Comment` / `DocumentFragment` / `HTMLIFrameElement` / `Document` 原来是空函数，
+所以 `original instanceof Text` 是 false。改成：
+函数体返回真节点，同时 `Fn.prototype = Node.prototype`。
+名字保持独立（React 侧靠 `HTMLIFrameElement` 是另一个函数来分辨 iframe），`instanceof` 也过。
+另补 `ProcessingInstruction` / `DocumentType` / `Attr` 三个全局。
+
+### 13.3 Attr 变成有原型的真对象
+
+`ATTR_PROTO = Object.create(Object.prototype)`：既能 `attr instanceof Attr`，
+又保留 `hasOwnProperty`。补 `cloneNode` / `baseURI` / `isConnected`；
+`removeAttribute` 之后把 `ownerElement` 置空（WPT：`Attribute loses its owner when removed`）；
+`setAttributeNode` 按规范返回旧属性，跨元素复用抛 `InUseAttributeError`。
+
+### 13.4 setAttributeNS 的命名空间规则
+
+- 有前缀却没给命名空间 → `NamespaceError`
+- `xml` 前缀只能配 XML 命名空间
+- `xmlns` 前缀 / 限定名与 XMLNS 命名空间互相约束
+- 同名同命名空间已存在就原地改，**换前缀不再新增一条**
+- `namespace` 传 `""` 与 `null` 等价（WPT 全用 `""`）
+
+### 13.5 HTML 分词器不许校验属性名
+
+`<Home-Schooling</b>` 这种残缺标签，分词器会把 `<` 当成属性名。校验一抛，
+整个 `innerHTML` 就废了，`getElementById('angle')` 拿到 null（实测这一条把
+`Node-cloneNode-parser-created-names` 从 2/2 打到 0/2）。分词器改走 `__setAttrRaw`。
+
+### 13.6 PI 的属性表（whatwg/dom#1511）
+
+新规范里 PI 的 `data` 就是属性串：`a="b" x="yy"`。做法是不另存一份属性——
+读的时候解析 `data`，写的时候把属性表序列化回 `data`。
+于是 `cloneNode` 只要拷了 `data` 就自动带上属性，`importNode` 同理。
+`setAttribute` 写进去的值先转义（`&quot;` / `&#39;` / `&lt;` …），克隆时再由解析器解回来。
+`<?t a="b"?>` 也进了分词器。
+
+该文件 136 条目前过 16 条，剩下 120 条全卡在 `document.createRange`
+（`cloneContents` / `extractContents` / `deleteContents` 对 PI 的部分选区）。
+
+### 13.7 小东西
+
+- `Node` 的 nodeType / DOCUMENT_POSITION 常量全部补上（缺一个就 "expected undefined got 7"）
+- 文档 clone：`#document` 的 nodeName 曾被大写化成 `#DOCUMENT`
+- `title` 改成从 `head>title` 读的访问器：浅克隆出来的文档没有 head，读出来必须是空串
+- `createDocument` 非 HTML 命名空间给 `contentType = "application/xml"`
+
+### 13.8 数字
+
+| 档 | tests | pass | rate |
+|---|---|---|---|
+| C10 | 2305 | 1087 | 47.16% |
+| C11 | 2306 | 1232 | **53.43%** |
+
+- `Node-cloneNode.html` 12/135 → **135/135**
+- `attributes.html` 21/67 → 41/67
+- 逐文件对比 C10/C11：**零回归**，净增 145 条
+- `zig build check` 34/34，react / event / hit 三探针全绿

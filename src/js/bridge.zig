@@ -79,7 +79,8 @@ pub const Prelude =
     \\    this.nodeName = this.tagName;
     \\    this.children = [];
     \\    this.parentNode = null;
-    \\    this._text = (t === 3 || t === 8) ? String(text === undefined ? '' : text) : '';
+    \\    // 文本 / CDATA / ProcessingInstruction / Comment 都带数据（PI 的 data 就是 _text）
+    \\    this._text = (t === 3 || t === 4 || t === 7 || t === 8) ? String(text === undefined ? '' : text) : '';
     \\    this._attrs = {};
     \\    this._styleStore = {};
     \\    this._styleProxy = null;
@@ -251,7 +252,7 @@ pub const Prelude =
     \\    while (n) { if (n === maybeAnc) return true; n = n.parentNode; }
     \\    return false;
     \\  }
-    \\  function checkOneInsertable(parent, node, child){
+    \\  function checkOneInsertable(parent, node, child, replacing){
     \\    var t = node.nodeType;
     \\    // 能进树的节点类型：Element / Text / CDATA / ProcessingInstruction / Comment / DocumentType
     \\    if (t !== 1 && t !== 3 && t !== 4 && t !== 7 && t !== 8 && t !== 10) {
@@ -270,19 +271,19 @@ pub const Prelude =
     \\    if (t === 1) {
     \\      for (i = 0; i < kids.length; i++) {
     \\        k = kids[i];
-    \\        if (k.nodeType === 1 && k !== node) domError('document already has a document element', 'HIERARCHY_REQUEST_ERR');
+    \\        if (k.nodeType === 1 && k !== node && !(replacing && k === child)) domError('document already has a document element', 'HIERARCHY_REQUEST_ERR');
     \\      }
     \\      if (child && child.nodeType === 10) domError('an element cannot precede a doctype', 'HIERARCHY_REQUEST_ERR');
     \\    }
     \\    if (t === 10) {
     \\      for (i = 0; i < kids.length; i++) {
     \\        k = kids[i];
-    \\        if (k.nodeType === 10 && k !== node) domError('document already has a doctype', 'HIERARCHY_REQUEST_ERR');
+    \\        if (k.nodeType === 10 && k !== node && !(replacing && k === child)) domError('document already has a doctype', 'HIERARCHY_REQUEST_ERR');
     \\      }
     \\      if (child && child.nodeType !== 10) domError('a doctype must precede other children', 'HIERARCHY_REQUEST_ERR');
     \\    }
     \\  }
-    \\  function ensurePreInsertionValidity(parent, node, child){
+    \\  function ensurePreInsertionValidity(parent, node, child, replacing){
     \\    if (node === null || node === undefined) throw new TypeError('node is required');
     \\    if (typeof node !== 'object' || node.nodeType === undefined) throw new TypeError('node is not a Node');
     \\    // 顺序照规范走，WPT 专门有用例测这个顺序（Node-insertBefore 里三条以
@@ -294,9 +295,9 @@ pub const Prelude =
     \\    }
     \\    if (node.nodeType === 11) {
     \\      // 片段：按它的孩子逐个校验（片段自己永远不进树）
-    \\      for (var i = 0; i < node.children.length; i++) checkOneInsertable(parent, node.children[i], child);
+    \\      for (var i = 0; i < node.children.length; i++) checkOneInsertable(parent, node.children[i], child, replacing);
     \\    } else {
-    \\      checkOneInsertable(parent, node, child);
+    \\      checkOneInsertable(parent, node, child, replacing);
     \\    }
     \\  }
     \\  Node.prototype.appendChild = function(n){
@@ -592,6 +593,8 @@ pub const Prelude =
     \\    return n.__rewrite();
     \\  };
     \\  Node.prototype.setAttribute = function(k, v){
+    \\    k = String(k);
+    \\    if (!isValidName(k)) domError('setAttribute: invalid qualified name ' + k, 'INVALID_CHARACTER_ERR');
     \\    k = this.__attrKey(k);
     \\    v = String(v);
     \\    var moOld = Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
@@ -614,7 +617,11 @@ pub const Prelude =
     \\    var moOld = moHad ? this._attrs[k] : null;
     \\    delete this._attrs[k];
     \\    if (moHad && g.__moNotify) g.__moNotify(this, 'attributes', { name: k, oldValue: moOld });
-    \\    if (this._attrNodes) delete this._attrNodes[k];
+    \\    if (this._attrNodes) {
+    \\      // 属性被移除后必须和元素脱钩（WPT：`Attribute loses its owner when removed`）
+    \\      if (this._attrNodes[k]) this._attrNodes[k].ownerElement = null;
+    \\      delete this._attrNodes[k];
+    \\    }
     \\    if (this.__p) __zf_setattr(this.__p, k, ''); else this.__syncUp();
     \\  };
     \\  // ---- 属性：命名空间版 + Attr 节点 + attributes(NamedNodeMap) ----
@@ -622,6 +629,123 @@ pub const Prelude =
     \\  Node.prototype.__htmlCase = function(){
     \\    return this.namespaceURI === 'http://www.w3.org/1999/xhtml';
     \\  };
+    \\  // XML Name 生产的校验。用这份 WPT 快照的口径（productions.js 只把空串列为非法，
+    \\  // 其余 `invalid^Name` / `~` / `x:y:x` 都要求放过），拦空串、空白、控制字符和
+    \\  // 尖括号、斜杠、等号这些真正会把属性名写坏的东西。
+    \\  function isValidName(s){
+    \\    if (!s || !s.length) return false;
+    \\    for (var i = 0; i < s.length; i++) {
+    \\      var c = s.charCodeAt(i);
+    \\      if (c <= 0x20 || c === 0x7f) return false;
+    \\      if (c === 60 || c === 62 || c === 47 || c === 61) return false;
+    \\    }
+    \\    return true;
+    \\  }
+    \\  // ---- ProcessingInstruction 的属性表 ----
+    \\  // 新 DOM 规范（whatwg/dom#1511）把 PI 的 data 当属性串：`a="b" x="yy"`。
+    \\  // 这里不另存一份属性：读的时候解析 data，写的时候把属性表序列化回 data。
+    \\  // 这样 cloneNode 只要拷了 data 就自动带上属性，Range 截出的子串也自动带对属性。
+    \\  function __piUnent(x){
+    \\    return String(x).replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, function(m, b){
+    \\      if (b.charAt(0) === '#') {
+    \\        var code = b.charAt(1) === 'x' || b.charAt(1) === 'X'
+    \\          ? parseInt(b.slice(2), 16) : parseInt(b.slice(1), 10);
+    \\        if (!isFinite(code)) return m;
+    \\        return String.fromCharCode(code);
+    \\      }
+    \\      var t = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+    \\      return Object.prototype.hasOwnProperty.call(t, b) ? t[b] : m;
+    \\    });
+    \\  }
+    \\  var __PI_WS = ' \t\r\n\f';
+    \\  function __piIsWs(c){ return __PI_WS.indexOf(c) >= 0; }
+    \\  // 严格按 `name = "value"` 顺序扫；中间任何不认识的东西 -> 整个属性表为空
+    \\  // （WPT：data = `a=b` 这种不可解析的必须一个属性都没有）。
+    \\  function __piParse(data){
+    \\    var s = String(data === undefined || data === null ? '' : data);
+    \\    var n = s.length, i = 0, out = [];
+    \\    while (true) {
+    \\      while (i < n && __piIsWs(s.charAt(i))) i++;
+    \\      if (i >= n) break;
+    \\      var st = i;
+    \\      while (i < n) {
+    \\        var c = s.charAt(i);
+    \\        if (__piIsWs(c) || c === '=' || c === '"' || c === "'" || c === '<' || c === '>') break;
+    \\        i++;
+    \\      }
+    \\      var name = s.slice(st, i);
+    \\      if (!name.length) return [];
+    \\      while (i < n && __piIsWs(s.charAt(i))) i++;
+    \\      if (s.charAt(i) !== '=') return [];
+    \\      i++;
+    \\      while (i < n && __piIsWs(s.charAt(i))) i++;
+    \\      var q = s.charAt(i);
+    \\      if (q !== '"' && q !== "'") return [];
+    \\      i++;
+    \\      var vs = i;
+    \\      while (i < n && s.charAt(i) !== q) i++;
+    \\      if (i >= n) return [];
+    \\      out.push([name, __piUnent(s.slice(vs, i))]);
+    \\      i++;
+    \\    }
+    \\    return out;
+    \\  }
+    \\  function __piEsc(v){
+    \\    return String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+    \\      .replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    \\  }
+    \\  function __piSer(list){
+    \\    var parts = [];
+    \\    for (var i = 0; i < list.length; i++) parts.push(list[i][0] + '="' + __piEsc(list[i][1]) + '"');
+    \\    return parts.join(' ');
+    \\  }
+    \\  function installPIAttrs(n){
+    \\    n.getAttributeNames = function(){ return __piParse(this._text).map(function(p){ return p[0]; }); };
+    \\    n.hasAttributes = function(){ return __piParse(this._text).length > 0; };
+    \\    n.hasAttribute = function(name){
+    \\      var nm = String(name), l = __piParse(this._text);
+    \\      for (var i = 0; i < l.length; i++) if (l[i][0] === nm) return true;
+    \\      return false;
+    \\    };
+    \\    n.getAttribute = function(name){
+    \\      var nm = String(name), l = __piParse(this._text);
+    \\      for (var i = 0; i < l.length; i++) if (l[i][0] === nm) return l[i][1];
+    \\      return null;
+    \\    };
+    \\    n.setAttribute = function(name, value){
+    \\      var nm = String(name), l = __piParse(this._text);
+    \\      for (var i = 0; i < l.length; i++) {
+    \\        if (l[i][0] === nm) { l[i][1] = String(value); this._text = __piSer(l); return; }
+    \\      }
+    \\      l.push([nm, String(value)]);
+    \\      this._text = __piSer(l);
+    \\    };
+    \\    n.removeAttribute = function(name){
+    \\      var nm = String(name), l = __piParse(this._text), out = [];
+    \\      for (var i = 0; i < l.length; i++) if (l[i][0] !== nm) out.push(l[i]);
+    \\      this._text = __piSer(out);
+    \\    };
+    \\    return n;
+    \\  }
+    \\  function __setDocDeep(n, d){
+    \\    n._doc = d;
+    \\    for (var i = 0; i < n.children.length; i++) __setDocDeep(n.children[i], d);
+    \\    return n;
+    \\  }
+    \\  Object.defineProperty(Node.prototype, 'baseURI', {
+    \\    get: function(){
+    \\      var dd = this._doc;
+    \\      if (this.nodeType === 9) dd = this;
+    \\      return (dd && dd.URL) || 'about:blank';
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'isConnected', {
+    \\    get: function(){
+    \\      var n = this;
+    \\      while (n.parentNode) n = n.parentNode;
+    \\      return n.nodeType === 9;
+    \\    }
+    \\  });
     \\  Node.prototype.__attrKey = function(name){
     \\    var s = String(name);
     \\    return this.__htmlCase() ? s.toLowerCase() : s;
@@ -637,23 +761,54 @@ pub const Prelude =
     \\    return this._attrNodes[key];
     \\  };
     \\  Node.prototype.__findNS = function(ns, local){
+    \\    // 规范里 namespace 传 null 和传 "" 是一回事（WPT 全用 ""）。
+    \\    // localName 必须**精确**比对：setAttribute 已经把小写写进去了，
+    \\    // 这里再小写一次的话 getAttributeNS("", "ALIGN") 会错命中（WPT 明着测这条）。
+    \\    var want = (ns === undefined || ns === null || ns === '') ? null : String(ns);
+    \\    var wantLocal = String(local);
     \\    for (var k in this._attrs) {
     \\      var a = this._attrNodes && this._attrNodes[k];
-    \\      var an = a ? a.namespaceURI : null;
-    \\      var al = a ? a.localName : k;
-    \\      if (al === local && an === (ns === undefined ? null : ns)) return k;
+    \\      var an = a && a.namespaceURI !== undefined ? a.namespaceURI : null;
+    \\      if (an === '') an = null;
+    \\      var al = a && a.localName !== undefined ? a.localName : k;
+    \\      if (al === wantLocal && an === want) return k;
     \\    }
     \\    return null;
     \\  };
+    \\  var XML_NS = 'http://www.w3.org/XML/1998/namespace';
+    \\  var XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
     \\  Node.prototype.setAttributeNS = function(ns, qname, value){
-    \\    var key = this.__attrKey(qname);
+    \\    qname = String(qname);
+    \\    var qparts = qname.split(':');
+    \\    var prefix = qparts.length > 1 ? qparts[0] : null;
+    \\    var local = qparts.length > 1 ? qparts[1] : qparts[0];
+    \\    var norm = (ns === undefined || ns === null || ns === '') ? null : String(ns);
+    \\    if (!isValidName(qname) || qparts.length > 2 || (qparts.length === 2 && (!isValidName(qparts[0]) || !isValidName(qparts[1])))) {
+    \\      domError('setAttributeNS: invalid qualified name ' + qname, 'INVALID_CHARACTER_ERR');
+    \\    }
+    \\    // 命名空间约束（WPT attributes.html 有 5 条专测这个）
+    \\    if (prefix !== null && norm === null) domError('a namespace is required to use a prefix', 'NAMESPACE_ERR');
+    \\    if (prefix === 'xml' && norm !== XML_NS) domError('the xml prefix requires the XML namespace', 'NAMESPACE_ERR');
+    \\    if ((qname === 'xmlns' || prefix === 'xmlns') && norm !== XMLNS_NS) {
+    \\      domError('the xmlns prefix requires the XMLNS namespace', 'NAMESPACE_ERR');
+    \\    }
+    \\    if (norm === XMLNS_NS && qname !== 'xmlns' && prefix !== 'xmlns') {
+    \\      domError('the XMLNS namespace requires the xmlns prefix', 'NAMESPACE_ERR');
+    \\    }
+    \\    // 同 (namespace, localName) 已存在就原地改，名字/前缀都不动（WPT：换前缀不该新增一条）
+    \\    var prevKey = this.__findNS(norm, local);
+    \\    var key = prevKey !== null ? prevKey : this.__attrKey(qname);
     \\    var moOld = Object.prototype.hasOwnProperty.call(this._attrs, key) ? this._attrs[key] : null;
     \\    this._attrs[key] = String(value);
     \\    if (g.__moNotify) g.__moNotify(this, 'attributes', { name: key, oldValue: moOld });
     \\    if (!this._attrNodes) this._attrNodes = {};
-    \\    var a = makeAttr(this._doc, ns === undefined ? null : ns, key, String(value));
+    \\    var a = this._attrNodes[key];
+    \\    if (!a) {
+    \\      a = makeAttr(this._doc, norm, key, String(value));
+    \\      this._attrNodes[key] = a;
+    \\    }
+    \\    a.value = String(value);
     \\    a.ownerElement = this;
-    \\    this._attrNodes[key] = a;
     \\    if (key === 'style') this._styleStore = {};
     \\    if (this.__p) __zf_setattr(this.__p, key, String(value)); else this.__syncUp();
     \\  };
@@ -678,11 +833,17 @@ pub const Prelude =
     \\    return k === null ? null : this.__attrNode(k);
     \\  };
     \\  Node.prototype.setAttributeNode = function(attr){
-    \\    var old = this.getAttributeNode(attr.name);
+    \\    if (!attr || attr.nodeType !== 2) throw new TypeError('setAttributeNode: attr is required');
+    \\    if (attr.ownerElement && attr.ownerElement !== this) {
+    \\      domError('the attribute is in use by another element', 'INUSE_ATTRIBUTE_ERR');
+    \\    }
+    \\    var k = this.__attrKey(attr.name);
+    \\    var old = Object.prototype.hasOwnProperty.call(this._attrs, k) ? this.__attrNode(k) : null;
     \\    this.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
-    \\    var cur = this.__attrNode(this.__attrKey(attr.name));
-    \\    cur.namespaceURI = attr.namespaceURI;
-    \\    cur.ownerElement = this;
+    \\    var key = this.__findNS(attr.namespaceURI, attr.localName);
+    \\    if (key !== null) {
+    \\      this._attrNodes[key].ownerElement = this;
+    \\    }
     \\    return old;
     \\  };
     \\  Node.prototype.setAttributeNodeNS = function(attr){ return this.setAttributeNode(attr); };
@@ -692,16 +853,33 @@ pub const Prelude =
     \\    attr.ownerElement = null;
     \\    return attr;
     \\  };
+    \\  // 分词器内部用：不校验名字。HTML 解析器遇到 `<Home-Schooling</b>` 这种垃圾属性名
+    \\  // 只该把 `<` 当普通字符吞掉，绝不能抛 InvalidCharacterError（抛了整个 body 都建不起来）。
+    \\  Node.prototype.__setAttrRaw = function(k, v){
+    \\    k = this.__attrKey(String(k));
+    \\    this._attrs[k] = String(v);
+    \\    if (!this._attrNodes) this._attrNodes = {};
+    \\    var a = this._attrNodes[k];
+    \\    if (!a) { a = makeAttr(this._doc, null, k, String(v)); this._attrNodes[k] = a; }
+    \\    a.value = String(v);
+    \\    a.ownerElement = this;
+    \\    return this;
+    \\  };
     \\  Node.prototype.getAttributeNames = function(){
     \\    var out = [];
     \\    for (var k in this._attrs) out.push(k);
     \\    return out;
     \\  };
     \\  Node.prototype.toggleAttribute = function(name, force){
-    \\    var has = this.hasAttribute(name);
-    \\    if (has && force !== true) { this.removeAttribute(name); return false; }
-    \\    if (!has && force !== false) { this.setAttribute(name, ''); return true; }
-    \\    return has;
+    \\    name = String(name);
+    \\    if (!isValidName(name)) domError('toggleAttribute: invalid qualified name ' + name, 'INVALID_CHARACTER_ERR');
+    \\    var key = this.__attrKey(name);
+    \\    // 只认 namespace 为 null 的属性：setAttributeNS 写进去的同名属性不该被 toggle 掉
+    \\    // （WPT attributes.html：`toggleAttribute should set the first attribute with the given name`）。
+    \\    var exists = this.__findNS(null, key) !== null;
+    \\    if (exists && force !== true) { this.removeAttribute(key); return false; }
+    \\    if (!exists && force !== false) { this.setAttribute(key, ''); return true; }
+    \\    return exists;
     \\  };
     \\  Object.defineProperty(Node.prototype, 'attributes', {
     \\    get: function(){
@@ -772,6 +950,18 @@ pub const Prelude =
     \\        put(d.createComment(s.slice(i + 4, ce)));
     \\        i = ce + 3; continue;
     \\      }
+    \\      // <?target data?> —— litehtml 那边当垃圾丢掉，但 PI 的属性表就是从 data 解析的，
+    \\      // WPT 有 `div.innerHTML = '<?t a="b"?>'` 直接取 firstChild 的用例。
+    \\      if (s.substr(i, 2) === '<?') {
+    \\        var pe = s.indexOf('?>', i + 2);
+    \\        if (pe < 0) pe = s.length;
+    \\        var body = s.slice(i + 2, pe);
+    \\        var sp = body.search(/[\s]/);
+    \\        var tgt = sp < 0 ? body : body.slice(0, sp);
+    \\        var pdata = sp < 0 ? '' : body.slice(sp + 1).replace(/^\s+/, '');
+    \\        put(d.createProcessingInstruction(tgt, pdata));
+    \\        i = pe + 2; continue;
+    \\      }
     \\      if (s.charAt(i + 1) === '/') {
     \\        var ge = s.indexOf('>', i);
     \\        if (ge < 0) break;
@@ -804,7 +994,7 @@ pub const Prelude =
     \\      var attrStr = body.slice(tm[1].length);
     \\      while ((am = re.exec(attrStr))) {
     \\        var val = am[3] !== undefined ? am[3] : am[4] !== undefined ? am[4] : am[5] !== undefined ? am[5] : '';
-    \\        el.setAttribute(am[1].toLowerCase(), unent(val));
+    \\        el.__setAttrRaw(am[1].toLowerCase(), unent(val));
     \\      }
     \\      put(el);
     \\      if (!VOID_TAGS[tag] && !selfClose) { stack.push(el); cur = el.children; owner = el; }
@@ -845,7 +1035,7 @@ pub const Prelude =
     \\    if (this._prefix !== undefined) n._prefix = this._prefix;
     \\    if (this._ln !== undefined) n._ln = this._ln;
     \\    if (this.nodeType === 10) { n.name = this.name; n.publicId = this.publicId; n.systemId = this.systemId; n.nodeName = this.name; }
-    \\    if (this.nodeType === 7) { n.target = this.target; n.nodeName = this.target; }
+    \\    if (this.nodeType === 7) { n.target = this.target; n.nodeName = this.target; installPIAttrs(n); }
     \\    if (deep) {
     \\      for (var i = 0; i < this.children.length; i++) {
     \\        var c = this.children[i].cloneNode(true);
@@ -853,12 +1043,36 @@ pub const Prelude =
     \\        n.children.push(c);
     \\      }
     \\    }
+    \\    // 文档：tagName 在 Node 构造里会被大写化成 #DOCUMENT，必须掰回来（WPT 比 nodeName）
+    \\    if (this.nodeType === 9) {
+    \\      n.tagName = '#document';
+    \\      n.nodeName = '#document';
+    \\      n.doctype = null;
+    \\      n.documentElement = null;
+    \\      n.body = null;
+    \\      n.head = null;
+    \\      for (var di = 0; di < n.children.length; di++) {
+    \\        var dc = n.children[di];
+    \\        if (dc.nodeType === 1) { n.documentElement = dc; if (dc.tagName === 'BODY') n.body = dc; if (dc.tagName === 'HEAD') n.head = dc; }
+    \\        if (dc.nodeType === 10) n.doctype = dc;
+    \\      }
+    \\      n.implementation = this.implementation;
+    \\      __defDocTitle(n);
+    \\      n.charset = this.charset;
+    \\      n.characterSet = this.characterSet;
+    \\      n.inputEncoding = this.inputEncoding;
+    \\      n.contentType = this.contentType;
+    \\      n.compatMode = this.compatMode;
+    \\      n.URL = this.URL;
+    \\      n.documentURI = this.documentURI;
+    \\      n.readyState = this.readyState;
+    \\    }
     \\    return n;
     \\  };
     \\  Node.prototype.replaceChild = function(n, old){
     \\    if (n === null || n === undefined || old === null || old === undefined) throw new TypeError('replaceChild: node is required');
     \\    if (old.parentNode !== this) domError('the node to replace is not a child of this node', 'NOT_FOUND_ERR');
-    \\    ensurePreInsertionValidity(this, n, old);
+    \\    ensurePreInsertionValidity(this, n, old, true);
     \\    if (n === old) return old;
     \\    if (n.nodeType === 11) {
     \\      var kids = n.children.slice();
@@ -1367,6 +1581,13 @@ pub const Prelude =
     \\        });
     \\      }
     \\      return this._styleProxy;
+    \\    },
+    \\    // style = "color:red" 是 [PutForwards=cssText]：必须真的写进 style 属性，
+    \\    // 否则 toggleAttribute('style') 看不到它（WPT attributes.html 有这条）。
+    \\    set: function(v){
+    \\      this.setAttribute('style', String(v));
+    \\      this._styleStore = {};
+    \\      this._styleProxy = null;
     \\    }
     \\  });
     \\  Object.defineProperty(Node.prototype, 'classList', {
@@ -1420,9 +1641,9 @@ pub const Prelude =
     \\  // 所以这一条是「点一下数字变一下」的必经之路。litehtml 侧没有按文本节点改字
     \\  // 的 ABI，只能把父节点的内容整体重写一次。
     \\  Object.defineProperty(Node.prototype, 'nodeValue', {
-    \\    get: function(){ return (this.nodeType === 3 || this.nodeType === 8) ? this._text : null; },
+    \\    get: function(){ return (this.nodeType === 3 || this.nodeType === 4 || this.nodeType === 7 || this.nodeType === 8) ? this._text : null; },
     \\    set: function(v){
-    \\      if (this.nodeType !== 3 && this.nodeType !== 8) return;
+    \\      if (this.nodeType !== 3 && this.nodeType !== 4 && this.nodeType !== 7 && this.nodeType !== 8) return;
     \\      var o = this._text;
     \\      this._text = String(v);
     \\      this.__charNotify(o);
@@ -1431,9 +1652,9 @@ pub const Prelude =
     \\    }
     \\  });
     \\  Object.defineProperty(Node.prototype, 'data', {
-    \\    get: function(){ return (this.nodeType === 3 || this.nodeType === 8) ? this._text : null; },
+    \\    get: function(){ return (this.nodeType === 3 || this.nodeType === 4 || this.nodeType === 7 || this.nodeType === 8) ? this._text : null; },
     \\    set: function(v){
-    \\      if (this.nodeType !== 3 && this.nodeType !== 8) return;
+    \\      if (this.nodeType !== 3 && this.nodeType !== 4 && this.nodeType !== 7 && this.nodeType !== 8) return;
     \\      var o = this._text;
     \\      this._text = String(v);
     \\      this.__charNotify(o);
@@ -1466,22 +1687,35 @@ pub const Prelude =
     \\  }
     \\  // ---- Attr ----
     \\  // 属性节点（nodeType 2）：WPT 的 attributes / NamedNodeMap 一堆用例要真对象。
+    \\  // 原型单独一层：既能 `attr instanceof Attr`，又保留 Object 的 hasOwnProperty 等。
+    \\  var ATTR_PROTO = Object.create(Object.prototype);
+    \\  ATTR_PROTO.cloneNode = function(deep){
+    \\    var c = makeAttr(this._doc, this.namespaceURI, this.name, this.value);
+    \\    return c;
+    \\  };
+    \\  ATTR_PROTO.hasChildNodes = function(){ return false; };
+    \\  Object.defineProperty(ATTR_PROTO, 'baseURI', {
+    \\    get: function(){ return (this._doc && this._doc.URL) || 'about:blank'; }
+    \\  });
+    \\  Object.defineProperty(ATTR_PROTO, 'isConnected', {
+    \\    get: function(){ var e = this.ownerElement; return e ? e.isConnected : false; }
+    \\  });
+    \\  ATTR_PROTO.getAttributeNames = function(){ return this.ownerElement ? this.ownerElement.getAttributeNames() : []; };
     \\  function makeAttr(ownerDoc, ns, name, value){
     \\    var fq = String(name);
     \\    var parts = fq.split(':');
-    \\    var a = {
-    \\      nodeType: 2,
-    \\      name: fq,
-    \\      nodeName: fq,
-    \\      localName: parts.length > 1 ? parts[1] : fq,
-    \\      prefix: parts.length > 1 ? parts[0] : null,
-    \\      namespaceURI: ns === undefined ? null : ns,
-    \\      value: value === undefined ? '' : String(value),
-    \\      specified: true,
-    \\      ownerDocument: ownerDoc || null,
-    \\      ownerElement: null,
-    \\      _doc: ownerDoc || null
-    \\    };
+    \\    var a = Object.create(ATTR_PROTO);
+    \\    a.nodeType = 2;
+    \\    a.name = fq;
+    \\    a.nodeName = fq;
+    \\    a.localName = parts.length > 1 ? parts[1] : fq;
+    \\    a.prefix = parts.length > 1 ? parts[0] : null;
+    \\    a.namespaceURI = (ns === undefined || ns === null || ns === '') ? null : String(ns);
+    \\    a.value = value === undefined ? '' : String(value);
+    \\    a.specified = true;
+    \\    a.ownerDocument = ownerDoc || null;
+    \\    a.ownerElement = null;
+    \\    a._doc = ownerDoc || null;
     \\    // textContent / nodeValue 对 Attr 就是它的值（WPT 的 attributes 用例会读）
     \\    Object.defineProperty(a, 'textContent', {
     \\      get: function(){ return a.value; },
@@ -1492,6 +1726,34 @@ pub const Prelude =
     \\      set: function(v){ a.value = String(v); if (a.ownerElement) a.ownerElement.setAttribute(a.name, a.value); }
     \\    });
     \\    return a;
+    \\  }
+    \\  // 文档的 title 是 head>title 的文本，不是独立字段：浅克隆出来的文档没有 head，
+    \\  // 读 title 必须给空串（WPT Node-cloneNode 的 createHTMLDocument 用例就这么比）。
+    \\  function __defDocTitle(d){
+    \\    Object.defineProperty(d, 'title', {
+    \\      configurable: true,
+    \\      get: function(){
+    \\        var h = d.head || null;
+    \\        if (h) {
+    \\          for (var i = 0; i < h.children.length; i++) {
+    \\            var c = h.children[i];
+    \\            if (c.nodeType === 1 && c.tagName === 'TITLE') return c.textContent;
+    \\          }
+    \\        }
+    \\        return '';
+    \\      },
+    \\      set: function(v){
+    \\        var h = d.head || null;
+    \\        if (!h) return;
+    \\        for (var i = 0; i < h.children.length; i++) {
+    \\          var c = h.children[i];
+    \\          if (c.nodeType === 1 && c.tagName === 'TITLE') { c.textContent = String(v); return; }
+    \\        }
+    \\        var ti = d.createElement('title');
+    \\        ti.appendChild(d.createTextNode(String(v)));
+    \\        h.appendChild(ti);
+    \\      }
+    \\    });
     \\  }
     \\  // ---- 文档工厂 ----
     \\  // WPT 到处用 document.implementation.createHTMLDocument()，拿到的必须是「另一个文档」：
@@ -1516,11 +1778,16 @@ pub const Prelude =
     \\      n.target = String(target);
     \\      n.nodeName = n.target;
     \\      n._doc = d;
-    \\      return n;
+    \\      return installPIAttrs(n);
     \\    };
     \\    d.createCDATASection = function(data){ var n = new Node('#cdata-section', false, data === undefined ? '' : String(data), 4); n._doc = d; return n; };
     \\    d.adoptNode = function(node){ if (node) node._doc = d; return node; };
-    \\    d.importNode = function(node, deep){ return node; };
+    \\    d.importNode = function(node, deep){
+    \\      if (!node || node.nodeType === undefined) throw new TypeError('importNode: node is required');
+    \\      // 必须是副本：同一个对象换个文档是 adoptNode 干的活（WPT 直接比 ownerDocument）
+    \\      var c = node.cloneNode(deep === undefined ? false : !!deep);
+    \\      return __setDocDeep(c, d);
+    \\    };
     \\  // createEvent 的别名表（键一律小写，查表前把入参 toLowerCase）：
     \\  // 值是该别名对应的接口名。复数形式只认表里写明的（Events / MouseEvents / HTMLEvents / SVGEvents / UIEvents），
     \\  // 其余复数一律 NOT_SUPPORTED_ERR —— WPT 专门拿 MouseEventss 这类做反例。
@@ -1565,7 +1832,15 @@ pub const Prelude =
     \\    d.tagName = '#document';
     \\    Object.defineProperty(d, 'ownerDocument', { value: null, writable: true });
     \\    d._doc = d;
-    \\    d.title = '';
+    \\    __defDocTitle(d);
+    \\    // 文档元信息：WPT 的 Node-cloneNode 会把整份文档克隆出来逐字段比
+    \\    d.charset = 'UTF-8';
+    \\    d.characterSet = 'UTF-8';
+    \\    d.inputEncoding = 'UTF-8';
+    \\    d.contentType = 'text/html';
+    \\    d.compatMode = 'CSS1Compat';
+    \\    d.URL = 'about:blank';
+    \\    d.documentURI = 'about:blank';
     \\    d.doctype = null;
     \\    d.readyState = 'complete';
     \\    d.documentElement._doc = d;
@@ -1590,6 +1865,8 @@ pub const Prelude =
     \\      },
     \\      createDocument: function(ns, qname, doctype){
     \\        var nd = newDocument();
+    \\        // 非 HTML 命名空间造出来的是 XML 文档（WPT 比 contentType）
+    \\        nd.contentType = (ns === 'http://www.w3.org/1999/xhtml') ? 'text/html' : 'application/xml';
     \\        nd.doctype = doctype || null;
     \\        if (qname) {
     \\          var rootEl = nd.createElementNS(ns, qname);
@@ -1607,7 +1884,6 @@ pub const Prelude =
     \\          tx.parentNode = ti;
     \\          nd.head.children.push(ti);
     \\          ti.parentNode = nd.head;
-    \\          nd.title = String(title);
     \\        }
     \\        return nd;
     \\      }
@@ -1639,6 +1915,24 @@ pub const Prelude =
     \\  // 我们没有真接口，就把元素类的构造器直接指向 Node，让 instanceof 成立；
     \\  // HTMLIFrameElement 必须是另一个空函数——否则那个 for 循环永远退不出去。
     \\  g.Node = Node;
+    \\  // Node 的 nodeType / compareDocumentPosition 常量。WPT 到处引用
+    \\  // Node.PROCESSING_INSTRUCTION_NODE 这类名字，缺一个就整条断言"expected undefined"。
+    \\  (function(){
+    \\    var konst = {
+    \\      ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4,
+    \\      ENTITY_REFERENCE_NODE: 5, ENTITY_NODE: 6, PROCESSING_INSTRUCTION_NODE: 7,
+    \\      COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10,
+    \\      DOCUMENT_FRAGMENT_NODE: 11, NOTATION_NODE: 12,
+    \\      DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2,
+    \\      DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8,
+    \\      DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32
+    \\    };
+    \\    for (var k in konst) {
+    \\      try { Node[k] = konst[k]; } catch (e) {}
+    \\      try { Object.defineProperty(Node.prototype, k, { value: konst[k], enumerable: false }); } catch (e) {}
+    \\      try { g[k] = konst[k]; } catch (e) {}
+    \\    }
+    \\  })();
     \\  g.Element = Node;
     \\  g.HTMLElement = Node;
     \\  g.HTMLDivElement = Node;
@@ -1653,15 +1947,89 @@ pub const Prelude =
     \\  g.HTMLUListElement = Node;
     \\  g.HTMLLIElement = Node;
     \\  g.HTMLParagraphElement = Node;
+    \\  // 其余 HTML 元素接口一律先指到 Node：我们在 JS 侧只有一种元素对象，
+    \\  // 但 `node instanceof window.HTMLAreaElement` 这类断言（Node-cloneNode 逐标签检查）
+    \\  // 需要这些全局名字存在。真正的 per-tag 类留到 ABI 改名（T8）之后再拆。
+    \\  g.HTMLAreaElement = Node;
+    \\  g.HTMLAudioElement = Node;
+    \\  g.HTMLBaseElement = Node;
+    \\  g.HTMLBRElement = Node;
+    \\  g.HTMLCanvasElement = Node;
+    \\  g.HTMLTableCaptionElement = Node;
+    \\  g.HTMLTableColElement = Node;
+    \\  g.HTMLTableElement = Node;
+    \\  g.HTMLTableCellElement = Node;
+    \\  g.HTMLTableDataCellElement = Node;
+    \\  g.HTMLTableHeaderCellElement = Node;
+    \\  g.HTMLTableRowElement = Node;
+    \\  g.HTMLTableSectionElement = Node;
+    \\  g.HTMLDataElement = Node;
+    \\  g.HTMLDataListElement = Node;
+    \\  g.HTMLDetailsElement = Node;
+    \\  g.HTMLDialogElement = Node;
+    \\  g.HTMLDListElement = Node;
+    \\  g.HTMLEmbedElement = Node;
+    \\  g.HTMLFieldSetElement = Node;
+    \\  g.HTMLFormElement = Node;
+    \\  g.HTMLHeadingElement = Node;
+    \\  g.HTMLHRElement = Node;
+    \\  g.HTMLHtmlElement = Node;
+    \\  g.HTMLModElement = Node;
+    \\  g.HTMLLabelElement = Node;
+    \\  g.HTMLLegendElement = Node;
+    \\  g.HTMLLinkElement = Node;
+    \\  g.HTMLMapElement = Node;
+    \\  g.HTMLMediaElement = Node;
+    \\  g.HTMLMenuElement = Node;
+    \\  g.HTMLMetaElement = Node;
+    \\  g.HTMLMeterElement = Node;
+    \\  g.HTMLObjectElement = Node;
+    \\  g.HTMLOListElement = Node;
+    \\  g.HTMLOptGroupElement = Node;
+    \\  g.HTMLOutputElement = Node;
+    \\  g.HTMLParamElement = Node;
+    \\  g.HTMLPictureElement = Node;
+    \\  g.HTMLPreElement = Node;
+    \\  g.HTMLProgressElement = Node;
+    \\  g.HTMLQuoteElement = Node;
+    \\  g.HTMLScriptElement = Node;
+    \\  g.HTMLSlotElement = Node;
+    \\  g.HTMLSourceElement = Node;
+    \\  g.HTMLStyleElement = Node;
+    \\  g.HTMLTemplateElement = Node;
+    \\  g.HTMLTimeElement = Node;
+    \\  g.HTMLTitleElement = Node;
+    \\  g.HTMLTrackElement = Node;
+    \\  g.HTMLUnknownElement = Node;
+    \\  g.HTMLVideoElement = Node;
+    \\  g.HTMLFrameSetElement = Node;
+    \\  g.HTMLFrameElement = Node;
+    \\  g.HTMLMarqueeElement = Node;
+    \\  g.HTMLFontElement = Node;
+    \\  g.HTMLDirectoryElement = Node;
+    \\  g.HTMLBaseFontElement = Node;
+    \\  g.HTMLAppletElement = Node;
     \\  g.HTMLHeadElement = Node;
     \\  g.HTMLBodyElement = Node;
     \\  g.SVGElement = Node;
-    \\  g.HTMLIFrameElement = function HTMLIFrameElement(){};
-    \\  g.HTMLDocument = function HTMLDocument(){};
+    \\  g.HTMLIFrameElement = function HTMLIFrameElement(){ return new Node('iframe', false, ''); };
+    \\  g.HTMLIFrameElement.prototype = Node.prototype;
+    \\  g.HTMLDocument = function HTMLDocument(){ return doc; };
+    \\  g.HTMLDocument.prototype = Node.prototype;
     \\  g.Document = g.HTMLDocument;
-    \\  g.Text = function Text(){};
+    \\  g.Text = function Text(d){ return new Node('#text', true, d === undefined ? '' : String(d)); };
+    \\  g.Text.prototype = Node.prototype;
     \\  g.DocumentFragment = function DocumentFragment(){ return new Node('#document-fragment', false, '', 11); };
-    \\  g.Comment = function Comment(){ return new Node('#comment', false, '', 8); };
+    \\  g.DocumentFragment.prototype = Node.prototype;
+    \\  g.Comment = function Comment(d){ return new Node('#comment', false, d === undefined ? '' : String(d), 8); };
+    \\  g.Comment.prototype = Node.prototype;
+    \\  // 新规范里 PI 有属性表（data 解析出来的），WPT 会 `new ProcessingInstruction` / instanceof 它
+    \\  g.ProcessingInstruction = function ProcessingInstruction(){ return new Node('#processing-instruction', false, '', 7); };
+    \\  g.ProcessingInstruction.prototype = Node.prototype;
+    \\  g.DocumentType = function DocumentType(){ return new Node('#doctype', false, '', 10); };
+    \\  g.DocumentType.prototype = Node.prototype;
+    \\  g.Attr = function Attr(){ return makeAttr(null, null, '', ''); };
+    \\  g.Attr.prototype = ATTR_PROTO;
     \\  g.CharacterData = Node;
     \\  doc.activeElement = doc.body;
     \\  if (doc.body.__p) g.__byPtr[doc.body.__p] = doc.body;

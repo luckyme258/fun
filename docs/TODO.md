@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器 + C7 校验 + C8 MutationObserver + C9 异常名/转换/字符引用 + C10 createEvent（2026-12-19，WPT dom/nodes 47.16%）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器 + C7 校验 + C8 MutationObserver + C9 异常名/转换/字符引用 + C10 createEvent + C11 元素接口/Attr/PI（2026-12-19，WPT dom/nodes 53.43%）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -412,6 +412,34 @@ C5 三档 + C6 选择器 + C7-1/C7-2 已落地（1.82% → 25.79%）。剩下的
    `fetch` 和 `DOMParser`（29 条 DOMParser 缺失），属于「要真 XML 解析器」的一块，往后排。
 6. 伪类补齐：`:invalid`、`:has()`、`:checked` 等（`Element-closest` 剩 6 条）。
 7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+
+### 已完成：T7-E C11 元素接口 / Attr 节点 / PI 属性表（47.16% → 53.43%）
+
+- **补全 HTML 元素接口全局**（约 60 个）：`createElement('area')` 那类用例断言
+  `node instanceof window.HTMLAreaElement`，全局没有这个名字就整条挂。
+  真正的 per-tag 类仍等 T8 之后拆，现在统一指到 `Node`。
+- **`Text` / `Comment` / `DocumentFragment` / `HTMLIFrameElement` / `Document` 的
+  `prototype` 指向 `Node.prototype`**：名字得是独立函数（React 那边要区分），
+  但 `instanceof` 必须过。顺手补 `ProcessingInstruction` / `DocumentType` / `Attr` 全局。
+- **`Attr` 变成真有原型的对象**：`cloneNode`、`baseURI`、`isConnected`、`ownerElement`
+  解除归属；`setAttributeNode` 按规范返回旧属性、跨元素复用抛 `InUseAttributeError`。
+- **`setAttributeNS` 补齐命名空间规则**：有前缀必须给命名空间；`xml` 前缀只能配 XML 命名空间；
+  `xmlns` 与 XMLNS 命名空间互相约束；`(namespace, localName)` 已存在就原地改（换前缀不再新增一条）。
+  `namespace` 传 `""` 与 `null` 等价。
+- **HTML 分词器不再校验属性名**：`<Home-Schooling</b>` 这类垃圾标签会把 `<` 当属性名，
+  校验一抛就把整个 body 建废。新增 `__setAttrRaw` 给分词器专用。
+- **PI 的属性表**（新规范 whatwg/dom#1511）：PI 的 `data` 就是属性串 `a="b" x="yy"`，
+  读时解析、写时序列化回 `data`，于是 `cloneNode` 拷 `data` 就自带属性；`<??>` 也进了分词器。
+  该文件 136 条里 16 条通过，剩下的全卡在 `document.createRange`（下一步）。
+- **`Node` 的 nodeType / DOCUMENT_POSITION 常量全部补上**：缺一个就整条断言
+  "expected undefined got 7"。
+- **文档 clone 的字段**：`#document` 的 nodeName 曾被大写化成 `#DOCUMENT`；
+  `title` 改成从 `head>title` 读的访问器（浅克隆的文档没有 head，读出来必须是空串），
+  另补 `charset`/`contentType`/`compatMode` 等。
+
+数字：tests 2306 / pass 1232 / **53.43%** / skip 6 / script_err 55。
+`Node-cloneNode.html` 12/135 → **135/135**；`attributes.html` 21/67 → 41/67。
+逐文件对比 C10/C11：**零回归**，净增 145 条。
 
 ### 已完成：T7-E C10 createEvent 与事件接口分层（42.84% → 47.16%）
 
