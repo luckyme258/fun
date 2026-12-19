@@ -489,3 +489,78 @@ per-tag 真类留到 T8 之后拆——现在只要求 `instanceof` 能过。
 - `attributes.html` 21/67 → 41/67
 - 逐文件对比 C10/C11：**零回归**，净增 145 条
 - `zig build check` 34/34，react / event / hit 三探针全绿
+
+## 14. Vue 3.5 哨兵与「注释节点导致指针错位」（2026-12-19）
+
+### 14.1 为什么单开一个 Vue 哨兵
+
+React 18.2 只走「元素 + 文本」两条腿：`createElement` → `appendChild` → `insertBefore` → `setAttribute`。
+Vue 3.5 多出三样 React 根本不碰的东西，全在 `dom/nodes` 断言之外：
+
+1. `v-if` 用 **注释节点占位**（`<!--v-if-->`），即把注释当兄弟节点插进父元素；
+2. `v-for :key` 重排靠 **同一批节点成对 `insertBefore` 移动**（节点先 `removeChild` 再插到新位）；
+3. 编译期模板 → `innerHTML` 片段 → 语法树，全程不建 `<template>` 的 `content` 文档片段。
+
+### 14.2 探针
+
+`test/probe_t7e_vue.zig` + `zig build t7e-vue`（`-Dvue-dir` 指到 `vue.global.prod.js`）。
+素材 `vue@3.5.13`（157,924 B，unpkg，不进仓库，放 `.zig-cache/vue35/`）。
+
+探针做五步、每步都打印实测值（不靠肉眼）：
+
+| 步 | 内容 | 实测 |
+|---|---|---|
+| 0 | DOM 底座自检（`createComment` / 注释当 anchor / `template.content`） | 除 `template.content` 外全有 |
+| 1 | eval Vue 本体 | 157,924 B 装进 QuickJS，`Vue.version = 3.5.13` |
+| 2 | `createApp` + 字符串模板（`v-if` + `v-for :key`）挂载 | 一次成功，DOM 为 `Head / p / ul(A,B,C)` |
+| 3 | 改代理触发 `v-if=false` + 列表反序 | 微任务队列只跑 1 个 job，DOM 变成 `Head / <!----> / ul(C,A,B)` |
+| 4 | `doc_render` + `doc_draw` 取真实出字顺序 | **见 14.3：出字是 A,B,C（错的）** |
+
+### 14.3 抓到的真 bug：注释节点让兄弟指针整体错位一格
+
+现象：DOM 序列化是 `<ul><li>C</li><li>A</li><li>B</li></ul>`，但绘制出字顺序仍是 `A,B,C`。
+也就是说 **DOM 层对了，litehtml 那棵树没跟上**。
+
+二分过程（每一步都是实测，不是推断）：
+
+1. 强制 `ul.__rewrite()`（整段 innerHTML 重写）→ 出字仍 `A,B,C`；
+2. 强制 `document.body.__rewrite()`（整页重建）→ 出字变成 `C,A,B`，**正确**；
+3. 手工把 `v-if` 留下的注释节点从 `root` 上摘掉，再 `root.__rewrite()` → 出字 `C,A,B`，**正确**。
+
+第 2、3 步把范围锁死在「兄弟节点里有注释时，元素指针错位」。
+
+根因：两侧对「什么算元素子节点」口径不一致。
+
+- `zigfly_node_element_child_at()`（C++）只跳过 `is_text()`，而 litehtml 的 `el_comment`
+  是 `element` 子类、`is_text() == false`、`is_comment() == true` → **注释被算进下标**；
+- `relinkChildren()`（JS 侧）按 `nodeType === 1` 跳过注释 → **注释不占下标**。
+
+于是 `span, comment, ul` 这种兄弟排列，JS 侧认为 `ul` 是第 1 个元素、C++ 侧认为它是第 2 个，
+`ul.__p` 拿到的是注释节点，后续所有 `__rewrite()` / `__rename` 全打到错的对象上——表现就是
+「DOM 改了、画面不动」，而且**不会报错**，因为指针非 0。
+
+修法：`relinkChildren` 与 `__zf_child_at` 统一成「元素 + 注释都算」，即
+`if (ch.nodeType !== 1 && ch.nodeType !== 8) continue;`。注释节点因此在 litehtml 侧也有指针，
+但注释不参与布局，不会影响绘制。
+
+### 14.4 这一条对「能跑站点」意味着什么
+
+这不是 Vue 专属缺陷：任何在元素之间插注释的库都会踩——React 的 `<!--$-->` 边界标记、
+服务端渲染注水（React 18 的 `<!--$?-->` / `<!--/$-->`）、
+以及大量 CMS 模板输出的空注释。它属于「DOM 对、画面对不上」这类最难查的 bug，
+因为没有异常、没有断言失败，只有肉眼可见的错。
+
+因此 `dom/nodes` 断言**测不出它**（WPT 不关心 litehtml 侧），只能靠哨兵出字对账。
+这条已写进规矩：**哨兵必须核对「出字顺序/内容」，而不是只看 DOM 序列化**。
+
+### 14.5 数字
+
+| 项 | 结果 |
+|---|---|
+| Vue 3.5.13 挂载 | 一次通过，无卡点 |
+| `v-if` 注释占位 | 通过（`<!---->` 位置正确） |
+| `v-for :key` 反序重排（DOM） | 通过（`C,A,B`） |
+| 同一重排（出字顺序） | 修复前 `A,B,C` ✗ → 修复后 `C,A,B` ✓ |
+| WPT `dom/nodes` | 2306 / 1232 / **53.43%**，逐文件对账 **零回归** |
+| `zig build check` | 34/34 |
+| react / event / hit 三探针 | 全绿 |

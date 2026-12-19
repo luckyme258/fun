@@ -558,7 +558,10 @@ pub const Prelude =
     \\    var idx = 0;
     \\    for (var i = 0; i < jsNode.children.length; i++) {
     \\      var ch = jsNode.children[i];
-    \\      if (ch.nodeType !== 1) continue;
+    \\      // 口径必须和 __zf_child_at 完全一致：那边只跳过 is_text()，注释节点是被算进去的。
+    \\      // 所以这里也必须把 nodeType 8 算上——Vue 的 v-if 占位就是 <!--v-if-->，
+    \\      // 少算一个会让后面所有兄弟指针整体错位一格（v-if 一出现就整棵子树画旧内容）。
+    \\      if (ch.nodeType !== 1 && ch.nodeType !== 8) continue;
     \\      var cp = __zf_child_at(jsNode.__p, idx++);
     \\      ch.__p = cp;
     \\      if (cp) g.__byPtr[cp] = ch;

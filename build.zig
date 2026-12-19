@@ -578,6 +578,44 @@ pub fn build(b: *std.Build) void {
     const probe7eevent_run = b.addRunArtifact(probe7eevent);
     b.step("t7e-event", "T7-E C2：命中测试 + 事件派发（React onClick + useState）").dependOn(&probe7eevent_run.step);
 
+    // --- T7-E 诊断：Vue 3.5（只诊断，不算 C 档）---
+    // 素材：https://unpkg.com/vue@3.5.13/dist/vue.global.prod.js  (157,924 B)
+    const vue_dir = b.option([]const u8, "vue-dir", "目录里要有 vue.global.prod.js（Vue 3.5 完整版）") orelse "E:/codes/fun/.zig-cache/vue35";
+    const vue_opts = b.addOptions();
+    vue_opts.addOption([]const u8, "vue_js", b.pathJoin(&.{ vue_dir, "vue.global.prod.js" }));
+
+    const probe7evue_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_vue.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe7evue_mod.link_libc = true;
+    probe7evue_mod.link_libcpp = true;
+    probe7evue_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe7evue_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe7evue_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7evue_mod.linkLibrary(litehtml_lib);
+    probe7evue_mod.linkLibrary(qjs_lib);
+    probe7evue_mod.addImport("opts", vue_opts.createModule());
+
+    const probe7evue = b.addExecutable(.{
+        .name = "probe_t7e_vue",
+        .root_module = probe7evue_mod,
+    });
+    probe7evue.stack_size = 16 * 1024 * 1024;
+
+    const probe7evue_run = b.addRunArtifact(probe7evue);
+    b.step("t7e-vue", "T7-E 诊断：Vue 3.5 能不能挂上去（注释占位 + keyed 移动）").dependOn(&probe7evue_run.step);
+
     // --- T7-E C3：点哪儿打哪儿（真实坐标命中 -> 最近的已登记节点 -> 派发）---
     const probe7ehit_mod = b.createModule(.{
         .root_source_file = b.path("test/probe_t7e_hit.zig"),
