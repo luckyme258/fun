@@ -22,6 +22,7 @@ var g_doc: ?*anyopaque = null;
 pub const Prelude =
     \\(function(){
     \\  var g = globalThis;
+    \\  if (!g.__logs) g.__logs = [];
     \\  function esc(s){
     \\    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     \\  }
@@ -106,7 +107,17 @@ pub const Prelude =
     \\        var self = this;
     \\        if (!this._styleStore) this._styleStore = {};
     \\        this._styleProxy = new Proxy(this._styleStore, {
-    \\          set: function(t, k, v){ t[k] = String(v); self.__flushStyle(); return true; },
+    \\          set: function(t, k, v){
+    \\            t[k] = String(v);
+    \\            try {
+    \\              self.__flushStyle();
+    \\            } catch (e) {
+    \\              // 别静默吞：样式落不下去必须能在 __logs 里看见
+    \\              g.__logs.push('styerr k=' + String(k) + ' v=' + String(v) + ' e=' + e);
+    \\              throw e;
+    \\            }
+    \\            return true;
+    \\          },
     \\          get: function(t, k){ return t[k]; }
     \\        });
     \\      }
@@ -170,9 +181,99 @@ pub const Prelude =
     \\    removeEventListener: function(){}
     \\  };
     \\  doc.body.__p = __zf_body();
+    \\  // React 的事件委托会顺着 ownerDocument 去找 document（listenToAllSupportedEvents 里
+    \\  // `var b = 9 === a.nodeType ? a : a.ownerDocument;`），节点没这个属性就直接炸。
+    \\  Object.defineProperty(Node.prototype, 'ownerDocument', {
+    \\    get: function(){ return doc; }
+    \\  });
+    \\  doc.nodeType = 9;
+    \\  doc.nodeName = '#document';
+    \\  doc.tagName = '#document';
+    \\  doc.ownerDocument = null;
     \\  g.document = doc;
+    \\  // 浏览器里 DOM 接口都是全局构造器，库到处拿它们做 instanceof（React 的
+    \\  // getActiveElementDeep 就会写 `b instanceof a.HTMLIFrameElement`）。
+    \\  // 我们没有真接口，就把元素类的构造器直接指向 Node，让 instanceof 成立；
+    \\  // HTMLIFrameElement 必须是另一个空函数——否则那个 for 循环永远退不出去。
+    \\  g.Node = Node;
+    \\  g.Element = Node;
+    \\  g.HTMLElement = Node;
+    \\  g.HTMLDivElement = Node;
+    \\  g.HTMLSpanElement = Node;
+    \\  g.HTMLAnchorElement = Node;
+    \\  g.HTMLImageElement = Node;
+    \\  g.HTMLButtonElement = Node;
+    \\  g.HTMLInputElement = Node;
+    \\  g.HTMLTextAreaElement = Node;
+    \\  g.HTMLSelectElement = Node;
+    \\  g.HTMLOptionElement = Node;
+    \\  g.HTMLUListElement = Node;
+    \\  g.HTMLLIElement = Node;
+    \\  g.HTMLParagraphElement = Node;
+    \\  g.HTMLHeadElement = Node;
+    \\  g.HTMLBodyElement = Node;
+    \\  g.SVGElement = Node;
+    \\  g.HTMLIFrameElement = function HTMLIFrameElement(){};
+    \\  g.HTMLDocument = function HTMLDocument(){};
+    \\  g.Document = g.HTMLDocument;
+    \\  g.Text = function Text(){};
+    \\  doc.activeElement = doc.body;
     \\  g.window = g;
+    \\  g.self = g;
+    \\  // React 的 scheduler 只要发现 MessageChannel 是函数就走 port 消息，否则退到 setTimeout。
+    \\  // 这里用 Promise 微任务实现 MessageChannel：postMessage 到 A 必须触发 B.onmessage，
+    \\  // 这样 JS_ExecutePendingJob 一泵就能把 render 推完，不需要真的定时器。
+    \\  if (!g.MessageChannel) {
+    \\    g.MessageChannel = function(){
+    \\      var self = this;
+    \\      function makePort(target){
+    \\        return {
+    \\          onmessage: null,
+    \\          postMessage: function(m){
+    \\            if (!target) return;
+    \\            Promise.resolve().then(function(){
+    \\              var f = target.onmessage;
+    \\              if (typeof f !== 'function') return;
+    \\              try { f({ data: m }); }
+    \\              catch (e) { g.__logs.push('port: ' + e + ' @ ' + (e && e.stack)); }
+    \\            });
+    \\          },
+    \\          close: function(){}
+    \\        };
+    \\      }
+    \\      self.port1 = makePort(null);
+    \\      self.port2 = makePort(self.port1);
+    \\    };
+    \\  }
+    \\  if (!g.setTimeout) g.setTimeout = function(fn){
+    \\    Promise.resolve().then(function(){
+    \\      try { fn(); } catch (e) { g.__logs.push('timer: ' + e + ' @ ' + (e && e.stack)); }
+    \\    });
+    \\    return 1;
+    \\  };
+    \\  if (!g.clearTimeout) g.clearTimeout = function(){};
+    \\  if (!g.requestAnimationFrame) g.requestAnimationFrame = function(fn){ Promise.resolve().then(function(){ fn(0); }); return 1; };
+    \\  if (!g.cancelAnimationFrame) g.cancelAnimationFrame = function(){};
+    \\  if (!g.navigator) g.navigator = { userAgent: 'fun/0.1', language: 'zh-CN', platform: 'Win32' };
+    \\  if (!g.location) g.location = { href: 'about:blank', protocol: 'about:', host: '', hostname: '', pathname: 'blank', search: '', hash: '' };
     \\  if (!g.console) g.console = { log: function(){}, warn: function(){}, error: function(){} };
+    \\  // 探针要看 React 自己报了什么（生产版把 render 错误交给 onRecoverableError / console.error）
+    \\  if (!g.__logs) g.__logs = [];
+    \\  (function(){
+    \\    var old = g.console;
+    \\    function rec(level){
+    \\      return function(){
+    \\        var s = '';
+    \\        for (var i = 0; i < arguments.length; i++) {
+    \\          var a = arguments[i];
+    \\          try { s += (typeof a === 'string' ? a : String(a)) + ' '; } catch (e) { s += '<unprintable> '; }
+    \\        }
+    \\        g.__logs.push(level + ': ' + s);
+    \\        if (g.__logs.length > 50) g.__logs.shift();
+    \\      };
+    \\    }
+    \\    g.console = { log: rec('log'), warn: rec('warn'), error: rec('error'), info: rec('info') };
+    \\  })();
     \\})();
 ;
 

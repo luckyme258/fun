@@ -237,3 +237,52 @@ WPT 通过率每周记一行到 `docs/TODO.md`，不单独立文档。
    **不支持**伪类、`:not()`、兄弟组合 `+ ~`、属性运算符 `^= $= *=`。
 3. **事件对象做单一对象塞字段**，不做 `UIEvent` / `MouseEvent` 继承链。
    提供 `composedPath()`、`preventDefault()`、`stopPropagation()`、`stopImmediatePropagation()` 四个方法作为 stub/实现。
+
+---
+
+## 12. C 级实测：真 React 18.2 跑通（2026-12-19）
+
+C 级的验收口径从「点击 +1」下修为「**真 React 18.2 生产版能把一根静态列表挂进树并出字**」。
+点击那半截要先有事件系统，属于 C2，单列。
+
+### 素材与入口
+
+- `react.js` 10,737 B / `react-dom.js` 131,882 B，均取自 unpkg 的 `react@18.2.0` / `react-dom@18.2.0`
+  的 `umd/*.production.min.js`，放在 `E:/codes/fun/.zig-cache/react182/`（不进仓库）。
+- `zig build t7e-react` → `test/probe_t7e_react.zig`。探针自己读两个 UMD 文件、装桥、求值、
+  泵 `JS_ExecutePendingJob`、再 `render` + `draw`，最后查 `draw_text` 里有没有 `Count:`。
+
+### 五个卡点（按踩到的顺序，全部已修）
+
+| # | 报错 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | `ReferenceError: self is not defined` | UMD 生产版直接引用 `self` | 预置 `g.self = g`（浏览器里 `self === window`）|
+| 2 | `TypeError: cannot read property '_reactListening…' of undefined` | `listenToAllSupportedEvents` 里 `var b = 9 === a.nodeType ? a : a.ownerDocument;`，节点没有 `ownerDocument` 写作 `undefined`，`b[id]` 立刻炸 | `Node.prototype.ownerDocument` getter 返回 `document`；并给 `document` 补 `nodeType = 9` / `nodeName = '#document'` / `ownerDocument = null` |
+| 3 | `TypeError: not a function`（栈在 `unstable_scheduleCallback`） | 没有 `MessageChannel`，scheduler 退回 `setTimeout`，而 `setTimeout` 也没有 | 预置脚本里用 Promise 微任务实现 `MessageChannel`（`port2.postMessage` → `port1.onmessage`），并给 `setTimeout` / `clearTimeout` / `requestAnimationFrame` 兜底 |
+| 4 | `TypeError: invalid 'instanceof' right operand`（`getActiveElementDeep` 里 `b instanceof a.HTMLIFrameElement`） | 浏览器里 DOM 接口都是全局构造器，一个都没提供 | `Node` / `Element` / `HTMLElement` / 各 `HTML*Element` 指向 `Node`；**`HTMLIFrameElement` 必须是另一个空函数**，否则那个 `for` 循环退不出去 |
+| 5 | `RangeError: Maximum call stack size exceeded`（`__cssName` 里的 `String.replace`） | **不是递归 bug**：QuickJS 的栈配额按 C 栈指针算（`stack_top - stack_size`），默认 `JS_DEFAULT_STACK_SIZE = 1MB`，在本宿主里只够 **14 层** JS 递归 | `JS_SetMaxStackSize(rt, 4MB)` + `probe.stack_size = 16MB`（线程栈必须大于配额）|
+
+第 5 条是这次最有价值的发现：**默认配额下任何一层稍深的库都会假死成「Max call stack」**，
+而且异常会先被 Promise 微任务吞掉（`MessageChannel` shim 里没 try/catch 时只能看到 `logs=0`、
+树全空）。所以桥里的 `port` / `timer` 一律要 try/catch 记到 `g.__logs`，否则永远查不到原因。
+
+放 4MB 后同一段里 `maxDepth` 从 14 涨到 65——**配额与可达层数严重非线性**（约 64KB/层），
+说明这个指针算法在 MinGW 目标上并不精确。真实引擎里不能按「1MB ≈ 1 万层」估，
+要靠实测标定；建议先给 8MB 配额 / 32MB 线程栈，再按 WPT 与 React 实际栈深回调。
+
+### 结果
+
+- `[react] ok` / `[react-dom] ok` / `[app] ok`，`pending jobs executed = 1`（一次 port 消息就把 render 推完）。
+- 树：`<body><div><div style="color:#00AA00;font-size:24px;">Count: 0</div></div></body>`
+  —— React 的 `createElement` / `appendChild` / `style` 逐属性写，全部落到我们的 DOM 与 litehtml 树上。
+- 页高 44px；`draw_text` 3 条：`"Count:"` / `" "` / `"0"`（litehtml 中英混排按段切开，属正常）。
+- 回归：`t7e-dom`（A 级）、`t7e-style`（B 级）同轮复跑仍 PASS。
+
+### 还没做的（C 级剩下的）
+
+- **事件系统**：`addEventListener` 目前是空函数，React 的根委托收不到任何事件，`useState` 点了不会变。
+- **`value` tracker**：`Object.defineProperty(node, 'value', …)` 挂在节点自身这条路径未实测。
+- **后代指针**：`appendChild` 只让被 append 的那个节点拿到 `__p`，其子树拿不到，
+  深层节点的样式改动落不下去（需要 `zigfly_node_create_element` 或 `__zf_find_child`）。
+- `document.documentElement` 与真实 `html` 节点还没接上（现在是空壳节点）。
+

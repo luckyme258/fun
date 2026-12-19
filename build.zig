@@ -497,4 +497,51 @@ pub fn build(b: *std.Build) void {
     const probe7estyle_run = b.addRunArtifact(probe7estyle);
     probe7estyle_run.step.dependOn(b.getInstallStep());
     b.step("t7e-style", "T7-E B 级：内联样式 / classList / 挂树后改色对账").dependOn(&probe7estyle_run.step);
+
+    // --- T7-E 哨兵：真 React 18.2 跑一遍，把第一个卡点找出来 ---
+    // 不走 install step（React 的 UMD 有 140 KB，装进 zig-out 没意义），
+    // 直接跑 addExecutable + 传两个 UMD 文件的路径。
+    const probe7ereact_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_react.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });    probe7ereact_mod.link_libc = true;
+    probe7ereact_mod.link_libcpp = true;
+    probe7ereact_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe7ereact_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe7ereact_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7ereact_mod.linkLibrary(litehtml_lib);
+    probe7ereact_mod.linkLibrary(qjs_lib);
+
+    // React UMD 放仓库外的临时目录。Zig 0.17 的 std.process 没有 args()，
+    // 路径走 build option 编进二进制，别在探针里解析命令行。
+    // 素材来源（2026-12-19）：
+    //   https://unpkg.com/react@18.2.0/umd/react.production.min.js        -> react.js
+    //   https://unpkg.com/react-dom@18.2.0/umd/react-dom.production.min.js -> react-dom.js
+    // 注意本机这个 Agent 是 SYSTEM 跑的，$env:TEMP 是 C:\Windows\TEMP，不是用户目录。
+    const react_dir = b.option([]const u8, "react-dir", "目录里要有 react.js 和 react-dom.js（React 18.2 UMD 生产版）") orelse "E:/codes/fun/.zig-cache/react182";
+    const react_opts = b.addOptions();
+    react_opts.addOption([]const u8, "react_js", b.pathJoin(&.{ react_dir, "react.js" }));
+    react_opts.addOption([]const u8, "react_dom_js", b.pathJoin(&.{ react_dir, "react-dom.js" }));
+    probe7ereact_mod.addImport("opts", react_opts.createModule());
+
+    const probe7ereact = b.addExecutable(.{
+        .name = "probe_t7e_react",
+        .root_module = probe7ereact_mod,
+    });
+    // QuickJS 的栈配额是拿 C 栈指针算的（stack_top - stack_size），默认 1MB 实测只够
+    // 14 层 JS 递归，React 一 commit 就 RangeError。线程栈放到 16MB，配额给到 4MB。
+    probe7ereact.stack_size = 16 * 1024 * 1024;
+
+    const probe7ereact_run = b.addRunArtifact(probe7ereact);
+    b.step("t7e-react", "T7-E 哨兵：真 React 18.2 在桥上的第一个卡点").dependOn(&probe7ereact_run.step);
 }
