@@ -10,6 +10,7 @@ const std = @import("std");
 const gfx = @import("gfx");
 const zf = @import("zf_canvas");
 const host_mod = @import("host.zig");
+const script_mod = @import("script");
 
 const drawlist = gfx.drawlist;
 
@@ -27,6 +28,8 @@ pub const Page = struct {
     layout_gen: u64 = 0,
     /// 这一页被重新排版的次数（改窗口宽度 / 刷新才会涨）
     renders: u32 = 0,
+    /// 页面脚本宿主（一份文档一个 QuickJS 运行时）。doc 一建好就装上 DOM 绑定。
+    script: script_mod.Script = .{},
 
     pub fn open(host: *host_mod.Host, url: []const u8, html: []const u8, width: i32, height: i32) !Page {
         const alloc = host.alloc;
@@ -41,7 +44,7 @@ pub const Page = struct {
         const url_copy = try alloc.dupe(u8, url);
         errdefer alloc.free(url_copy);
 
-        return .{
+        var p = Page{
             .host = host,
             .canvas = canvas,
             .doc = doc,
@@ -52,9 +55,20 @@ pub const Page = struct {
             .layout_gen = zf.zigfly_doc_layout_generation(doc),
             .renders = 1,
         };
+        // 页面脚本：真站点全靠它，探针也走这条路径，不另开一条假路。
+        p.script = script_mod.Script.init(doc);
+        _ = p.script.runInline(html);
+        p.script.setScroll(0, p.scroll_y);
+        return p;
+    }
+
+    /// 在页面上下文里跑一段脚本（探针 / 调试入口）。失败时错因在 script.lastError()。
+    pub fn evalScript(self: *Page, src: []const u8) bool {
+        return self.script.eval(src);
     }
 
     pub fn close(self: *Page) void {
+        self.script.deinit();
         zf.zigfly_doc_destroy(self.doc);
         zf.zigfly_canvas_destroy(self.canvas);
         self.host.alloc.free(self.url);
@@ -84,6 +98,8 @@ pub const Page = struct {
 
     pub fn clampScroll(self: *Page) void {
         self.scroll_y = std.math.clamp(self.scroll_y, 0, self.maxScroll());
+        // 视口换算的真值就在这一处注入，JS 侧只读
+        self.script.setScroll(0, self.scroll_y);
     }
 
     /// 滚到某处（动多少像素），返回是否真的动了 —— 动没动决定要不要补帧。

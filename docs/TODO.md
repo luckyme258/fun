@@ -1,4 +1,4 @@
-﻿# 待办 / 工单
+# 待办 / 工单
 
 状态取值：`待开工` · `进行中` · `阻塞` · `待复验` · `已完成`
 最后更新：2026-12-19
@@ -12,7 +12,7 @@
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 已完成（17/17） | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
-| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.36%**、`dom/ranges` 46.59%，React 18.2 与 Vue 3.5 双哨兵全绿） | T7-D |
+| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.36%**、`dom/ranges` 46.59%，React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步已完成） | T7-D |
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；仍缺 iframe load、真实定时器、超时机制） | T7-E |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | P1 | 待开工（挡住 WPT 40 条 `Document-createElement-namespace` 与一批 iframe 用例） | T7-E |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**17 文件 337 行，见本节强制重启点**） | P2 | 阻塞（等接口稳定） | T7-C |
@@ -529,6 +529,7 @@ WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`
 
 C5 三档 → C13 命名空间已落地（1.82% → **64.36%**）。剩下的缺口按 C13 定稿日志（`.git/wpt_c13b.log`）的实测失败数排：
 
+0. **初始树同步（P0 已完成，见 C16）**：`zigfly_node_attrs_dump` + `__mirrorKids`；`getElementById('pre')` 已能拿真节点。仍欠：任意名属性（`data-*`）枚举、镜像快照与写回的一致性。
 1. **选择器转义 `ParentNode-querySelector-escapes` 33**：`CSS.escape` 语义与非法转义的容错。
 2. **活体集合与 form owner（约 67 条）**：`form-owner-after-move` 28、
    `getElementsByClassName-whitespace-class-names` 20、`Element-getElementsByTagName` 19
@@ -540,7 +541,64 @@ C5 三档 → C13 命名空间已落地（1.82% → **64.36%**）。剩下的缺
    全靠"真子文档 + load 事件"。这是工程能力，建议单独立项，不要混在 DOM 绑定里刷分。
 6. 伪类补齐：`:invalid`、`:has()` 等（`Element-closest` 剩 6 条）。
 7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定、
-   元素版 `getComputedStyle` 与 Range 版真几何（`getBoundingClientRect` 现在恒为 0 矩形）。
+   Range 版真几何（Range 的 `getBoundingClientRect` 还是 0 矩形；元素版已在 C14 落地）。
+### 已完成：T7-E C16 初始树同步（litehtml → JS 镜像）
+
+- **新 C ABI**（`include/zigfly/canvas.h` + `src/platform/litehtml_adapter.cpp`）：`zigfly_node_tag / _is_text / _text / _child_count（复用）/ _child_at2` + `zigfly_node_attrs_dump(doc, node, out, cap)`。
+- **为什么是 `attrs_dump` 而不是 `attr_count` + `attr_at(i)`**：litehtml 的 `element` 没有公开的属性枚举接口，`html_tag::m_attrs` 是 `protected`，而 `element::dump_get_attrs()` 吐的是**计算样式**（`display` / `el_position` / `font_size` / `z_index` / `opacity` / `fill` …），不是源 HTML 属性。第一版照 `dump_get_attrs` 做，镜像出来的 `div` 只有一堆样式键、`id` 缺失，`getElementById('pre')` 仍返回 null —— 这是本次真实卡点。
+- **改法**：适配层按白名单用 `get_attr(name)` 逐个问，命中才写；整条按 `name 0x1F value 0x1E` 拼一次返回（一个节点一次原生调用）。白名单 78 个名字：`id` / `class` / `style` / `href` / `src` / `srcset` / `alt` / `title` / `type` / `value` / `placeholder` / `rel` / `target` / `width` / `height` / 表单状态位 / `aria-*` / 常见 SVG（`viewBox` / `fill` / `stroke` / `d` / `xmlns`）等。
+- **桥侧**：`__zf_attrs` 原生 + prelude `__mirrorKids(jsParent, nativePtr)` 递归镜像，JS 节点与 litehtml 节点双向绑定 `__p` 与 `g.__byPtr`；镜像后重认 `html` 下的 `head` / `body`。
+- **实测（`zig build t7e-script` PASS）**：`body.innerHTML` 序列化出 `<div id="pre" class="box">hooked</div><script></script><script></script><div id="made" style="height:40px;width:200px;" data-x="1">new</div>`；`initial #pre: litehtml=1795427510064 js='box|hooked|1795427510064'`（className 读得到、`textContent` 对得上、`__p` 是同一指针）；`body kids: js=8 litehtml=8`。
+- **回归**：`zig build check` 34/34 PASS（含 `t7e-rect` / `t7e-script`）、`t7c-page` 17/17 命中（帧 255）、`t7e-react` PASS、`t7e-vue` PASS。
+- **踩坑（值得记）**：用 PowerShell 拼 C++ 片段时 `'"'"'` 那套转义把 `'\0'` 打成了三截字面量，适配层报 `expected ';' after expression`。改成数值 `0` 收尾后干净。
+- **明确欠账**：① `data-*` 这类**任意名字**的属性列举不了（白名单制），`data-x` 能读到只是因为在白名单里；其余要等 ABI 加 `zigfly_node_attr_get(name)`。② 镜像是**快照**：脚本 `setAttribute` / `textContent` 写回后与 litehtml 的一致性维护还没设计（`__zf_replace` 会整段重写子树、指针全变）。
+
+### 已完成：T7-E C15 页面脚本宿主（`Script`）+ Page 接线
+
+- 新模块 `src/js/script.zig`：一份文档一个 QuickJS 运行时（栈配额 4MB），装好 DOM 绑定；
+  只跑**内联** `<script>`（带 `src=` 的跳过——没有网络栈），每次 eval 之后用
+  `JS_ExecutePendingJob` 抽干微任务（React / Vue 的调度全在这一层）。
+- `src/page/page.zig` 接线：`Page.open` 建运行时并执行页面内联脚本；`clampScroll` /
+  `relayout` 把滚动量注入桥（`bridge.setScroll`）；`close` 释放 context。
+  `zig build t7c-page` 复跑 **17/17 命中**（多了 JS 运行时，帧 255、宿主内存 1040→1040 不变）。
+- 探针 `test/probe_t7e_script.zig` + `zig build t7e-script`（已挂进 `check`）。实测：
+  - `inline scripts run = 1`（第二段带 `src=` 被跳过，不计不报错）
+  - `draw_text = 2`：脚本 `createElement` 的 div 真进 litehtml 树并出字
+  - `microtask attr = '1'`：`Promise.then` 里的 `setAttribute` 落地
+  - `syntax error -> ok=false err='SyntaxError: variable name expected'`
+  - `rect before scroll = 27,40` → `rect after scroll = -13,40,40`，`dy = 40`
+- **踩坑（已修）**：`JS_Eval` 的 `input_len` 在这一版 quickjs-ng 构建里靠不住——子切片
+  `eval(tail[0..10])` 会读穿到长度之后（把后面的 `<bad>` 当成源码，报
+  `unexpected token in expression: '<'`）。新增 `evalNul` 统一拷成 NUL 结尾再喂，不赌长度参数。
+- **硬发现的缺口（P0，下一步先做）**：**初始树没同步**。桥里的 `document` 是空的，
+  litehtml 已经解析出来的节点 JS 侧看不见。实测：`initial #pre: litehtml=2492121463488 js=0`。
+  影响：`getElementById('root')` / `querySelector('#app')` 全部拿不到，React / Vue 在真页面上
+  无从挂载（哨兵之所以过，是因为它在探针里自己 `createElement` 建树）。要补的 ABI：
+  标签名 / 属性枚举 / 文本 / 含文本段的子节点遍历，然后在 `bridge.install` 时把整棵树
+  镜像进 JS 层并贴好 `__p`。
+
+### 已完成：T7-E C14 排版量测（`getBoundingClientRect` + `getComputedStyle`）
+
+- **新 C ABI**：`zigfly_node_computed_style(doc, node, prop, out, cap)`（`include/zigfly/canvas.h`），
+  prop 走 kebab-case，返回写入字节数，0 = 不支持。实现落 `src/platform/litehtml_adapter.cpp`，
+  直接读 litehtml 的 `css_properties` / `font_description`，不重算层叠。
+- **支持 13 个属性**：display / position / visibility / font-style / font-family / color /
+  background-color / width / height / font-size / font-weight / opacity / z-index。
+  其中 width/height 给**使用值**（`get_placement()` 的 px），不是 auto / 百分比。
+- **桥侧**（`src/js/bridge.zig`）：新增 `__zf_computed` / `__zf_rect` / `__zf_scroll` 三个原生
+  + `pub fn setScroll(x, y)`；prelude 补 `Node.prototype.getBoundingClientRect`（视口坐标 =
+  文档坐标 − 滚动量，返回扁平对象而非真 DOMRect）、`getClientRects`、`window.getComputedStyle`
+  （Proxy 把驼峰访问映射到 kebab；颜色归一化成 `rgb()`，与浏览器口径一致）、
+  `scrollX / scrollY / pageXOffset / pageYOffset` 只读。
+- **探针** `test/probe_t7e_rect.zig` + `zig build t7e-rect`（已挂进 `check`）。实测输出：
+  - `computed = block|rgb(0, 170, 0)|rgb(51, 102, 204)|28px|200px|italic|1|rgb(51, 102, 204)|""`
+  - `rect0 = ok=63;rect=8,8,200,40;place=8,8,200,40;scroll=0,0`（63 = 6 条断言全过）
+  - `rect1 = dy=40;placeY=8;rectY=-32;sx=0;sy=40;py=40`（注入滚动 40：rect 平移、placement 不动）
+- **回归**：`zig build check` 34/34 PASS + 七探针全绿；`t7e-react` PASS、`t7e-vue` PASS。
+- **欠账（明确不装懂）**：滚动量还没从 `src/page/page.zig` 注入（现在只有探针在调 `setScroll`）；
+  `z-index: auto` 报成数字 0；不支持伪元素；margin / padding / line-height 无直接 getter，未提供；
+  没有真 DOMRect 原型（返回普通对象）。
+
 ### 已完成：T7-E C13 命名空间 / DOMImplementation / 跑测器口径修正（61.27% → 64.36%）
 
 - **先修跑测器**：自写 harness 的 `setup()` 把回调丢了（真 testharness 是同步 `func()`），

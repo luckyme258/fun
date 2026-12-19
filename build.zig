@@ -442,6 +442,31 @@ pub fn build(b: *std.Build) void {
     const canvas_c_mod = canvas_tc.addModule("zf_canvas");
 
     // ------------------------------------------------------------------
+    // DOM 桥与脚本宿主：page 层要用，所以先建。
+    const bridge_mod = b.createModule(.{
+        .root_source_file = b.path("src/js/bridge.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    bridge_mod.link_libc = true;
+    bridge_mod.addIncludePath(b.path("include"));
+    // 页面脚本宿主：内联 <script> + 微任务抽干 + 滚动量注入。故意不依赖 gfx，
+    // 这样探针可以在无窗口环境里把脚本跑在真文档上对账。
+    const script_mod = b.createModule(.{
+        .root_source_file = b.path("src/js/script.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+        },
+    });
+    script_mod.link_libc = true;
+
     // T7-C：真页面 + 上屏 + 地址栏 + 前进/后退/刷新
     //
     // 页面层（src/page）是 litehtml 与 DrawList 之间唯一的一层：
@@ -458,6 +483,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "gfx", .module = gfx_mod },
             .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "script", .module = script_mod },
         },
     });
 
@@ -480,6 +506,7 @@ pub fn build(b: *std.Build) void {
         .files = &.{"litehtml_adapter.cpp"},
         .flags = &.{ "-std=c++17" },
     });
+    probe7cpage_mod.linkLibrary(qjs_lib);
     probe7cpage_mod.linkLibrary(litehtml_lib);
 
     const probe7cpage = b.addExecutable(.{
@@ -491,18 +518,6 @@ pub fn build(b: *std.Build) void {
     const probe7cpage_run = b.addRunArtifact(probe7cpage);
     probe7cpage_run.step.dependOn(b.getInstallStep());
     b.step("t7c-page", "T7-C：真页面 + 地址栏 + 滚动 + 前进/后退（像素与内存对账）").dependOn(&probe7cpage_run.step);
-
-    const bridge_mod = b.createModule(.{
-        .root_source_file = b.path("src/js/bridge.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "quickjs_c", .module = qjs_c_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
-        },
-    });
-    bridge_mod.link_libc = true;
-    bridge_mod.addIncludePath(b.path("include"));
 
     const probe7edom_mod = b.createModule(.{
         .root_source_file = b.path("test/probe_t7e_dom.zig"),
@@ -569,6 +584,73 @@ pub fn build(b: *std.Build) void {
     probe7estyle_run.step.dependOn(b.getInstallStep());
     b.step("t7e-style", "T7-E B 级：内联样式 / classList / 挂树后改色对账").dependOn(&probe7estyle_run.step);
 
+
+    // --- T7-E：getBoundingClientRect + getComputedStyle 对账 ---
+    const probe7erect_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_rect.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe7erect_mod.link_libc = true;
+    probe7erect_mod.link_libcpp = true;
+    probe7erect_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |pp| probe7erect_mod.addSystemIncludePath(lh_root.path(b, pp));
+    probe7erect_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7erect_mod.linkLibrary(litehtml_lib);
+    probe7erect_mod.linkLibrary(qjs_lib);
+
+    const probe7erect = b.addExecutable(.{
+        .name = "probe_t7e_rect",
+        .root_module = probe7erect_mod,
+    });
+    b.installArtifact(probe7erect);
+
+    const probe7erect_run = b.addRunArtifact(probe7erect);
+    probe7erect_run.step.dependOn(b.getInstallStep());
+    b.step("t7e-rect", "T7-E：getBoundingClientRect / getComputedStyle 对账").dependOn(&probe7erect_run.step);
+    check_step.dependOn(&probe7erect_run.step);
+
+    // --- T7-E：页面脚本宿主（内联 <script> + 微任务 + 滚动注入）---
+    const probe7escript_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_script.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "script", .module = script_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe7escript_mod.link_libc = true;
+    probe7escript_mod.link_libcpp = true;
+    probe7escript_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |pp| probe7escript_mod.addSystemIncludePath(lh_root.path(b, pp));
+    probe7escript_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7escript_mod.linkLibrary(litehtml_lib);
+    probe7escript_mod.linkLibrary(qjs_lib);
+
+    const probe7escript = b.addExecutable(.{
+        .name = "probe_t7e_script",
+        .root_module = probe7escript_mod,
+    });
+    b.installArtifact(probe7escript);
+
+    const probe7escript_run = b.addRunArtifact(probe7escript);
+    probe7escript_run.step.dependOn(b.getInstallStep());
+    b.step("t7e-script", "T7-E：内联脚本 / 微任务抽干 / 滚动注入对账").dependOn(&probe7escript_run.step);
+    check_step.dependOn(&probe7escript_run.step);
     // --- T7-E 哨兵：真 React 18.2 跑一遍，把第一个卡点找出来 ---
     // 不走 install step（React 的 UMD 有 140 KB，装进 zig-out 没意义），
     // 直接跑 addExecutable + 传两个 UMD 文件的路径。

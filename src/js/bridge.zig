@@ -2054,6 +2054,52 @@ pub const Prelude =
     \\  // 主文档也要有 doctype：WPT 直接拿 document.doctype 当节点查命名空间（见 Node-lookupNamespaceURI）
     \\  doc.doctype = __makeDoctype(doc, 'html', '', '');
     \\  doc.body.__p = __zf_body();
+    \\  // ---- 初始树镜像（C16）：把 litehtml 已经解析好的树搬进 JS 层并贴 __p ----
+    \\  // 不镜像的话 document 是空壳：getElementById('root') / querySelector('#app') 全拿不到，
+    \\  // React/Vue 在真页面上无从挂载（探针里能过，是因为它自己 createElement 建树）。
+    \\  function __mirrorKids(jsParent, nativePtr){
+    \\    var n = __zf_child_count(nativePtr);
+    \\    for (var i = 0; i < n; i++) {
+    \\      var cp = __zf_child_at2(nativePtr, i);
+    \\      if (!cp) continue;
+    \\      var c;
+    \\      if (__zf_is_text(cp)) {
+    \\        c = new Node('#text', true, __zf_text(cp));
+    \\      } else {
+    \\        c = new Node(__zf_tag(cp) || '#unknown', false, '');
+    \\        var dump = String(__zf_attrs(cp) || '');
+    \\        if (dump) {
+    \\          var pairs = dump.split('\u001e');
+    \\          for (var a = 0; a < pairs.length; a++) {
+    \\            var kv = pairs[a].split('\u001f');
+    \\            if (kv.length === 2 && kv[0]) c._attrs[kv[0].toLowerCase()] = kv[1];
+    \\          }
+    \\        }
+    \\      }
+    \\      c.__p = cp;
+    \\      c._doc = jsParent._doc || (jsParent.nodeType === 9 ? jsParent : null);
+    \\      c.parentNode = jsParent;
+    \\      jsParent.children.push(c);
+    \\      g.__byPtr[cp] = c;
+    \\      if (c.nodeType === 1) __mirrorKids(c, cp);
+    \\    }
+    \\  }
+    \\  var __rootP = __zf_root();
+    \\  if (__rootP) {
+    \\    var __he = doc.documentElement;
+    \\    __he.__p = __rootP;
+    \\    __he._doc = doc;
+    \\    g.__byPtr[__rootP] = __he;
+    \\    __mirrorKids(__he, __rootP);
+    \\    // litehtml 里 html 下面就是 head / body 两个普通元素，重认一下
+    \\    for (var __hi = 0; __hi < __he.children.length; __hi++) {
+    \\      var __hk = __he.children[__hi];
+    \\      if (__hk.nodeType !== 1) continue;
+    \\      if (__hk.tagName === 'HEAD') { __hk._doc = doc; doc.head = __hk; }
+    \\      if (__hk.tagName === 'BODY') { __hk._doc = doc; doc.body = __hk; doc.activeElement = __hk; }
+    \\    }
+    \\  }
+
     \\  // React 的事件委托会顺着 ownerDocument 去找 document（listenToAllSupportedEvents 里
     \\  // `var b = 9 === a.nodeType ? a : a.ownerDocument;`），节点没这个属性就直接炸。
     \\  Object.defineProperty(Node.prototype, 'ownerDocument', {
@@ -2499,6 +2545,80 @@ pub const Prelude =
     \\    return rest;
     \\  };
     \\  g.Element = Node;
+    \\  // ---- 排版量测：getBoundingClientRect / getComputedStyle ----
+    \\  // 盒子是 litehtml 的 placement（文档坐标 px），滚动量在 bridge 里，
+    \\  // 所以这里只做视口换算和 DOMRect 形状，布局不在这里重算。
+    \\  Node.prototype.getBoundingClientRect = function(){
+    \\    var box = { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
+    \\    if (!this.__p) return box;
+    \\    var s = __zf_rect(this.__p);
+    \\    if (!s) return box;
+    \\    var a = String(s).split(',');
+    \\    var x = +a[0], y = +a[1], w = +a[2], h = +a[3];
+    \\    box.x = box.left = x;
+    \\    box.y = box.top = y;
+    \\    box.width = w;
+    \\    box.height = h;
+    \\    box.right = x + w;
+    \\    box.bottom = y + h;
+    \\    return box;
+    \\  };
+    \\  Node.prototype.getClientRects = function(){
+    \\    var r = this.getBoundingClientRect();
+    \\    return (r.width > 0 || r.height > 0) ? [r] : [];
+    \\  };
+    \\  // 驼峰 → kebab：站点读 cs.backgroundColor，进来换成 background-color
+    \\  function __cssName(p){
+    \\    p = String(p);
+    \\    if (p === 'cssFloat') return 'float';
+    \\    return p.replace(/([A-Z])/g, '-$1').toLowerCase();
+    \\  }
+    \\  var __CS_KEYS = ['display', 'position', 'visibility', 'color', 'background-color',
+    \\                   'font-family', 'font-size', 'font-weight', 'font-style',
+    \\                   'width', 'height', 'opacity', 'z-index'];
+    \\  function __makeComputed(el, pseudo){
+    \\    var target = {
+    \\      __el: el,
+    \\      __pseudo: pseudo || null,
+    \\      __props: __CS_KEYS.slice(),
+    \\      getPropertyValue: function(prop){
+    \\        var e = this.__el;
+    \\        if (!e || !e.__p) return '';
+    \\        var v = __zf_computed(e.__p, __cssName(prop));
+    \\        if (v === undefined || v === null) return '';
+    \\        v = String(v);
+    \\        // 浏览器口径：颜色一律 rgb()/rgba()，不是 #rrggbb
+    \\        var m = /^#([0-9a-fA-F]{6})$/.exec(v);
+    \\        if (m) {
+    \\          var n = parseInt(m[1], 16);
+    \\          v = 'rgb(' + ((n >> 16) & 255) + ', ' + ((n >> 8) & 255) + ', ' + (n & 255) + ')';
+    \\        }
+    \\        return v;
+    \\      },
+    \\      getPropertyPriority: function(){ return ''; },
+    \\      item: function(i){ return this.__props[i] || ''; }
+    \\    };
+    \\    Object.defineProperty(target, 'length', { get: function(){ return this.__props.length; } });
+    \\    // 驼峰直读（cs.display / cs.backgroundColor）也认，省得站点以为没实现
+    \\    return new Proxy(target, {
+    \\      get: function(t, k, r){
+    \\        if (typeof k !== 'string') return Reflect.get(t, k, r);
+    \\        if (k in t) return Reflect.get(t, k, r);
+    \\        return t.getPropertyValue(k);
+    \\      }
+    \\    });
+    \\  }
+    \\  g.getComputedStyle = function(el, pseudo){
+    \\    if (!el || el.nodeType === undefined) throw new TypeError('getComputedStyle: element is required');
+    \\    return __makeComputed(el, pseudo);
+    \\  };
+    \\  // 滚动量：唯一真值在 bridge（页面层 setScroll 注入），JS 侧只读
+    \\  try {
+    \\    Object.defineProperty(g, 'scrollX', { configurable: true, get: function(){ return +String(__zf_scroll()).split(',')[0] || 0; } });
+    \\    Object.defineProperty(g, 'scrollY', { configurable: true, get: function(){ return +String(__zf_scroll()).split(',')[1] || 0; } });
+    \\    Object.defineProperty(g, 'pageXOffset', { configurable: true, get: function(){ return g.scrollX; } });
+    \\    Object.defineProperty(g, 'pageYOffset', { configurable: true, get: function(){ return g.scrollY; } });
+    \\  } catch (e) {}
     \\  g.AbstractRange = __RangeProto;
     \\  // 规范里 Range 是可构造的（`new Range()` 就是「当前文档里的空 Range」），
     \\  // 站点代码里也经常这么写，所以不能做成 Illegal constructor。
@@ -3016,6 +3136,121 @@ fn zfNow(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVal
     return c.JS_NewFloat64(ctx, @as(f64, @floatFromInt(v)) * 1000000.0 / @as(f64, @floatFromInt(g_qpc_freq)));
 }
 
+// ---- 滚动量：视口坐标 = 文档坐标 − 它。页面层用 setScroll 注入（T7-C 还没接）----
+var g_scroll_x: i32 = 0;
+var g_scroll_y: i32 = 0;
+
+pub fn setScroll(x: i32, y: i32) void {
+    g_scroll_x = x;
+    g_scroll_y = y;
+}
+
+fn zfScroll(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    _ = argc;
+    _ = argv;
+    var buf: [32]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{d},{d}", .{ g_scroll_x, g_scroll_y }) catch
+        return c.JS_NewStringLen(ctx, "", 0);
+    return c.JS_NewStringLen(ctx, s.ptr, @intCast(s.len));
+}
+
+// 元素矩形（**视口**坐标，已减滚动量）：getBoundingClientRect 的底座。
+// 返回 "x,y,w,h"；不可见返回 ""。
+fn zfRect(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
+    var box: [4]i32 = .{ 0, 0, 0, 0 };
+    if (zf.zigfly_node_placement(g_doc, p, @ptrCast(&box[0])) == 0) return c.JS_NewStringLen(ctx, "", 0);
+    var buf: [64]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{d},{d},{d},{d}", .{
+        box[0] - g_scroll_x, box[1] - g_scroll_y, box[2], box[3],
+    }) catch return c.JS_NewStringLen(ctx, "", 0);
+    return c.JS_NewStringLen(ctx, s.ptr, @intCast(s.len));
+}
+
+// 计算样式：prop 走 kebab-case CSS 名，返回 CSS 文本（"#rrggbb" / "12px" / "block"）。
+// 不认识的属性原生回 0，这里转成 ""（getPropertyValue 的空值语义）。
+var g_style_buf: [256]u8 = undefined;
+
+fn zfComputed(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 2 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
+    const prop = argStr(ctx, argv[1]) orelse return c.JS_NewStringLen(ctx, "", 0);
+    defer c.JS_FreeCString(ctx, prop);
+    const n = zf.zigfly_node_computed_style(g_doc, p, prop, @ptrCast(&g_style_buf[0]), @intCast(g_style_buf.len));
+    if (n <= 0) return c.JS_NewStringLen(ctx, "", 0);
+    return c.JS_NewStringLen(ctx, @ptrCast(&g_style_buf[0]), @intCast(n));
+}
+
+// ---- 树遍历原生（C16 初始树镜像用）----
+// 索引口径与 canvas.h 一致：child_at2 含文本段，child_count 也含文本段。
+
+var g_tree_buf: [512]u8 = undefined;
+
+fn zfRoot(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    _ = argc;
+    _ = argv;
+    if (g_doc == null) return c.JS_NewFloat64(ctx, 0);
+    const root = zf.zigfly_doc_root(g_doc);
+    return c.JS_NewFloat64(ctx, @floatFromInt(root));
+}
+
+fn zfTag(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
+    const n = zf.zigfly_node_tag(g_doc, p, @ptrCast(&g_tree_buf[0]), @intCast(g_tree_buf.len));
+    if (n <= 0) return c.JS_NewStringLen(ctx, "", 0);
+    return c.JS_NewStringLen(ctx, @ptrCast(&g_tree_buf[0]), @intCast(n));
+}
+
+fn zfIsText(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 1 or g_doc == null) return c.JS_NewInt32(ctx, 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
+    return c.JS_NewInt32(ctx, zf.zigfly_node_is_text(g_doc, p));
+}
+
+fn zfText(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
+    const n = zf.zigfly_node_text(g_doc, p, @ptrCast(&g_tree_buf[0]), @intCast(g_tree_buf.len));
+    if (n <= 0) return c.JS_NewStringLen(ctx, "", 0);
+    return c.JS_NewStringLen(ctx, @ptrCast(&g_tree_buf[0]), @intCast(n));
+}
+
+fn zfAttrs(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
+    const n = zf.zigfly_node_attrs_dump(g_doc, p, @ptrCast(&g_tree_buf[0]), @intCast(g_tree_buf.len));
+    if (n <= 0) return c.JS_NewStringLen(ctx, "", 0);
+    return c.JS_NewStringLen(ctx, @ptrCast(&g_tree_buf[0]), @intCast(n));
+}
+
+
+fn zfChildCount(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 1 or g_doc == null) return c.JS_NewInt32(ctx, 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
+    return c.JS_NewInt32(ctx, zf.zigfly_node_child_count(g_doc, p));
+}
+
+fn zfChildAt2(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 2 or g_doc == null) return c.JS_NewFloat64(ctx, 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewFloat64(ctx, 0);
+    var idx: i32 = 0;
+    if (c.JS_ToInt32(ctx, &idx, argv[1]) != 0) return c.JS_NewFloat64(ctx, 0);
+    const child = zf.zigfly_node_child_at2(g_doc, p, idx);
+    return c.JS_NewFloat64(ctx, @floatFromInt(child));
+}
+
 /// 把原生函数和 DOM 预置脚本装进 context。doc 必须是已经建好的 litehtml 文档。
 pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     g_doc = doc;
@@ -3032,6 +3267,16 @@ pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     if (!defineFn(ctx, global, "__zf_child_at", &zfChildAt)) return false;
     if (!defineFn(ctx, global, "__zf_parent", &zfParent)) return false;
     if (!defineFn(ctx, global, "__zf_placement", &zfPlacement)) return false;
+    if (!defineFn(ctx, global, "__zf_rect", &zfRect)) return false;
+    if (!defineFn(ctx, global, "__zf_scroll", &zfScroll)) return false;
+    if (!defineFn(ctx, global, "__zf_computed", &zfComputed)) return false;
+    if (!defineFn(ctx, global, "__zf_root", &zfRoot)) return false;
+    if (!defineFn(ctx, global, "__zf_tag", &zfTag)) return false;
+    if (!defineFn(ctx, global, "__zf_is_text", &zfIsText)) return false;
+    if (!defineFn(ctx, global, "__zf_text", &zfText)) return false;
+    if (!defineFn(ctx, global, "__zf_attrs", &zfAttrs)) return false;
+    if (!defineFn(ctx, global, "__zf_child_count", &zfChildCount)) return false;
+    if (!defineFn(ctx, global, "__zf_child_at2", &zfChildAt2)) return false;
     if (!defineFn(ctx, global, "__zf_now", &zfNow)) return false;
 
     const r = c.JS_Eval(ctx, Prelude.ptr, Prelude.len, "prelude.js", c.JS_EVAL_TYPE_GLOBAL);

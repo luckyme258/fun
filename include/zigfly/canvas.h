@@ -291,6 +291,42 @@ int32_t zigfly_node_placement(void* doc, zigfly_node node, int32_t* out_xywh);
 // 用途：命中测试返回的可能是文本段或没登记进 JS 注册表的元素，
 // JS 侧要沿 parent 往上找到第一个自己认识（有 __p 映射）的节点，才能真正「点哪儿打哪儿」。
 zigfly_node zigfly_node_parent(void* doc, zigfly_node node);
+// 读计算样式：prop 用 CSS 名（kebab-case），结果写成 CSS 文本（颜色 #rrggbb、长度带 px）。
+// 返回写入字节数；0 表示该属性不支持，或节点没有计算样式。
+int32_t zigfly_node_computed_style(void* doc, zigfly_node node, const char* prop, char* out, int32_t cap);
+
+
+// ---------------------------------------------------------------------------
+// 树遍历（T7-E C16 初始树同步用）
+//
+// 上面的 zigfly_node_element_child_at 只走元素、跳过文本段，够「贴指针」用；
+// 要把 litehtml 已经解析好的树整棵镜像进 JS 层，还得能看见文本段、标签名、文本和属性表。
+// 下面这组补齐这一层，索引口径一律是 element::children()（元素与文本混排）。
+// ---------------------------------------------------------------------------
+
+// 标签名（litehtml 原样，一般已小写）。文本段返回 0 并写空串。
+int32_t zigfly_node_tag(void* doc, zigfly_node node, char* out, int32_t cap);
+
+// 是否文本段（el_text / el_space 这类）。
+int32_t zigfly_node_is_text(void* doc, zigfly_node node);
+
+// 文本内容（文本段才给，别的返回 0）。返回写入字节数。
+int32_t zigfly_node_text(void* doc, zigfly_node node, char* out, int32_t cap);
+
+// 属性转储：一次把节点上**原始 HTML 属性**写成 "name\u001Fvalue\u001E" 串。
+//
+// 为什么不是 attr_count / attr_at：litehtml 的 element 没有公开的属性枚举接口
+// （`dump_get_attrs()` 吐的是计算样式，不是 HTML 属性），`html_tag::m_attrs` 是 protected。
+// 所以这里按白名单用 `get_attr(name)` 逐个问，命中才写。白名单覆盖到挂载能用到的那批
+// （id / class / style / href / src / ... / aria-* / 常见 SVG 属性），`data-*` 这类
+// 任意名字的列举不了 —— 这是明确欠账，写在 docs/TODO.md。
+//
+// 返回写入字节数（不含 '\0'）；0 表示没属性或缓冲区不足。
+int32_t zigfly_node_attrs_dump(void* doc, zigfly_node node, char* out, int32_t cap);
+
+// 第 index 个子节点（**含文本段**，与 zigfly_node_element_child_at 区分开）。
+// 子节点总数用已有的 zigfly_node_child_count（它本来就含文本段）。
+zigfly_node zigfly_node_child_at2(void* doc, zigfly_node node, int32_t index);
 
 #ifdef __cplusplus
 }

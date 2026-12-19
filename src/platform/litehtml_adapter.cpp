@@ -704,6 +704,7 @@ int32_t zigfly_node_placement(void* doc, zigfly_node node, int32_t* out_xywh)
     return 1;
 }
 
+
 zigfly_node zigfly_node_parent(void* doc, zigfly_node node)
 {
     (void)doc;
@@ -711,6 +712,247 @@ zigfly_node zigfly_node_parent(void* doc, zigfly_node node)
     if (!e) return 0;
     auto p = e->parent();
     return p ? as_node(p.get()) : 0;
+}
+namespace
+{
+// display 枚举 → CSS 文本。没用到的分支先给最接近的名字，够 JS 判断用。
+const char* display_name(style_display d)
+{
+    switch(d)
+    {
+        case display_none: return "none";
+        case display_block: return "block";
+        case display_inline: return "inline";
+        case display_inline_block: return "inline-block";
+        case display_inline_table: return "inline-table";
+        case display_list_item: return "list-item";
+        case display_table: return "table";
+        case display_table_caption: return "table-caption";
+        case display_table_cell: return "table-cell";
+        case display_table_column: return "table-column";
+        case display_table_column_group: return "table-column-group";
+        case display_table_footer_group: return "table-footer-group";
+        case display_table_header_group: return "table-header-group";
+        case display_table_row: return "table-row";
+        case display_table_row_group: return "table-row-group";
+        case display_inline_text: return "inline";
+        case display_flex: return "flex";
+        case display_inline_flex: return "inline-flex";
+        case display_grid: return "grid";
+        case display_inline_grid: return "inline-grid";
+        case display_contents: return "contents";
+    }
+    return "block";
+}
+
+const char* position_name(element_position p)
+{
+    switch(p)
+    {
+        case element_position_relative: return "relative";
+        case element_position_absolute: return "absolute";
+        case element_position_fixed: return "fixed";
+        case element_position_sticky: return "sticky";
+        case element_position_static: break;
+    }
+    return "static";
+}
+
+const char* visibility_name(visibility v)
+{
+    switch(v)
+    {
+        case visibility_visible: return "visible";
+        case visibility_hidden: return "hidden";
+        case visibility_collapse: return "collapse";
+    }
+    return "visible";
+}
+
+const char* font_style_name(font_style s)
+{
+    switch(s)
+    {
+        case font_style_italic: return "italic";
+        case font_style_normal: break;
+    }
+    return "normal";
+}
+
+// #rrggbb；带 alpha 时给 rgba(r, g, b, a)
+int32_t format_color(web_color c, char* out, int32_t cap)
+{
+    int n;
+    if(c.alpha >= 255)
+        n = std::snprintf(out, static_cast<size_t>(cap), "#%02x%02x%02x", c.red, c.green, c.blue);
+    else
+        n = std::snprintf(out, static_cast<size_t>(cap), "rgba(%d, %d, %d, %.2f)", c.red, c.green, c.blue,
+                          static_cast<double>(c.alpha) / 255.0);
+    if(n <= 0) return 0;
+    return n < cap - 1 ? n : cap - 1;
+}
+
+int32_t copy_text(const char* s, char* out, int32_t cap)
+{
+    if(!s) return 0;
+    const int32_t n = static_cast<int32_t>(std::strlen(s));
+    const int32_t w = n < cap - 1 ? n : cap - 1;
+    std::memcpy(out, s, static_cast<size_t>(w));
+    out[w] = '\0';
+    return w;
+}
+
+// 数值 + px 后缀；b_extra_suffix 为 false 时只给数字（给 opacity / z-index 用）
+int32_t format_number(double v, bool px_suffix, char* out, int32_t cap)
+{
+    int n;
+    if(px_suffix)
+        n = std::snprintf(out, static_cast<size_t>(cap), "%gpx", v);
+    else
+        n = std::snprintf(out, static_cast<size_t>(cap), "%g", v);
+    if(n <= 0) return 0;
+    return n < cap - 1 ? n : cap - 1;
+}
+
+bool prop_is(const char* a, const char* b)
+{
+    return std::strcmp(a, b) == 0;
+}
+} // namespace
+
+int32_t zigfly_node_computed_style(void* doc, zigfly_node node, const char* prop, char* out, int32_t cap)
+{
+    (void)doc;
+    element* e = as_el(node);
+    if(!e || !prop || !out || cap <= 1) return 0;
+    out[0] = '\0';
+
+    const css_properties& css = e->css();
+    const font_description& f = css.get_font_description();
+
+    if(prop_is(prop, "display")) return copy_text(display_name(css.get_display()), out, cap);
+    if(prop_is(prop, "position")) return copy_text(position_name(css.get_position()), out, cap);
+    if(prop_is(prop, "visibility")) return copy_text(visibility_name(css.get_visibility()), out, cap);
+    if(prop_is(prop, "font-style")) return copy_text(font_style_name(f.style), out, cap);
+    if(prop_is(prop, "font-family")) return copy_text(f.family.c_str(), out, cap);
+    if(prop_is(prop, "color")) return format_color(css.get_color(), out, cap);
+    if(prop_is(prop, "background-color")) return format_color(css.get_bg().m_color, out, cap);
+
+    // width/height 给**使用值**（布局之后的 px）：JS 量元素就是干这个的，
+    // 报计算值里的 auto / 百分比对调用方没用。
+    if(prop_is(prop, "width") || prop_is(prop, "height"))
+    {
+        const position p = e->get_placement();
+        const int32_t px = prop_is(prop, "width") ? to_i(p.width) : to_i(p.height);
+        return format_number(static_cast<double>(px), true, out, cap);
+    }
+
+    if(prop_is(prop, "font-size")) return format_number(static_cast<double>(f.size), true, out, cap);
+    if(prop_is(prop, "font-weight")) return format_number(f.weight, false, out, cap);
+    if(prop_is(prop, "opacity")) return format_number(static_cast<double>(css.get_opacity()), false, out, cap);
+    if(prop_is(prop, "z-index")) return format_number(css.get_z_index(), false, out, cap);
+
+    return 0;   // 不认识的属性 → 0，JS 侧回 ""
+}
+
+// ---------------------------------------------------------------------------
+// 树遍历：把 litehtml 已经解析好的树镜像进 JS 层（T7-E C16）
+//
+// 索引口径一律是 element::children()——元素和文本段混排。上面那个
+// zigfly_node_element_child_at 只走元素，够「贴指针」用，但镜像整棵树必须看得见文本。
+// ---------------------------------------------------------------------------
+
+namespace
+{
+// 文本节点的 m_text 是原文；el_text::get_text 给了 collapse / text-transform 之后的显示文本，
+// 站点读 textContent 要的是前者，所以这里取 m_text 的思路是：先试 get_text，
+// 若元素不是文本段则返回空。
+int32_t text_of(element* e, char* out, int32_t cap)
+{
+    if(!e || !out || cap <= 1) return 0;
+    out[0] = '\0';
+    if(!e->is_text()) return 0;
+    std::string s;
+    e->get_text(s);
+    return copy_text(s.c_str(), out, cap);
+}
+} // namespace
+
+int32_t zigfly_node_tag(void* doc, zigfly_node node, char* out, int32_t cap)
+{
+    (void)doc;
+    element* e = as_el(node);
+    if(!e || !out || cap <= 1) return 0;
+    out[0] = '\0';
+    if(e->is_text()) return 0;
+    return copy_text(e->get_tagName(), out, cap);
+}
+
+int32_t zigfly_node_is_text(void* doc, zigfly_node node)
+{
+    (void)doc;
+    element* e = as_el(node);
+    return (e && e->is_text()) ? 1 : 0;
+}
+
+int32_t zigfly_node_text(void* doc, zigfly_node node, char* out, int32_t cap)
+{
+    (void)doc;
+    return text_of(as_el(node), out, cap);
+}
+
+namespace
+{
+// 白名单：按名字问 get_attr。顺序稳定，命中才写。
+// 只放「真 HTML 属性」——dump_get_attrs 那套是计算样式，别混进来。
+const char* const kAttrNames[] = {
+    "id", "class", "style", "href", "src", "srcset", "sizes", "alt", "title", "type",
+    "name", "value", "placeholder", "rel", "target", "width", "height", "colspan", "rowspan",
+    "lang", "dir", "role", "tabindex", "for", "action", "method", "charset", "content",
+    "disabled", "checked", "selected", "readonly", "multiple", "autoplay", "controls",
+    "loop", "muted", "poster", "preload", "async", "defer", "crossorigin", "referrerpolicy",
+    "download", "form", "list", "min", "max", "step", "pattern", "autocomplete", "autofocus",
+    "hidden", "spellcheck", "translate", "draggable", "contenteditable", "slot", "part",
+    "itemprop", "itemscope", "itemtype", "data-testid", "aria-label", "aria-hidden",
+    "aria-expanded", "aria-controls", "aria-haspopup", "aria-current", "aria-selected",
+    "aria-disabled", "aria-checked", "aria-live", "viewBox", "fill", "stroke", "d", "xmlns",
+};
+} // namespace
+
+int32_t zigfly_node_attrs_dump(void* doc, zigfly_node node, char* out, int32_t cap)
+{
+    (void)doc;
+    element* e = as_el(node);
+    if(!e || e->is_text() || !out || cap <= 1) return 0;
+    int32_t w = 0;
+    for(const char* nm : kAttrNames)
+    {
+        const char* v = e->get_attr(nm);
+        if(!v) continue;
+        const int32_t nlen = static_cast<int32_t>(std::strlen(nm));
+        const int32_t vlen = static_cast<int32_t>(std::strlen(v));
+        // 留 3 个字节给分隔符和结尾
+        if(w + nlen + vlen + 3 >= cap) { out[w] = 0; return w; }
+        std::memcpy(out + w, nm, static_cast<size_t>(nlen));
+        w += nlen;
+        out[w++] = 0x1F;
+        std::memcpy(out + w, v, static_cast<size_t>(vlen));
+        w += vlen;
+        out[w++] = 0x1E;
+    }
+    out[w] = 0;
+    return w;
+}
+
+
+zigfly_node zigfly_node_child_at2(void* doc, zigfly_node node, int32_t index)
+{
+    (void)doc;
+    element* e = as_el(node);
+    if(!e || index < 0) return 0;
+    const auto& kids = e->children();
+    if(index >= static_cast<int32_t>(kids.size())) return 0;
+    return as_node(kids[static_cast<size_t>(index)].get());
 }
 
 } // extern "C"

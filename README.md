@@ -1,4 +1,4 @@
-﻿# fun
+# fun
 
 用 **Zig + D3D11** 打造的低性能电脑友好的轻量级浏览器。
 
@@ -49,7 +49,7 @@ NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、l
 
 ## 需要自己写的部分（仅剩这些）
 
-1. **胶水层（唯一自研大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（2,861 行），进度见下表 T7-E。
+1. **胶水层（唯一自研大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（3,182 行）+ `src/js/script.zig`（页面脚本宿主：内联 `<script>` + 微任务抽干），进度见下表 T7-E。
 2. **浏览器逻辑**：导航、历史、标签页、窗口壳、页面加载流程。
 3. **渲染对接**：实现 litehtml 的 draw 回调 → 翻译成 D3D11 绘制调用。
 4. **事件循环整合**：Win32 消息循环 ↔ QuickJS `JS_ExecutePendingJob` ↔ 定时器。
@@ -122,13 +122,13 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T7-C | 真页面上屏 + 导航与地址栏 | 已完成 17/17（`zig build t7c-page`） |
 | — | JS 路线评估：整页重建到底多贵 | ✅ 完成，ReleaseSmall 实测 16.25 / 53.63 / 189.40 ms（S/M/L = 2.8/11.5/41.9 KB），**否决整页重建**；同时确认 litehtml 的树可变（`appendChild`/`set_attr`/`render_if_needed`），改走「改树 + 重排」= 0.81 / 5.28 / 20.50 ms。详见 `docs/T7-JS支持路线评估.md` |
 | T7-D | 可变树验证（改节点 + 重排 + 指令对账） | ✅ 完成，34/34 断言 PASS。改属性 0.13 ms、改结构 6 ms（渲染树重建固定税）、重排 4–5.9 ms；6.4 KB 页面单次改动 ≈4.9–11.9 ms，对照整页重建 ≈24 ms。上游零改动，`docs/T7-D-可变树验证.md` |
-| T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 🚧 进行中，已到 **C13**：WPT `dom/nodes` **64.36%**（2,374 条 / 1,528 过）、`dom/ranges` 41/88（46.59%）；哨兵 React 18.2 与 Vue 3.5 均通过。逐档：E 1.82% → C5 21.13% → C7 25.79% → C9 42.84% → C11 53.43% → C12（Range）61.27% → C13（命名空间 + 跑测器口径）64.36%。目标 G1+G2 = 4,504 条断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268）。`docs/T7-E-WPT基线.md` |
+| T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 🚧 进行中，已到 **C16**：WPT `dom/nodes` **64.36%**（2,374 条 / 1,528 过）、`dom/ranges` 41/88（46.59%）；哨兵 React 18.2 与 Vue 3.5 均通过。逐档：E 1.82% → C5 21.13% → C7 25.79% → C9 42.84% → C11 53.43% → C12（Range）61.27% → C13（命名空间 + 跑测器口径）64.36%。**C14 排版量测**：元素 `getBoundingClientRect`（视口坐标 = 文档坐标 − 滚动量）与 `getComputedStyle`（13 个属性，颜色归一到 `rgb()`），`zig build t7e-rect` PASS。**C15 页面脚本宿主**：`src/js/script.zig` 把 QuickJS 接进 `Page`（内联脚本 + `JS_ExecutePendingJob` 抽干微任务 + 滚动量注入）。**C16 初始树同步**：litehtml 已解析的树整棵镜像进 JS 层（`zigfly_node_attrs_dump` 按白名单取**源 HTML 属性**，`__mirrorKids` 递归贴 `__p`），`zig build t7e-script` PASS —— `getElementById('pre')` 拿到真节点、`className` / `textContent` / `__p` 全对得上，`body kids js=8 litehtml=8`；`check` 34/34、`t7c-page` 17/17、React / Vue 哨兵全绿。**下一步**：任意名属性（`data-*`）枚举、镜像快照与脚本写回的一致性、CSS 选择器转义、活体集合。目标 G1+G2 = 4,504 条断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268）。`docs/T7-E-WPT基线.md` |
 | T7-W | WPT 跑测器（判卷器）语义对齐 | 🚧 进行中。已修三处：`setup()` 同步执行回调、`async_test(fn)` 把 `t` 传进回调、`__finalize()` 把未结束用例记 timeout（防 tests 分母缩水）。`docs/TODO.md` §T7-W |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | ⬜ 待开工（P1）。挡住 `Document-createElement-namespace` 等 40 条用例。`docs/TODO.md` §T7-F |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml） | ✅ 完成，`onlyeuro`（Shopify，内联 CSS 后 871.7 KB）首屏 **≈441 ms**（建树 424 ms / 布局 13.2 ms / 绘制 3.8 ms），页高 5,765 px，522 条文字指令；删 CSS 后页高 30,499 px（**CSS 压缩 5.3×**，flex/grid 生效）。**纠正**：litehtml 其实支持 `var()`（最小样例像素精确）。真实短板是**适配层没接图片**（`image_id` 恒 0）。`docs/T7-SITE-真实站点体检.md` |
 
 跑法：`zig build check`（一把梭：外壳层单测 10/10 + 脏矩形单测 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK`；热缓存 7.12 秒跑完）。
-单跑分别是 `zig build test` / `zig build adapter` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`，并打印 240p/720p/1080p 三段全量 vs 增量的耗时）/ `zig build t7c`（整页重建分段计时，加 `-Drelease=true` 看出货形态）/ `zig build t7d`（可变树验证：改文本/样式/追加/清空 + 重排时段 + 指令对账）/ `zig build t7site`（出 `zig-out\bin\probe_site.exe`，用法 `probe_site.exe <页面.html> [视口宽] [out.bmp]`，第三个参数出 GDI 粗绘结构图）。
+单跑分别是 `zig build test` / `zig build adapter` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`，并打印 240p/720p/1080p 三段全量 vs 增量的耗时）/ `zig build t7c`（整页重建分段计时，加 `-Drelease=true` 看出货形态）/ `zig build t7d`（可变树验证：改文本/样式/追加/清空 + 重排时段 + 指令对账）/ `zig build t7e-rect`（`getBoundingClientRect` 视口坐标 + `getComputedStyle` 13 属性对账）/ `zig build t7site`（出 `zig-out\bin\probe_site.exe`，用法 `probe_site.exe <页面.html> [视口宽] [out.bmp]`，第三个参数出 GDI 粗绘结构图）。
 
 待办与工单统一记在 **`docs/TODO.md`**（T1–T7-B/D/S 已完成；T7-E 进行中 64.36%；T7-W 进行中；T7-C 已完成；T7-F 待开工；T8 改名阻塞；T9 待复验）。仓库整体盘点见 `docs/项目梳理-2026-12-19.md`。
 
