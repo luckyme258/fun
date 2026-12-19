@@ -1,4 +1,4 @@
-# 待办 / 工单
+﻿# 待办 / 工单
 
 状态取值：`待开工` · `进行中` · `阻塞` · `待复验` · `已完成`
 最后更新：2026-12-19
@@ -8,7 +8,7 @@
 | 编号 | 事项 | 优先级 | 状态 | 前置 |
 |---|---|---|---|---|
 | T7-A | litehtml 落到 `third_party` 并接进 `zig build check` | P0 | 已完成 | — |
-| T7-B | 真窗口 + DXGI swapchain + 事件驱动脏区 | P0 | 待开工 | T7-A |
+| T7-B | 真窗口 + DXGI swapchain + 事件驱动脏区 | P0 | 已完成（GDI 全绿，DXGI 待 Session 1 复验） | T7-A |
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 待开工 | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
@@ -67,18 +67,44 @@
 
 ## T7-B　真窗口 + swapchain + 事件驱动脏区
 
-**状态**：待开工　**优先级**：P0　**前置**：T7-A
+**状态**：已完成（GDI 上屏路径全绿；DXGI 真 swapchain 待交互会话复验）　**优先级**：P0　**前置**：T7-A
 
 ### 动作
 
 Win32 真窗口 + DXGI swapchain；`WM_PAINT` / `WM_SIZE` / 点击事件转成 `Damage` 区域；只提交脏区那一块。
 
+### 落点
+
+- `src/platform/win32_window.zig`（新）：`Event = {paint,size,lbutton,key,timer,close}`、`Window.create/pump/invalidate/postClick/resizeClient/destroy`、GDI 兜底 `blitRgba`（`StretchDIBits`）与 `captureClient`（`BitBlt`）。
+- `src/gfx/dx.zig`：DXGI `Factory/SwapChain/ModeDesc/SwapChainDesc` 绑定、`CreateDXGIFactory1`、`IID_IDXGIFactory1`/`IID_ID3D11Texture2D`。
+- `src/gfx/offscreen.zig`：`attachWindow/makeBackbufferView/resize/present/readbackPresented`；画布 RT 加 `SHADER_RESOURCE` 供 blit 采样；`resize` 在无 swapchain（GDI 模式）时只重建画布。
+- `test/probe_t7b_window.zig`（新，`zig build t7b`）：六段验收，双模式 `dxgi|gdi`。
+
+### 实测（`zig build t7b`，13/13）
+
+客户区 960x600 → 上屏帧与画布 **0 像素差**；三次点击命中卡片 #10/#11/#12，Damage 1/2/2 块，增量帧与整帧重画 **0 像素差**；改尺寸 800x500 后画布跟随；60 帧增量最快 5.62ms；关窗后 `left=0`。
+`zig build check` 34/34 回归通过。
+
+### 两个已定位的真实缺陷（都是这次探针逼出来的）
+
+1. **`WM_SIZE` 的尺寸不在 `wParam`**。`wParam` 低字是 `SIZE_RESTORED` 之类的标志，宽度在 `lParam` 的 `LOWORD`。第一版按 `wParam` 取宽度，恒为 0，`resize` 静默不生效（表现是"客户区变了、画布没变"）。
+2. **高亮挪动要补两块钱**。只把新卡片加成脏区，旧卡片的高亮像素没人擦，差 **9096px**。脏区语义是"这一帧要改的像素集合"，不是"这次点击命中的元素"。
+
+### 环境限制（必须写清，别当成已验）
+
+探针进程跑在 `nt authority\system` / **Session 0**，没有交互桌面：
+- `CreateSwapChain` 返回 `0x887A0022 DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` → 自动退 GDI 1:1 上屏；
+- `IsWindowVisible` 恒 0，`InvalidateRect` 返回成功但 `GetUpdateRect` 恒 0，系统**从不派发 `WM_PAINT`**（25 条消息里 0 条）→ 探针改由**帧循环驱动**：事件标脏后自己画一帧。驱动方式只决定"什么时候画"，不改变"画什么"，像素对账仍成立；`pump()` 里保留了 `GetUpdateRect → UpdateWindow` 的真路径，窗口可见时自动走系统派发。
+- 窗口 DC 抓屏不可用，上屏帧用画布 readback 代替，报告里会显式打印这一条。
+
+要在 `console` 会话（Session 1）复跑才能看到真 swapchain 与真可见性。
+
 ### 验收
 
-- 客户区尺寸与请求一致；拖动改尺寸跟随。
-- 点击时打印本次 Damage 块数。
-- 只补脏区的那一帧，与整帧重画**逐字节相等**。
-- 关窗后进程退出，窗口句柄核 `left=0`。
+- 客户区尺寸与请求一致；拖动改尺寸跟随。✅
+- 点击时打印本次 Damage 块数。✅
+- 只补脏区的那一帧，与整帧重画**逐字节相等**。✅（0px）
+- 关窗后进程退出，窗口句柄核 `left=0`。✅
 
 ### 硬约束（T6 实测教训，不做就会复发）
 

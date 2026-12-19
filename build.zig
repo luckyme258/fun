@@ -134,6 +134,26 @@ pub fn build(b: *std.Build) void {
     b.step("t6", "跑 T6 脏矩形探针（合并 + 区域提交 + 增量==全量像素对账）").dependOn(&probe6_run.step);
     check_step.dependOn(&probe6_run.step);
 
+    // T7-B 探针：真窗口 + DXGI swapchain + 事件驱动脏区。
+    // 不进 check（会开窗口、要人看）；单独 zig build t7b 跑。
+    const win32_mod = b.createModule(.{
+        .root_source_file = b.path("src/platform/win32_window.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const probe7b_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7b_window.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    probe7b_mod.addImport("gfx", gfx_mod);
+    probe7b_mod.addImport("win32", win32_mod);
+    const probe7b = b.addExecutable(.{ .name = "probe_t7b_window", .root_module = probe7b_mod });
+    b.installArtifact(probe7b);
+    const probe7b_run = b.addRunArtifact(probe7b);
+    probe7b_run.step.dependOn(b.getInstallStep());
+    b.step("t7b", "跑 T7-B 真窗口探针（swapchain + 事件驱动脏区 + 关窗 left=0）").dependOn(&probe7b_run.step);
+
     // ------------------------------------------------------------------
     // T7-A：litehtml（C++）侧进主构建
     //

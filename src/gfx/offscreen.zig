@@ -92,6 +92,39 @@ const shader_src =
     \\}
 ;
 
+/// T7-B：把离屏画布整张拷到后缓冲。一个全屏三角形（不用顶点缓冲、不用输入布局），
+/// 点采样保证 1:1 拷贝——present 只是搬运，不许改变任何像素，否则「增量 == 全量」在
+/// 窗口里就对不上了。
+const blit_src =
+    \\Texture2D    canvas_tex : register(t0);
+    \\SamplerState canvas_smp : register(s0);
+    \\
+    \\struct VOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+    \\
+    \\VOut vs_blit(uint id : SV_VertexID) {
+    \\    float2 t = float2(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0);
+    \\    VOut o;
+    \\    o.pos = float4(t, 0.0, 1.0);
+    \\    o.uv  = float2((t.x + 1.0) * 0.5, 1.0 - (t.y + 1.0) * 0.5);
+    \\    return o;
+    \\}
+    \\float4 ps_blit(VOut i) : SV_Target {
+    \\    return canvas_tex.Sample(canvas_smp, i.uv);
+    \\}
+;
+
+
+// 计时：std.time 在 0.17 只剩常量，直接问 QPC（Windows 上唯一稳定的高精度计数器）
+extern "kernel32" fn QueryPerformanceCounter(c: *i64) callconv(.winapi) i32;
+extern "kernel32" fn QueryPerformanceFrequency(f: *i64) callconv(.winapi) i32;
+
+pub fn nowNs() i64 {
+    var c: i64 = 0;
+    var f: i64 = 0;
+    _ = QueryPerformanceCounter(&c);
+    _ = QueryPerformanceFrequency(&f);
+    return @intFromFloat(@as(f64, @floatFromInt(c)) * 1_000_000_000.0 / @as(f64, @floatFromInt(@max(f, 1))));
+}
 
 pub const Renderer = struct {
     width: u32,
@@ -114,6 +147,19 @@ pub const Renderer = struct {
     sampler: *dx.SamplerState,
     /// 贴图槽：id → SRV。0 号默认给字形图集，1.. 给图片（T5）。只存指针不拥有。
     tex_srvs: [max_textures]?*dx.ShaderResourceView = @splat(null),
+
+    /// ---- T7-B：真窗口路径（attachWindow 之后才有值；离屏探针完全不受影响）----
+    /// 绘制永远落在离屏画布 self.rt 上（可 readback、可逐字节对账），
+    /// present 时用一个全屏三角形把画布整张搬到后缓冲——「画」和「搬」分开。
+    sc: ?*dx.SwapChain = null,
+    bb_rtv: ?*dx.RenderTargetView = null,
+    canvas_srv: ?*dx.ShaderResourceView = null,
+    blit_vs: ?*dx.VertexShader = null,
+    blit_ps: ?*dx.PixelShader = null,
+    point_smp: ?*dx.SamplerState = null,
+    vsync: bool = false,
+    /// present 次数与累计 present 耗时（纳秒），给探针打数字用
+    presents: u64 = 0,
 
     pub fn init(width: u32, height: u32) !Renderer {
         var device: ?*dx.Device = null;
@@ -170,7 +216,7 @@ pub const Renderer = struct {
             .sample_count = 1,
             .sample_quality = 0,
             .usage = dx.D3D11_USAGE_DEFAULT,
-            .bind_flags = dx.D3D11_BIND_RENDER_TARGET,
+            .bind_flags = dx.D3D11_BIND_RENDER_TARGET | dx.D3D11_BIND_SHADER_RESOURCE,
             .cpu_access_flags = 0,
             .misc_flags = 0,
         };
@@ -377,6 +423,12 @@ pub const Renderer = struct {
 
     pub fn deinit(self: *Renderer) void {
         // 释放顺序：先放自己创建的子对象，最后放 context / device
+        if (self.bb_rtv) |v| v.release();
+        if (self.canvas_srv) |v| dx.releaseUnknown(@ptrCast(v));
+        if (self.blit_ps) |v| dx.releaseUnknown(@ptrCast(v));
+        if (self.blit_vs) |v| dx.releaseUnknown(@ptrCast(v));
+        if (self.point_smp) |v| dx.releaseUnknown(@ptrCast(v));
+        if (self.sc) |s| s.release();
         dx.releaseUnknown(@ptrCast(self.vb));
         dx.releaseUnknown(@ptrCast(self.layout));
         dx.releaseUnknown(@ptrCast(self.ps));
@@ -396,6 +448,220 @@ pub const Renderer = struct {
     pub fn attachTexture(self: *Renderer, id: u32, srv: ?*dx.ShaderResourceView) void {
         if (id >= max_textures) return;
         self.tex_srvs[id] = srv;
+    }
+
+    /// 把离屏画布接到真窗口的 DXGI swapchain 上（T7-B）。
+    /// 只在 attachWindow 之后 present / resize 才有意义；不调它，行为与 T3–T6 完全一致。
+    pub fn attachWindow(self: *Renderer, hwnd: ?*anyopaque, vsync: bool) !void {
+        var fac_op: ?*anyopaque = null;
+        if (!dx.succeeded(dx.CreateDXGIFactory1(&dx.IID_IDXGIFactory1, &fac_op)) or fac_op == null)
+            return error.FactoryCreateFailed;
+        const fac: *dx.Factory = @ptrCast(@alignCast(fac_op.?));
+        defer fac.release();
+
+        const desc = dx.SwapChainDesc{
+            .BufferDesc = .{
+                .Width = self.width,
+                .Height = self.height,
+                .RefreshRate = .{ .Numerator = 60, .Denominator = 1 },
+                .Format = dx.DXGI_FORMAT_R8G8B8A8_UNORM,
+                .ScanlineOrdering = 0,
+                .Scaling = 0,
+            },
+            .SampleDesc = .{ .Count = 1, .Quality = 0 },
+            .BufferUsage = dx.DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            .BufferCount = 2,
+            .OutputWindow = hwnd,
+            .Windowed = 1,
+            .SwapEffect = dx.DXGI_SWAP_EFFECT_DISCARD,
+            .Flags = 0,
+        };
+        var sc: ?*dx.SwapChain = null;
+        const hr_sc = fac.vtbl.CreateSwapChain(fac, self.device, &desc, &sc);
+        if (!dx.succeeded(hr_sc) or sc == null) {
+            std.debug.print("[gfx] CreateSwapChain 失败 hr=0x{X:0>8}（{d}x{d}）\n", .{
+                @as(u32, @bitCast(hr_sc)), self.width, self.height,
+            });
+            return error.SwapChainCreateFailed;
+        }
+        self.sc = sc;
+        self.vsync = vsync;
+        // 别让 Alt+Enter 抢走全屏（DXGI_MWA_NO_ALT_ENTER = 0x2）
+        _ = fac.vtbl.MakeWindowAssociation(fac, hwnd, 0x2);
+
+        try self.makeBackbufferView();
+
+        // 画布 SRV + blit 管线 + 点采样器（1:1 拷贝，不许插值）
+        var srv: ?*dx.ShaderResourceView = null;
+        if (!dx.succeeded(self.device.vtbl.CreateShaderResourceView(self.device, @ptrCast(self.rt), null, &srv)) or srv == null)
+            return error.SrvCreateFailed;
+        self.canvas_srv = srv;
+
+        const vs_blob = dx.compileBlob(blit_src, "vs_blit", "vs_4_0") orelse return error.ShaderCompileFailed;
+        defer vs_blob.release();
+        const ps_blob = dx.compileBlob(blit_src, "ps_blit", "ps_4_0") orelse return error.ShaderCompileFailed;
+        defer ps_blob.release();
+        var bvs: ?*dx.VertexShader = null;
+        if (!dx.succeeded(self.device.vtbl.CreateVertexShader(self.device, vs_blob.ptr(), vs_blob.len(), null, &bvs)) or bvs == null)
+            return error.ShaderCreateFailed;
+        self.blit_vs = bvs;
+        var bps: ?*dx.PixelShader = null;
+        if (!dx.succeeded(self.device.vtbl.CreatePixelShader(self.device, ps_blob.ptr(), ps_blob.len(), null, &bps)) or bps == null)
+            return error.ShaderCreateFailed;
+        self.blit_ps = bps;
+
+        const smp_desc = dx.SamplerDesc{
+            .filter = dx.D3D11_FILTER_MIN_MAG_MIP_POINT,
+            .address_u = dx.D3D11_TEXTURE_ADDRESS_CLAMP,
+            .address_v = dx.D3D11_TEXTURE_ADDRESS_CLAMP,
+            .address_w = dx.D3D11_TEXTURE_ADDRESS_CLAMP,
+            .mip_lod_bias = 0,
+            .max_anisotropy = 1,
+            .comparison_func = dx.D3D11_COMPARISON_NEVER,
+            .border_color = .{ 0, 0, 0, 0 },
+            .min_lod = 0,
+            .max_lod = dx.D3D11_FLOAT32_MAX,
+        };
+        var smp: ?*dx.SamplerState = null;
+        if (!dx.succeeded(self.device.vtbl.CreateSamplerState(self.device, &smp_desc, &smp)) or smp == null)
+            return error.SamplerCreateFailed;
+        self.point_smp = smp;
+    }
+
+    fn makeBackbufferView(self: *Renderer) !void {
+        const sc = self.sc orelse return error.NoSwapChain;
+        var tex_op: ?*anyopaque = null;
+        if (!dx.succeeded(sc.vtbl.GetBuffer(sc, 0, &dx.IID_ID3D11Texture2D, &tex_op)) or tex_op == null)
+            return error.BackbufferGetFailed;
+        defer dx.releaseUnknown(tex_op.?);
+        var rtv: ?*dx.RenderTargetView = null;
+        if (!dx.succeeded(self.device.vtbl.CreateRenderTargetView(self.device, tex_op, null, &rtv)) or rtv == null)
+            return error.RtvCreateFailed;
+        if (self.bb_rtv) |v| v.release();
+        self.bb_rtv = rtv;
+    }
+
+    /// 窗口尺寸变了：swapchain 后缓冲与离屏画布一起重建（画布尺寸必须等于客户区，
+    /// 不然 blit 会拉伸）。
+    pub fn resize(self: *Renderer, w: u32, h: u32) !void {
+        if (w == 0 or h == 0) return;
+        if (w == self.width and h == self.height) return;
+
+        // 先松掉所有引用后缓冲/画布的子对象
+        if (self.bb_rtv) |v| {
+            v.release();
+            self.bb_rtv = null;
+        }
+        if (self.canvas_srv) |v| {
+            dx.releaseUnknown(@ptrCast(v));
+            self.canvas_srv = null;
+        }
+        self.rtv.release();
+        dx.releaseUnknown(@ptrCast(self.staging));
+        dx.releaseUnknown(@ptrCast(self.rt));
+
+        // 有 swapchain 才需要 ResizeBuffers；GDI 兜底模式只重建画布
+        if (self.sc) |sc| {
+            const hr = sc.vtbl.ResizeBuffers(sc, 0, w, h, dx.DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+            if (!dx.succeeded(hr)) return error.ResizeBuffersFailed;
+        }
+
+        self.width = w;
+        self.height = h;
+
+        // 画布（离屏 RT）
+        var rt: ?*dx.Texture2D = null;
+        const rt_desc = dx.Texture2DDesc{
+            .width = w,
+            .height = h,
+            .mip_levels = 1,
+            .array_size = 1,
+            .format = dx.DXGI_FORMAT_R8G8B8A8_UNORM,
+            .sample_count = 1,
+            .sample_quality = 0,
+            .usage = dx.D3D11_USAGE_DEFAULT,
+            .bind_flags = dx.D3D11_BIND_RENDER_TARGET | dx.D3D11_BIND_SHADER_RESOURCE,
+            .cpu_access_flags = 0,
+            .misc_flags = 0,
+        };
+        if (!dx.succeeded(self.device.vtbl.CreateTexture2D(self.device, &rt_desc, null, &rt)) or rt == null)
+            return error.TextureCreateFailed;
+        self.rt = rt.?;
+        var rtv: ?*dx.RenderTargetView = null;
+        if (!dx.succeeded(self.device.vtbl.CreateRenderTargetView(self.device, @ptrCast(rt), null, &rtv)) or rtv == null)
+            return error.RtvCreateFailed;
+        self.rtv = rtv.?;
+
+        var srv: ?*dx.ShaderResourceView = null;
+        if (self.sc != null) {
+            if (!dx.succeeded(self.device.vtbl.CreateShaderResourceView(self.device, @ptrCast(rt), null, &srv)) or srv == null)
+                return error.SrvCreateFailed;
+            self.canvas_srv = srv;
+        }
+
+        // 读回用的 staging 也要跟着长
+        var staging: ?*dx.Texture2D = null;
+        const st_desc = dx.Texture2DDesc{
+            .width = w,
+            .height = h,
+            .mip_levels = 1,
+            .array_size = 1,
+            .format = dx.DXGI_FORMAT_R8G8B8A8_UNORM,
+            .sample_count = 1,
+            .sample_quality = 0,
+            .usage = dx.D3D11_USAGE_STAGING,
+            .bind_flags = 0,
+            .cpu_access_flags = dx.D3D11_CPU_ACCESS_READ,
+            .misc_flags = 0,
+        };
+        if (!dx.succeeded(self.device.vtbl.CreateTexture2D(self.device, &st_desc, null, &staging)) or staging == null)
+            return error.TextureCreateFailed;
+        self.staging = staging.?;
+
+        if (self.sc != null) try self.makeBackbufferView();
+    }
+
+    /// 把画布整张搬到后缓冲并 Present。返回本次 present 的耗时（纳秒）。
+    pub fn present(self: *Renderer) i64 {
+        const sc = self.sc orelse return 0;
+        const t0 = nowNs();
+
+        var rtv_opt: ?*dx.RenderTargetView = self.bb_rtv;
+        self.ctx.vtbl.OMSetRenderTargets(self.ctx, 1, &rtv_opt, null);
+        const vp = dx.Viewport{
+            .top_left_x = 0,
+            .top_left_y = 0,
+            .width = @floatFromInt(self.width),
+            .height = @floatFromInt(self.height),
+            .min_depth = 0,
+            .max_depth = 1,
+        };
+        self.ctx.vtbl.RSSetViewports(self.ctx, 1, &vp);
+        var full = dx.Rect{ .left = 0, .top = 0, .right = @intCast(self.width), .bottom = @intCast(self.height) };
+        self.ctx.vtbl.RSSetScissorRects(self.ctx, 1, &full);
+        self.ctx.vtbl.RSSetState(self.ctx, self.rs);
+
+        self.ctx.vtbl.IASetInputLayout(self.ctx, null);
+        self.ctx.vtbl.IASetPrimitiveTopology(self.ctx, dx.D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        self.ctx.vtbl.VSSetShader(self.ctx, self.blit_vs, null, 0);
+        self.ctx.vtbl.PSSetShader(self.ctx, self.blit_ps, null, 0);
+        self.ctx.vtbl.OMSetBlendState(self.ctx, null, null, 0xffff_ffff);
+        var srv: ?*dx.ShaderResourceView = self.canvas_srv;
+        self.ctx.vtbl.PSSetShaderResources(self.ctx, 0, 1, &srv);
+        var smp: ?*dx.SamplerState = self.point_smp;
+        self.ctx.vtbl.PSSetSamplers(self.ctx, 0, 1, &smp);
+        self.ctx.vtbl.Draw(self.ctx, 3, 0);
+
+        const sync: u32 = if (self.vsync) 1 else 0;
+        const hr = sc.present(sync, 0);
+        if (!dx.succeeded(hr)) {
+            std.debug.print("[gfx] Present 失败 hr=0x{X:0>8}\n", .{@as(u32, @bitCast(hr))});
+        }
+        self.presents += 1;
+        // present 完立刻把渲染目标切回画布，免得后面有人往已呈现的后缓冲里画
+        var back: ?*dx.RenderTargetView = self.rtv;
+        self.ctx.vtbl.OMSetRenderTargets(self.ctx, 1, &back, null);
+        return nowNs() - t0;
     }
 
     /// 清屏到某个颜色（整张渲染目标）
@@ -532,7 +798,22 @@ pub const Renderer = struct {
     /// 调用方负责 free。行跨距按 `row_pitch` 走，不能假设等于 width*4。
     pub fn readback(self: *Renderer, alloc: std.mem.Allocator) ![]u8 {
         self.ctx.vtbl.CopyResource(self.ctx, @ptrCast(self.staging), @ptrCast(self.rt));
+        return self.mapStaging(alloc);
+    }
 
+    /// 读回**后缓冲**——present 之后调，拿到的就是真正上屏的那一帧。
+    /// 用来证明 blit 是 1:1 搬运（点采样、不改一个像素）。
+    pub fn readbackPresented(self: *Renderer, alloc: std.mem.Allocator) ![]u8 {
+        const sc = self.sc orelse return error.NoSwapChain;
+        var tex_op: ?*anyopaque = null;
+        if (!dx.succeeded(sc.vtbl.GetBuffer(sc, 0, &dx.IID_ID3D11Texture2D, &tex_op)) or tex_op == null)
+            return error.BackbufferGetFailed;
+        defer dx.releaseUnknown(tex_op.?);
+        self.ctx.vtbl.CopyResource(self.ctx, @ptrCast(self.staging), tex_op.?);
+        return self.mapStaging(alloc);
+    }
+
+    fn mapStaging(self: *Renderer, alloc: std.mem.Allocator) ![]u8 {
         var mapped: dx.MappedSubresource = undefined;
         const hr = self.ctx.vtbl.Map(self.ctx, @ptrCast(self.staging), 0, dx.D3D11_MAP_READ, 0, &mapped);
         if (!dx.succeeded(hr)) return error.MapFailed;

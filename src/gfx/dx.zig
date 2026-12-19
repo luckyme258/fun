@@ -63,6 +63,7 @@ pub const CULL_NONE: u32 = 1;
 
 // ---- 采样（T2 字形图集要用）---------------------------------------------
 pub const D3D11_FILTER_MIN_MAG_MIP_LINEAR: u32 = 0x15;
+pub const D3D11_FILTER_MIN_MAG_MIP_POINT: u32 = 0x00;
 pub const D3D11_TEXTURE_ADDRESS_CLAMP: u32 = 3;
 pub const D3D11_COMPARISON_NEVER: u32 = 1;
 pub const D3D11_FLOAT32_MAX: f32 = 3.402823466e38;
@@ -381,6 +382,105 @@ const IUnknownVtbl = extern struct {
     QueryInterface: *const anyopaque,
     AddRef: *const anyopaque,
     Release: *const fn (*anyopaque) callconv(.winapi) u32,
+};
+
+// ---- DXGI：swapchain（T7-B）---------------------------------------------
+pub const DXGI_USAGE_RENDER_TARGET_OUTPUT: u32 = 0x20;
+pub const DXGI_SWAP_EFFECT_DISCARD: u32 = 0;
+pub const DXGI_SWAP_EFFECT_SEQUENTIAL: u32 = 1;
+
+pub const Rational = extern struct { Numerator: u32, Denominator: u32 };
+pub const SampleDesc = extern struct { Count: u32, Quality: u32 };
+pub const ModeDesc = extern struct {
+    Width: u32,
+    Height: u32,
+    RefreshRate: Rational,
+    Format: u32,
+    ScanlineOrdering: u32,
+    Scaling: u32,
+};
+pub const SwapChainDesc = extern struct {
+    BufferDesc: ModeDesc,
+    SampleDesc: SampleDesc,
+    BufferUsage: u32,
+    BufferCount: u32,
+    OutputWindow: ?*anyopaque,
+    Windowed: i32,
+    SwapEffect: u32,
+    Flags: u32,
+};
+
+/// IDXGISwapChain（槽位 0..17，只填我们用到的）
+pub const SwapChain = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*SwapChain) callconv(.winapi) u32,
+        SetPrivateData: *const anyopaque,
+        SetPrivateDataInterface: *const anyopaque,
+        GetPrivateData: *const anyopaque,
+        GetParent: *const anyopaque, // 6
+        GetDevice: *const anyopaque, // 7
+        Present: *const fn (*SwapChain, u32, u32) callconv(.winapi) HRESULT, // 8
+        GetBuffer: *const fn (*SwapChain, u32, *const Guid, *?*anyopaque) callconv(.winapi) HRESULT, // 9
+        SetFullscreenState: *const anyopaque, // 10
+        GetFullscreenState: *const anyopaque, // 11
+        GetDesc: *const anyopaque, // 12
+        ResizeBuffers: *const fn (*SwapChain, u32, u32, u32, u32, u32) callconv(.winapi) HRESULT, // 13
+        ResizeTarget: *const anyopaque, // 14
+        GetContainingOutput: *const anyopaque, // 15
+        GetFrameStatistics: *const anyopaque, // 16
+        GetLastPresentCount: *const anyopaque, // 17
+    };
+    pub fn release(self: *SwapChain) void {
+        _ = self.vtbl.Release(self);
+    }
+    pub fn present(self: *SwapChain, sync_interval: u32, flags: u32) HRESULT {
+        return self.vtbl.Present(self, sync_interval, flags);
+    }
+};
+
+/// IDXGIFactory1（槽位 0..13；CreateSwapChain 在 10）
+pub const Factory = extern struct {
+    vtbl: *const Vtbl,
+    pub const Vtbl = extern struct {
+        QueryInterface: *const anyopaque,
+        AddRef: *const anyopaque,
+        Release: *const fn (*Factory) callconv(.winapi) u32,
+        SetPrivateData: *const anyopaque,
+        SetPrivateDataInterface: *const anyopaque,
+        GetPrivateData: *const anyopaque,
+        GetParent: *const anyopaque, // 6
+        EnumAdapters: *const anyopaque, // 7
+        MakeWindowAssociation: *const fn (*Factory, ?*anyopaque, u32) callconv(.winapi) HRESULT, // 8
+        GetWindowAssociation: *const anyopaque, // 9
+        CreateSwapChain: *const fn (*Factory, ?*anyopaque, *const SwapChainDesc, *?*SwapChain) callconv(.winapi) HRESULT, // 10
+        CreateSoftwareAdapter: *const anyopaque, // 11
+        EnumAdapters1: *const anyopaque, // 12
+        IsCurrent: *const anyopaque, // 13
+    };
+    pub fn release(self: *Factory) void {
+        _ = self.vtbl.Release(self);
+    }
+};
+
+pub extern "dxgi" fn CreateDXGIFactory1(riid: *const Guid, out: *?*anyopaque) callconv(.winapi) HRESULT;
+
+/// IID_IDXGIFactory1 = {770aae78-f26f-4dba-a829-253c83d1b387}
+pub const IID_IDXGIFactory1 = Guid{
+    .data1 = 0x770aae78,
+    .data2 = 0xf26f,
+    .data3 = 0x4dba,
+    .data4 = .{ 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87 },
+};
+
+/// IID_ID3D11Texture2D = {6f15aaf2-d208-4e89-9ab4-489535d34f9c}
+pub const IID_ID3D11Texture2D = Guid{
+    .data1 = 0x6f15aaf2,
+    .data2 = 0xd208,
+    .data3 = 0x4e89,
+    .data4 = .{ 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c },
 };
 
 /// 编译一段 HLSL。失败时把编译器给的错误原文打出来（别自己猜为什么失败）。
