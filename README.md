@@ -9,7 +9,7 @@
 - 面向低配 Windows 机器（如 AMD A4-5300 + HD 7480D 核显 + 8GB DDR3）的轻量浏览体验。
 - 不套壳 Chromium / Electron，不啃大型 C++ 引擎（Ladybird、Servo 等）。
 - 策略：**不翻译任何现成库的源码，能拿来用的直接拿来组合**——Windows 系统 API 优先，其次宽松协议的纯 C 开源库；自写的只留胶水层、浏览器壳和 D3D11 渲染对接。
-- 参考对象：Ladybird（独立引擎理念，BSD-2-Clause，不使用其代码）、NetSurf 系列库、Lexbor、QuickJS、litehtml。
+- 参考对象：Ladybird（独立引擎理念，BSD-2-Clause，不使用其代码）、NetSurf 系列库、Lexbor（仅浅克隆阅读源码，**未参与构建**）、QuickJS、litehtml。
 
 ## 拿来即用的组件清单
 
@@ -21,10 +21,10 @@
 
 | 模块 | 选用 | 语言 / 协议 | 说明 |
 |---|---|---|---|
-| HTML5 解析 + DOM 树 + CSS 语法解析 + URL/编码 | **Lexbor**（`ref/lexbor`） | C / Apache-2.0 | 一套覆盖解析侧全部需求 |
+| HTML5 解析 | **gumbo**（`third_party/litehtml/src/gumbo`，0.14.1） | C / Apache-2.0 | 随 litehtml 入库的 12 个 `.c`，解析结果直接建 litehtml 元素树 |
 | JS 引擎 | **QuickJS-NG**（`third_party/quickjs`，源码已入库） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
 | QuickJS 的 Zig 构建 + 绑定脚手架 | **mitchellh/zig-quickjs-ng**（`third_party/zig-quickjs-ng`，已打 0.17.1 补丁并入库） | Zig / MIT | 提供 Zig 模块 `quickjs`（约 95% API 绑定）并自动编 quickjs-ng；保留其 LICENSE 与版权声明 |
-| CSS 层叠 / 计算样式 / 选择器匹配 | **libcss**（NetSurf） | C / MIT | 选择器匹配、层叠、继承、计算样式 |
+| CSS 语法 / 层叠 / 计算样式 / 选择器匹配 | **litehtml 内置**（`src/css_parser`、`css_properties`、`css_selector`、`stylesheet`、`style`） | C++ / BSD-3 | 不引 libcss；选择器匹配、继承、`var()` 均已实测可用（见 `docs/T7-SITE-真实站点体检.md`） |
 | 布局排版 | **litehtml** | C++ / BSD-3 | 现成 HTML/CSS 布局+渲染库（block/inline/flex/表格）；用 `zig c++` 编成静态库，C 接口包一层调用 |
 | Bidi 双向文本（若需跨平台） | **SheenBidi** | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
 | SVG | **plutosvg / nanosvg** | C/C++ / MIT、Zlib | 起步可暂缓，后续再补 |
@@ -49,10 +49,12 @@ NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、l
 
 ## 需要自己写的部分（仅剩这些）
 
-1. **胶水层**：把 Lexbor/litehtml 的 DOM 接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。
+1. **胶水层（唯一自研大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（2,861 行），进度见下表 T7-E。
 2. **浏览器逻辑**：导航、历史、标签页、窗口壳、页面加载流程。
 3. **渲染对接**：实现 litehtml 的 draw 回调 → 翻译成 D3D11 绘制调用。
 4. **事件循环整合**：Win32 消息循环 ↔ QuickJS `JS_ExecutePendingJob` ↔ 定时器。
+
+> 现状：第 1 项是唯一的大头，已到 C13（`dom/nodes` 64.36%）；第 2 项的外壳层已从 QuickShark 移植（`src/shell/`）；第 3 项已由 T1–T7-A 打通；第 4 项等 T7-B 真窗口。
 
 ## D3D11 绘制参考：本地 MyZig（zcat）
 
@@ -74,17 +76,17 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 
 ### 复用 MyZig 的收益
 
-- **省时间**：D3D11 全套 + 文字层 + Win32 窗口/IME/剪贴板 + 图片解码这些底层活从零写要几周甚至几个月（还要调大量坑），复用后几天到一两周即可接上，精力集中到 Lexbor / litehtml / QuickJS 的胶水层。
+- **省时间**：D3D11 全套 + 文字层 + Win32 窗口/IME/剪贴板 + 图片解码这些底层活从零写要几周甚至几个月（还要调大量坑），复用后几天到一两周即可接上，精力集中到 litehtml / QuickJS 的胶水层。
 - **省体积**：系统 DLL（D3D11 / DirectWrite / WIC / WinHTTP）不打包，加上 zcat 自身 ReleaseSmall 约 677 KB，成品预计个位数 MB。
 - **省心**：经过实战验证的成熟代码（中英文图集、IME 组合串、脏区重绘等），少写少错，维护单点。
 - 注意：只拎低层模块，不搬 UI 框架；若与 zcat 的 scene 有耦合，拆接口适配即可；Zig 版本锁 0.17.1。
 
 ## 构建与集成要点
 
-- 纯 C 库（Lexbor、QuickJS、SheenBidi、stb_image）：`zig build` 直接编译其 `.c`，或用 `zig cc` 产出静态库；C 接口一律经 `zig translate-c` 生成的绑定（或手写 `extern`）调用，再包一层 Zig 风格薄封装（参考 MyZig 封 D3D11 的方式）。
+- 纯 C 库（gumbo、QuickJS、SheenBidi、stb_image）：`zig build` 直接编译其 `.c`，或用 `zig cc` 产出静态库；C 接口一律经 `zig translate-c` 生成的绑定（或手写 `extern`）调用，再包一层 Zig 风格薄封装（参考 MyZig 封 D3D11 的方式）。
 - litehtml（C++）：用 `zig c++` 编成 `.lib` / `.a` 再链接，不翻译。
 - 跨语言内存归属明确：QuickJS 的 `JSValue` 必须走其 API 释放，不与 Zig allocator 混用。
-- 协议合规：`third_party/` 下保留各库的 `LICENSE`（Lexbor 另须带 `NOTICE`），注明来源提交；修改过的第三方代码须标注“已修改”。目前入库的第三方代码只有 `third_party/quickjs`（MIT，原样保留）和 `third_party/zig-quickjs-ng`（MIT，已打补丁，LICENSE 保留）。
+- 协议合规：`third_party/` 下保留各库的 `LICENSE`（gumbo 为 Apache-2.0，`third_party/litehtml/src/gumbo/LICENSE` 随库入库；litehtml BSD-3 在 `third_party/litehtml/LICENSE`），注明来源提交；修改过的第三方代码须标注“已修改”。目前入库的第三方代码：`third_party/quickjs`（MIT，原样保留）、`third_party/zig-quickjs-ng`（MIT，已打补丁，LICENSE 保留）、`third_party/litehtml`（BSD-3 + 内置 gumbo，来源见 `SOURCE.txt`）。**仓库里没有 Lexbor / libcss 的代码**，只有一个不进构建的 `ref/` 参考克隆。
 
 ### 依赖引入方式
 
@@ -120,13 +122,15 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T7-C | 真页面上屏 + 导航与地址栏 | 待做（`docs/TODO.md`） |
 | — | JS 路线评估：整页重建到底多贵 | ✅ 完成，ReleaseSmall 实测 16.25 / 53.63 / 189.40 ms（S/M/L = 2.8/11.5/41.9 KB），**否决整页重建**；同时确认 litehtml 的树可变（`appendChild`/`set_attr`/`render_if_needed`），改走「改树 + 重排」= 0.81 / 5.28 / 20.50 ms。详见 `docs/T7-JS支持路线评估.md` |
 | T7-D | 可变树验证（改节点 + 重排 + 指令对账） | ✅ 完成，34/34 断言 PASS。改属性 0.13 ms、改结构 6 ms（渲染树重建固定税）、重排 4–5.9 ms；6.4 KB 页面单次改动 ≈4.9–11.9 ms，对照整页重建 ≈24 ms。上游零改动，`docs/T7-D-可变树验证.md` |
-| T7-E | QuickJS 接入 + 最小 DOM 绑定 | 待做。**路线已定**：目标 G1+G2 = 4,504 条 WPT 断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268），哨兵 React 18.2 / Vue 3.5；quickjs 与 litehtml 元素树均已就位，**不需要影子树**。`docs/T7-JS与DOM-资产盘点与路线.md` |
+| T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 🚧 进行中，已到 **C13**：WPT `dom/nodes` **64.36%**（2,374 条 / 1,528 过）、`dom/ranges` 41/88（46.59%）；哨兵 React 18.2 与 Vue 3.5 均通过。逐档：E 1.82% → C5 21.13% → C7 25.79% → C9 42.84% → C11 53.43% → C12（Range）61.27% → C13（命名空间 + 跑测器口径）64.36%。目标 G1+G2 = 4,504 条断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268）。`docs/T7-E-WPT基线.md` |
+| T7-W | WPT 跑测器（判卷器）语义对齐 | 🚧 进行中。已修三处：`setup()` 同步执行回调、`async_test(fn)` 把 `t` 传进回调、`__finalize()` 把未结束用例记 timeout（防 tests 分母缩水）。`docs/TODO.md` §T7-W |
+| T7-F | iframe / 子文档加载（多文档模型 + load 事件） | ⬜ 待开工（P1）。挡住 `Document-createElement-namespace` 等 40 条用例。`docs/TODO.md` §T7-F |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml） | ✅ 完成，`onlyeuro`（Shopify，内联 CSS 后 871.7 KB）首屏 **≈441 ms**（建树 424 ms / 布局 13.2 ms / 绘制 3.8 ms），页高 5,765 px，522 条文字指令；删 CSS 后页高 30,499 px（**CSS 压缩 5.3×**，flex/grid 生效）。**纠正**：litehtml 其实支持 `var()`（最小样例像素精确）。真实短板是**适配层没接图片**（`image_id` 恒 0）。`docs/T7-SITE-真实站点体检.md` |
 
 跑法：`zig build check`（一把梭：外壳层单测 10/10 + 脏矩形单测 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK`；热缓存 7.12 秒跑完）。
 单跑分别是 `zig build test` / `zig build adapter` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`，并打印 240p/720p/1080p 三段全量 vs 增量的耗时）/ `zig build t7c`（整页重建分段计时，加 `-Drelease=true` 看出货形态）/ `zig build t7d`（可变树验证：改文本/样式/追加/清空 + 重排时段 + 指令对账）/ `zig build t7site`（出 `zig-out\bin\probe_site.exe`，用法 `probe_site.exe <页面.html> [视口宽] [out.bmp]`，第三个参数出 GDI 粗绘结构图）。
 
-待办与工单统一记在 **`docs/TODO.md`**（T7-A/D/S 已完成、T7-B/C 待开工、T7-E 待开工、T8 改名阻塞、T9 待复验）。
+待办与工单统一记在 **`docs/TODO.md`**（T1–T7-A/D/S 已完成；T7-E 进行中 64.36%；T7-W 进行中；T7-B/T7-C/T7-F 待开工；T8 改名阻塞；T9 待复验）。仓库整体盘点见 `docs/项目梳理-2026-12-19.md`。
 
 ## 里程碑（草案）
 
@@ -159,7 +163,7 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 ├─ README.md                   # 本文档
 ├─ build.zig                   # 外壳层单测 + gfx 探针（T3/T4/T2/T5/T6）+ litehtml 静态库与适配层探针
 ├─ ref/                        # 参考源码（浅克隆，不参与构建，已 gitignore）
-│  ├─ lexbor/                  # https://github.com/lexbor/lexbor  commit a3ef349
+│  ├─ lexbor/                  # https://github.com/lexbor/lexbor  commit a3ef349（仅参考，未参与构建）
 │  ├─ litehtml/                # https://github.com/litehtml/litehtml  commit 646872a4（已复制进 third_party）
 │  └─ quickjs/                 # https://github.com/quickjs-ng/quickjs  commit c73f301
 ├─ third_party/                # 参与构建的第三方源码 + 各自 LICENSE
@@ -177,5 +181,6 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 
 ## 许可证
 
-- **项目自身采用 MIT**（见根目录 `LICENSE`，Copyright (c) 2026 luckyme258），与作者自研的 MyZig 保持一致。理由：最宽松简单、允许商用闭源、与现有依赖全部兼容（QuickJS/zig-quickjs-ng MIT、Lexbor Apache-2.0、libcss MIT、litehtml BSD-3、z2d MPL-2.0 等）；不选 GPL 是因为其传染性会把整个项目锁成 GPL，限制后续使用。
-- 第三方声明：Lexbor（Apache-2.0，分发时须带 `LICENSE` + `NOTICE` 并标注修改）、QuickJS-NG（MIT）、zig-quickjs-ng（MIT，Copyright (c) 2026 Mitchell Hashimoto）、z2d（MPL-2.0）、libcss / NetSurf 各库（MIT）、litehtml（BSD-3）、SheenBidi（Apache-2.0）、nanovg（Zlib）、nanosvg（Zlib）。
+- **项目自身采用 MIT**（见根目录 `LICENSE`，Copyright (c) 2026 luckyme258），与作者自研的 MyZig 保持一致。理由：最宽松简单、允许商用闭源、与现有依赖全部兼容（QuickJS/zig-quickjs-ng MIT、gumbo Apache-2.0、litehtml BSD-3、z2d MPL-2.0 等）；不选 GPL 是因为其传染性会把整个项目锁成 GPL，限制后续使用。
+- 第三方声明（**已入库、参与构建**）：gumbo（Apache-2.0，随 litehtml 入库）、litehtml（BSD-3）、QuickJS-NG（MIT）、zig-quickjs-ng（MIT，Copyright (c) 2026 Mitchell Hashimoto）。
+- 备选未引入（将来若用再补声明）：z2d（MPL-2.0）、SheenBidi（Apache-2.0）、nanovg / nanosvg（Zlib）、NetSurf 各库（MIT）、Lexbor（Apache-2.0，仅 `ref/` 阅读）。
