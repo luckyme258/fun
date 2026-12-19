@@ -2,7 +2,7 @@
 
 记录日期：2026-12-19
 探针：`test/probe_t7d_mutate.c`，入口 `zig build t7d`（加 `-Drelease=true` 看出货形态）
-接口：`include/zigfly/canvas.h` 新增的 `zigfly_node*` 一组（T7-D 落地）
+接口：`include/fun/canvas.h` 新增的 `fun_node*` 一组（T7-D 落地）
 **结论：改树 + 重排 成立，且没有改动 litehtml 上游一行代码。**
 
 ---
@@ -36,16 +36,16 @@
 `rebuild_render_tree()` 本身是 private，但 `append_children_from_string` 内部已经调用了它，
 所以不需要动可见性。**上游零改动**，`third_party/litehtml/SOURCE.txt` 无需追加补丁记录。
 
-新增的 C ABI（`include/zigfly/canvas.h`）：
+新增的 C ABI（`include/fun/canvas.h`）：
 
 ```c
-zigfly_node zigfly_doc_root(void* doc);
-zigfly_node zigfly_node_find(void* doc, zigfly_node node, const char* tag, int32_t index);
-int32_t     zigfly_node_child_count(void* doc, zigfly_node node);
-int32_t     zigfly_node_get_attr(void* doc, zigfly_node node, const char* name, char* out, int32_t cap);
-int32_t     zigfly_node_set_attr(void* doc, zigfly_node node, const char* name, const char* value);
-int32_t     zigfly_node_set_html(void* doc, zigfly_node node, const char* html, int32_t replace);
-uint64_t    zigfly_doc_layout_generation(void* doc);
+fun_node fun_doc_root(void* doc);
+fun_node fun_node_find(void* doc, fun_node node, const char* tag, int32_t index);
+int32_t     fun_node_child_count(void* doc, fun_node node);
+int32_t     fun_node_get_attr(void* doc, fun_node node, const char* name, char* out, int32_t cap);
+int32_t     fun_node_set_attr(void* doc, fun_node node, const char* name, const char* value);
+int32_t     fun_node_set_html(void* doc, fun_node node, const char* html, int32_t replace);
+uint64_t    fun_doc_layout_generation(void* doc);
 ```
 
 句柄是 `element*` 裸值，**文档销毁后立即失效**——这一点写在头文件注释里，将来接 JS 时要靠

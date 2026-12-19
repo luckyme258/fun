@@ -13,7 +13,7 @@
 const std = @import("std");
 const c = @import("quickjs_c");
 const bridge = @import("bridge");
-const zf = @import("zf_canvas");
+const zf = @import("fun_canvas");
 
 // ---------------------------------------------------------------------------
 // draw_text 记录器：把收到的文字片段存下来，最后一起看

@@ -13,7 +13,7 @@
 const std = @import("std");
 const c = @import("quickjs_c");
 const bridge = @import("bridge");
-const zf = @import("zf_canvas");
+const zf = @import("fun_canvas");
 
 var g_fills: [64][4]u8 = undefined;
 var g_fill_n: usize = 0;

@@ -5,7 +5,7 @@
 
 const std = @import("std");
 
-pub const zf = @import("zf_canvas");
+pub const zf = @import("fun_canvas");
 
 pub const host_mod = @import("host.zig");
 pub const page_mod = @import("page.zig");

@@ -8,7 +8,7 @@
 
 const std = @import("std");
 const gfx = @import("gfx");
-const zf = @import("zf_canvas");
+const zf = @import("fun_canvas");
 const host_mod = @import("host.zig");
 const script_mod = @import("script");
 

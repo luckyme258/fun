@@ -531,7 +531,7 @@ Vue 3.5 多出三样 React 根本不碰的东西，全在 `dom/nodes` 断言之�
 
 根因：两侧对「什么算元素子节点」口径不一致。
 
-- `zigfly_node_element_child_at()`（C++）只跳过 `is_text()`，而 litehtml 的 `el_comment`
+- `fun_node_element_child_at()`（C++）只跳过 `is_text()`，而 litehtml 的 `el_comment`
   是 `element` 子类、`is_text() == false`、`is_comment() == true` → **注释被算进下标**；
 - `relinkChildren()`（JS 侧）按 `nodeType === 1` 跳过注释 → **注释不占下标**。
 

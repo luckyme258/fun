@@ -2,7 +2,7 @@
 
 用 **Zig + D3D11** 打造的低性能电脑友好的轻量级浏览器。
 
-> 仓库：`github.com/luckyme258/fun`（PRIVATE）。代码前缀仍为 `zigfly_*`/`include/zigfly/`，改名排在 T8，别按名字找文件。
+> 仓库：`github.com/luckyme258/fun`（PRIVATE）。代码前缀已是 `fun_*`/`include/fun/`、模块名 `fun_canvas`（T8 改名 2026-12-20 完成）。唯一保留的旧字是 T2 字号度量样本 `"Zigfly 中文渲染"`。
 
 ## 定位
 
@@ -122,7 +122,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T7-C | 真页面上屏 + 导航与地址栏 | 已完成 17/17（`zig build t7c-page`） |
 | — | JS 路线评估：整页重建到底多贵 | ✅ 完成，ReleaseSmall 实测 16.25 / 53.63 / 189.40 ms（S/M/L = 2.8/11.5/41.9 KB），**否决整页重建**；同时确认 litehtml 的树可变（`appendChild`/`set_attr`/`render_if_needed`），改走「改树 + 重排」= 0.81 / 5.28 / 20.50 ms。详见 `docs/T7-JS支持路线评估.md` |
 | T7-D | 可变树验证（改节点 + 重排 + 指令对账） | ✅ 完成，34/34 断言 PASS。改属性 0.13 ms、改结构 6 ms（渲染树重建固定税）、重排 4–5.9 ms；6.4 KB 页面单次改动 ≈4.9–11.9 ms，对照整页重建 ≈24 ms。上游零改动，`docs/T7-D-可变树验证.md` |
-| T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 进行中，已到 **C17**：WPT `dom/nodes` **64.36%**（2,374 条 / 1,528 过）、`dom/ranges` 41/88（46.59%）—— **这两组是 C13 时点的数，C16/C17 改过 DOM 语义后未复跑**；哨兵 React 18.2 与 Vue 3.5 均通过。逐档：E 1.82% → C5 21.13% → C7 25.79% → C9 42.84% → C11 53.43% → C12（Range）61.27% → C13 64.36%。**C14 排版量测**：`getBoundingClientRect`（视口坐标 = 文档坐标 − 滚动量）+ `getComputedStyle`（13 属性）。**C15 页面脚本宿主**：`src/js/script.zig` 接进 `Page`（内联脚本 + 微任务抽干 + 滚动注入）。**C16 初始树同步**：litehtml 解析出的整棵树镜像进 JS 层（`zigfly_node_attrs_dump` 按 78 个名字白名单取**源 HTML 属性** + `__mirrorKids` 贴 `__p`）。**C17 真页面挂 React**：`zig build t7e-mount` PASS —— `#root` 来自 litehtml，`createRoot().render()` 后页高 114→181、画出 `Mounted React`，点击 → `setState` → `count 0` 变 `count 1`（React 合成事件委托在我们这套 DOM 上通了）。回归：`check` 全绿（`t7d` 34/34 + 各探针 PASS）、`t7c-page` 17/17。**下一步**：任意名属性（`data-*`）、镜像一致性、`setTimeout`/`rAF` 宿主、CSS 选择器转义、活体集合。目标 G1+G2 = 4,504 条断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268）。`docs/T7-E-WPT基线.md` |
+| T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 进行中，已到 **C17**：WPT `dom/nodes` **64.36%**（2,374 条 / 1,528 过）、`dom/ranges` 41/88（46.59%）—— **这两组是 C13 时点的数，C16/C17 改过 DOM 语义后未复跑**；哨兵 React 18.2 与 Vue 3.5 均通过。逐档：E 1.82% → C5 21.13% → C7 25.79% → C9 42.84% → C11 53.43% → C12（Range）61.27% → C13 64.36%。**C14 排版量测**：`getBoundingClientRect`（视口坐标 = 文档坐标 − 滚动量）+ `getComputedStyle`（13 属性）。**C15 页面脚本宿主**：`src/js/script.zig` 接进 `Page`（内联脚本 + 微任务抽干 + 滚动注入）。**C16 初始树同步**：litehtml 解析出的整棵树镜像进 JS 层（`fun_node_attrs_dump` 按 78 个名字白名单取**源 HTML 属性** + `__mirrorKids` 贴 `__p`）。**C17 真页面挂 React**：`zig build t7e-mount` PASS —— `#root` 来自 litehtml，`createRoot().render()` 后页高 114→181、画出 `Mounted React`，点击 → `setState` → `count 0` 变 `count 1`（React 合成事件委托在我们这套 DOM 上通了）。回归：`check` 全绿（`t7d` 34/34 + 各探针 PASS）、`t7c-page` 17/17。**下一步**：任意名属性（`data-*`）、镜像一致性、`setTimeout`/`rAF` 宿主、CSS 选择器转义、活体集合。目标 G1+G2 = 4,504 条断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268）。`docs/T7-E-WPT基线.md` |
 | T7-W | WPT 跑测器（判卷器）语义对齐 | 🚧 进行中。已修三处：`setup()` 同步执行回调、`async_test(fn)` 把 `t` 传进回调、`__finalize()` 把未结束用例记 timeout（防 tests 分母缩水）。`docs/TODO.md` §T7-W |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | ⬜ 待开工（P1）。挡住 `Document-createElement-namespace` 等 40 条用例。`docs/TODO.md` §T7-F |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml） | ✅ 完成，`onlyeuro`（Shopify，内联 CSS 后 871.7 KB）首屏 **≈441 ms**（建树 424 ms / 布局 13.2 ms / 绘制 3.8 ms），页高 5,765 px，522 条文字指令；删 CSS 后页高 30,499 px（**CSS 压缩 5.3×**，flex/grid 生效）。**纠正**：litehtml 其实支持 `var()`（最小样例像素精确）。真实短板是**宿主没加载图片**：适配层的 `load_image` / `get_image_size` / `draw_image` 三个回调都已转发（`src/platform/litehtml_adapter.cpp`），是 `src/page/host.zig` 的 `cbLoadImage` 只登记 URL 并直接 `return 0`，所以 `image_id` 恒 0。`docs/T7-SITE-真实站点体检.md` |
@@ -136,7 +136,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 
 1. **骨架**：`build.zig` + Win32 窗口 + D3D11 清屏渲染，跑通 Zig 调 D3D11。
 2. **文本**：DirectWrite 字形渲染 + 缓存，显示一行中文。
-3. **解析 + 布局**：litehtml（自带 gumbo 解析 HTML）→ 排版 → 经 `zigfly_host` 的 C 回调出绘制指令。**T7-A 已落地**：`zig build adapter` 出 `RESULT: OK`。不引 Lexbor——litehtml 的 gumbo 已经够用，多一个解析器只是多一份维护面。
+3. **解析 + 布局**：litehtml（自带 gumbo 解析 HTML）→ 排版 → 经 `fun_host` 的 C 回调出绘制指令。**T7-A 已落地**：`zig build adapter` 出 `RESULT: OK`。不引 Lexbor——litehtml 的 gumbo 已经够用，多一个解析器只是多一份维护面。
 5. **脚本**：接入 QuickJS（`third_party/zig-quickjs-ng`），跑通简单 `<script>`。
 6. **导航**：WinHTTP 抓取 + 页面加载流程。
 
@@ -170,13 +170,13 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 │  ├─ quickjs/                 # quickjs-ng c73f301（MIT，原样）
 │  ├─ zig-quickjs-ng/          # 构建+绑定脚手架 eb1d44c（MIT，已打 0.17.1 补丁）
 │  └─ litehtml/                # litehtml 646872a4（BSD-3；只留 include/ + src/，来源见 SOURCE.txt）
-├─ include/zigfly/canvas.h     # T1：litehtml 适配的纯 C ABI（32 个回调）——目录名待 T8 改 include/fun/
+├─ include/fun/canvas.h     # T1：litehtml 适配的纯 C ABI（T8 已改 include/fun/，32 个回调）
 ├─ src/
 │  ├─ platform/                # litehtml document_container 适配器（C++）
 │  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
 │  ├─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
 │  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，3,301 行）+ script.zig（页面脚本宿主：内联 script + 微任务抽干）
-│  └─ page/                    # T7-C/T7-D：page.zig（文档 + 容器 + 滚动 + draw）/ host.zig（zigfly_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）
+│  └─ page/                    # T7-C/T7-D：page.zig（文档 + 容器 + 滚动 + draw）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）
 ├─ test/                       # smoke_* / probe_*（T2–T7-E 各档探针：t4、t2、t5、t6、t7b、t7c_page、t7d、t7e_rect / t7e_script / t7e_mount / t7e_react / t7e_vue …）/ probe_site / fixtures（JPEG 夹具 + 生成脚本）
 └─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、T7-D 可变树验证、T7-S 真实站点体检、T7-JS与DOM 资产盘点与路线、T7-E DOM 绑定规格、壳层来源清单、TODO.md（待办工单）
 ```

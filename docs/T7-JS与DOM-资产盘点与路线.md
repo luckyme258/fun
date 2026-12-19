@@ -24,7 +24,7 @@
 | 网络 | `MyZig/net.zig` | 在 MyZig，未评估能力 | MyZig |
 | 窗口/滚动 | MyZig `app.zig` | 在 MyZig，未移植 | MyZig |
 | 探针骨架 | `test/probe_site.c` + `zig build t7site` | 完成 | 我们 |
-| C ABI | `include/zigfly/canvas.h`（host 回调 + 节点操作 7 个） | 完成，跑通 | 我们 |
+| C ABI | `include/fun/canvas.h`（host 回调 + 节点操作 7 个） | 完成，跑通 | 我们 |
 
 ---
 
@@ -128,7 +128,7 @@
 1. BCD / WPT 是**规范面**，不等于站点实际使用面；站点还会用大量非标准写法。
 2. 断言通过率 ≠ 站点可用率。真实可用的判据是第 5 节的站点矩阵。
 3. litehtml 的计算样式只覆盖它支持的属性（CSS 2.1 + 部分 CSS3）。`getComputedStyle` 对不支持属性只能返回空串，用到 `transform` / `animation` / `aspect-ratio` 的库会降级或报错。
-4. `get_placement()` 读的是**上一次排版**的结果。JS 期望"写完立刻读"，必须做布局代次缓存（复用 `zigfly_doc_layout_generation`），否则每次读都触发 6 ms 重排。
+4. `get_placement()` 读的是**上一次排版**的结果。JS 期望"写完立刻读"，必须做布局代次缓存（复用 `fun_doc_layout_generation`），否则每次读都触发 6 ms 重排。
 5. 上表工时为估算，未含调试长尾；W1 是硬闸门，跑不通说明卡点比 DOM 更靠底层。
 
 ---

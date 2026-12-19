@@ -13,7 +13,7 @@
 // 输出全 ASCII。
 
 const std = @import("std");
-const zf = @import("zf_canvas");
+const zf = @import("fun_canvas");
 const script_mod = @import("script");
 
 var g_txt_n: usize = 0;

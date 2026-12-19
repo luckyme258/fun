@@ -15,7 +15,7 @@
 
 const std = @import("std");
 const c = @import("quickjs_c");
-const zf = @import("zf_canvas");
+const zf = @import("fun_canvas");
 
 var g_doc: ?*anyopaque = null;
 

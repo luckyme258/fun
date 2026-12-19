@@ -439,7 +439,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     canvas_tc.addIncludePath(b.path("include"));
-    const canvas_c_mod = canvas_tc.addModule("zf_canvas");
+    const canvas_c_mod = canvas_tc.addModule("fun_canvas");
 
     // ------------------------------------------------------------------
     // DOM 桥与脚本宿主：page 层要用，所以先建。
@@ -449,7 +449,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     bridge_mod.link_libc = true;
@@ -482,7 +482,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "gfx", .module = gfx_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
             .{ .name = "script", .module = script_mod },
         },
     });
@@ -526,7 +526,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
             .{ .name = "bridge", .module = bridge_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     probe7edom_mod.link_libc = true;
@@ -559,7 +559,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
             .{ .name = "bridge", .module = bridge_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     probe7estyle_mod.link_libc = true;
@@ -593,7 +593,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
             .{ .name = "bridge", .module = bridge_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     probe7erect_mod.link_libc = true;
@@ -626,7 +626,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "script", .module = script_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     probe7escript_mod.link_libc = true;
@@ -661,7 +661,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
             .{ .name = "bridge", .module = bridge_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });    probe7ereact_mod.link_libc = true;
     probe7ereact_mod.link_libcpp = true;
@@ -705,7 +705,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "script", .module = script_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     probe7emount_mod.link_libc = true;
@@ -738,7 +738,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
             .{ .name = "bridge", .module = bridge_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     probe7eevent_mod.link_libc = true;
@@ -771,7 +771,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
             .{ .name = "bridge", .module = bridge_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     probe7erange_mod.link_libc = true;
@@ -807,7 +807,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
             .{ .name = "bridge", .module = bridge_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     probe7evue_mod.link_libc = true;
@@ -840,7 +840,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
             .{ .name = "bridge", .module = bridge_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     probe7ehit_mod.link_libc = true;
@@ -879,7 +879,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "quickjs_c", .module = qjs_c_mod },
             .{ .name = "bridge", .module = bridge_mod },
-            .{ .name = "zf_canvas", .module = canvas_c_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
         },
     });
     wpt_run_mod.link_libc = true;

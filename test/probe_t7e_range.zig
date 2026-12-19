@@ -11,7 +11,7 @@
 const std = @import("std");
 const c = @import("quickjs_c");
 const bridge = @import("bridge");
-const zf = @import("zf_canvas");
+const zf = @import("fun_canvas");
 
 fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.fun_font_desc, out: [*c]zf.fun_font_metrics) callconv(.c) usize {
     _ = user;

@@ -153,7 +153,7 @@ drain 微任务（Promise / queueMicrotask）
   返回 cached[ptr] 或现算
 ```
 
-复用 T7-D 的 `zigfly_doc_layout_generation`。**不做这层，虚拟列表每帧读几十次 `offsetHeight`，
+复用 T7-D 的 `fun_doc_layout_generation`。**不做这层，虚拟列表每帧读几十次 `offsetHeight`，
 就是几十次 × 6 ms。**
 
 ### 6.3 定时器
@@ -167,17 +167,17 @@ drain 微任务（Promise / queueMicrotask）
 
 ```c
 // 几何（文档坐标）
-int32_t zigfly_node_rect(void* doc, zigfly_node node, float out[4]);         // x,y,w,h
-int32_t zigfly_node_scroll(void* doc, zigfly_node node, float out[4]);       // st,sl,sh,sw
+int32_t fun_node_rect(void* doc, fun_node node, float out[4]);         // x,y,w,h
+int32_t fun_node_scroll(void* doc, fun_node node, float out[4]);       // st,sl,sh,sw
 
 // 计算样式（只回支持的属性，未支持返回 0 长度）
-int32_t zigfly_node_style_get(void* doc, zigfly_node node, const char* prop, char* out, int32_t cap);
+int32_t fun_node_style_get(void* doc, fun_node node, const char* prop, char* out, int32_t cap);
 
 // 建节点
-zigfly_node zigfly_node_create_element(void* doc, const char* tag);
-zigfly_node zigfly_node_create_text(void* doc, const char* text);
-void        zigfly_node_remove(void* doc, zigfly_node node);
-zigfly_node zigfly_node_clone(void* doc, zigfly_node node, int32_t deep);
+fun_node fun_node_create_element(void* doc, const char* tag);
+fun_node fun_node_create_text(void* doc, const char* text);
+void        fun_node_remove(void* doc, fun_node node);
+fun_node fun_node_clone(void* doc, fun_node node, int32_t deep);
 ```
 
 实现全部落在 `src/platform/litehtml_adapter.cpp`，`canvas.h` 只声明。
@@ -296,8 +296,8 @@ C 级的验收口径从「点击 +1」下修为「**真 React 18.2 生产版能�
 
 | ABI | 实现 | 说明 |
 |---|---|---|
-| `zigfly_doc_hit_test(doc, x, y)` | `root_render()->get_element_by_point(x, y, x, y, x, y, nullptr)` | 文档坐标；**不碰 `m_over_element`、不设 cursor、不触发 `on_mouse_event`**，可以随便调 |
-| `zigfly_node_element_child_at(doc, node, i)` | 遍历 `children()`，跳过 `is_text()` | 重写后按元素序位重贴指针用（文本段在 litehtml 里是 `el_text`，不占元素序位） |
+| `fun_doc_hit_test(doc, x, y)` | `root_render()->get_element_by_point(x, y, x, y, x, y, nullptr)` | 文档坐标；**不碰 `m_over_element`、不设 cursor、不触发 `on_mouse_event`**，可以随便调 |
+| `fun_node_element_child_at(doc, node, i)` | 遍历 `children()`，跳过 `is_text()` | 重写后按元素序位重贴指针用（文本段在 litehtml 里是 `el_text`，不占元素序位） |
 
 两个坑：
 
@@ -380,7 +380,7 @@ textContent<SPAN>=Count: 1
 
 | 东西 | 用途 |
 |---|---|
-| `zigfly_node_parent(doc, node)` | 命中点落在文本段/未登记元素上时，JS 侧沿真实 parent 往上找 |
+| `fun_node_parent(doc, node)` | 命中点落在文本段/未登记元素上时，JS 侧沿真实 parent 往上找 |
 | `__zf_now()` | 原生微秒时钟（QPC）。JS 内直接量「派发本身」，不把 JS 解析时间算进去 |
 | `__fun_hit_node(x,y)` | 命中 → 沿 `__zf_parent` 往上，直到撞进 `__byPtr`；把跳数记在 `node.__hops` |
 | `__fun_click_at(x,y)` | 在解析出的真实节点上派发 click（`bubbles` + `clientX/Y`），返回 `TAG@x,y(hops=N)` |
@@ -398,7 +398,7 @@ draw_text: "inc" / "Count:" / " " / "2"   page height = 50
 ```
 
 - 命中直接落回已登记元素时 `hops=0`；落在文本段上会先走 `__zf_parent` 再命中（本次没遇到，代码路径在）。
-- **纯 inline 元素量不到矩形**：`span` 有有效指针（`p=2304766624528`），但 `zigfly_node_placement`
+- **纯 inline 元素量不到矩形**：`span` 有有效指针（`p=2304766624528`），但 `fun_node_placement`
   返回 0——inline 盒子的位置不在 `element::get_placement()` 里。命中测试不受影响（它走 render_item）。
   将来要量 inline 的框，得从 `render_item` 的 box 取，或退而用父元素矩形。
 
@@ -420,7 +420,7 @@ draw_text: "inc" / "Count:" / " " / "2"   page height = 50
 |---|---|---|
 | dispatch（命中 + React 同步渲染 + 局部重写） | 1873 µs | 1396 µs |
 | pending jobs（React 调度器续跑） | 2621 µs | 2425 µs |
-| `zigfly_doc_render` | 365 µs | 367 µs |
+| `fun_doc_render` | 365 µs | 367 µs |
 | 合计 | ≈4.9 ms | ≈4.2 ms |
 
 是 debug 构建、微型 DOM。**这个数不能外推到真实页面**：节点上千、祖先链更深时要重测，

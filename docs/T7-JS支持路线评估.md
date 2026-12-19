@@ -24,7 +24,7 @@ JS 一旦修改 DOM，就只能把整份 HTML 重新解析一遍、整棵树重�
 
 ## 2. 测法
 
-单进程、无窗口，纯 C 驱动（`zigfly/canvas.h` 的 C ABI），宿主回调只计数不做真实绘制。
+单进程、无窗口，纯 C 驱动（`fun/canvas.h` 的 C ABI），宿主回调只计数不做真实绘制。
 
 - 计时源 `QueryPerformanceCounter`（频率 10 MHz）。
 - 每个用例：同一份 HTML 反复 `create → render → draw → destroy` N 次，丢弃第 0 次（首次会分配内部池，不代表稳态），取 p50 / p95。
@@ -44,10 +44,10 @@ JS 一旦修改 DOM，就只能把整份 HTML 重新解析一遍、整棵树重�
 
 | 段 | 调用 | 内部做的事 |
 |---|---|---|
-| create | `zigfly_doc_create` | `createFromString`：gumbo 解析 + CSS 解析 + 建元素树 |
-| render | `zigfly_doc_render` | `document::render`：样式计算 + 块/行盒排版 |
-| draw | `zigfly_doc_draw` | 遍历树、逐节点回调宿主（不含 D3D11 提交） |
-| destroy | `zigfly_doc_destroy` | 释放整棵树 |
+| create | `fun_doc_create` | `createFromString`：gumbo 解析 + CSS 解析 + 建元素树 |
+| render | `fun_doc_render` | `document::render`：样式计算 + 块/行盒排版 |
+| draw | `fun_doc_draw` | 遍历树、逐节点回调宿主（不含 D3D11 提交） |
+| destroy | `fun_doc_destroy` | 释放整棵树 |
 
 ---
 
