@@ -193,8 +193,24 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：待开工　**优先级**：P0　**前置**：T7-D
+**状态**：A 级已过（2026-12-19）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
+
+### A 级结果（2026-12-19，`zig build t7e-dom`）
+
+JS 建树 → litehtml 排版 → 宿主 `draw_text` 回调，全链条通了。实测数字：
+
+- `document.createElement('div'); d.textContent='Hello'; body.appendChild(d)` → 页高 54px，`draw_text` 收到 **"Hello"**
+- 再 append 一个 `<span> world</span>` → 收到 **"world"**（前导空格被 `white-space: normal` 吃掉，正常）
+- JS 侧 `body.textContent.length` = 11，说明读回口径与写入口径一致
+
+**这一轮踩到的三个事实（都是会反复咬人的）**：
+
+1. `JS_DefinePropertyValueStr` / `JS_SetPropertyStr` 在 vendored 的 quickjs-ng 里是**布尔语义**：成功 1、失败 0。
+   头文件写的是 `int`，按 0=成功判会把每次成功都当失败。证据：全局对象上得 1 且能读回；冻结对象上得 0。
+2. **节点指针必须走 float64 传**。回流成 `JS_NewInt32` 会 panic `integer does not fit in destination type`——
+   x64 地址装不进 int32。`JS_NewFloat64` 在 2^53 内精确，够用。
+3. **Zig 0.17 没有 `@cImport` 了**，`canvas.h` 必须走 `addTranslateC` 出一个具名模块（本仓库叫 `zf_canvas`）。
 
 ### 落地依据（2026-12-19 实测，详见 `docs/T7-JS与DOM-资产盘点与路线.md`）
 

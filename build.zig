@@ -344,4 +344,124 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(probeSite_exe);
     b.step("t7site", "T7-SITE：真实站点体检（解析/布局/绘制耗时 + 指令统计）").dependOn(b.getInstallStep());
+
+    // ------------------------------------------------------------------
+    // T7-E：QuickJS-ng（JS 引擎）接入
+    //
+    // 源码固定在 third_party/quickjs（quickjs-ng，2025 版），编译 5 个 C 文件成静态库，
+    // 头文件用 translate-c 生成 Zig 可 import 的模块 `quickjs_c`。
+    // 规格见 docs/T7-E-DOM绑定规格.md。
+    //
+    // zig build t7e      跑 JS 引擎接入探针（求值 + 原生函数回调 + 文本回读）
+    // ------------------------------------------------------------------
+    const qjs_root = b.path("third_party/quickjs");
+
+    const qjs_lib = b.addLibrary(.{
+        .name = "quickjs-ng",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+        }),
+        .linkage = .static,
+    });
+    qjs_lib.root_module.link_libc = true;
+    qjs_lib.root_module.addIncludePath(qjs_root.path(b, ""));
+    qjs_lib.root_module.addCSourceFiles(.{
+        .root = qjs_root.path(b, ""),
+        .files = &.{
+            "dtoa.c",
+            "libregexp.c",
+            "libunicode.c",
+            "quickjs.c",
+        },
+        .flags = &.{
+            "-D_GNU_SOURCE",
+            "-funsigned-char",
+            "-fno-omit-frame-pointer",
+            "-std=c11",
+        },
+    });
+
+    const qjs_tc = b.addTranslateC(.{
+        .root_source_file = qjs_root.path(b, "quickjs.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    qjs_tc.addIncludePath(qjs_root.path(b, ""));
+    const qjs_c_mod = qjs_tc.addModule("quickjs_c");
+
+    const probe7e_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_js.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+        },
+    });
+    probe7e_mod.link_libc = true;
+    probe7e_mod.linkLibrary(qjs_lib);
+
+    const probe7e = b.addExecutable(.{
+        .name = "probe_t7e_js",
+        .root_module = probe7e_mod,
+    });
+    b.installArtifact(probe7e);
+
+    const probe7e_run = b.addRunArtifact(probe7e);
+    probe7e_run.step.dependOn(b.getInstallStep());
+    b.step("t7e", "T7-E：JS 引擎接入探针（QuickJS 求值 + 原生函数 + 状态回读）").dependOn(&probe7e_run.step);
+
+    // --- T7-E A 级：DOM 桥（JS 建树 -> litehtml 树 -> 出字）---
+    // Zig 0.17 没有 @cImport 了，canvas.h 只能走 translate-c 出一个具名模块。
+    const canvas_tc = b.addTranslateC(.{
+        .root_source_file = b.path("include/zigfly/canvas.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    canvas_tc.addIncludePath(b.path("include"));
+    const canvas_c_mod = canvas_tc.addModule("zf_canvas");
+
+    const bridge_mod = b.createModule(.{
+        .root_source_file = b.path("src/js/bridge.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    bridge_mod.link_libc = true;
+    bridge_mod.addIncludePath(b.path("include"));
+
+    const probe7edom_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_dom.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe7edom_mod.link_libc = true;
+    probe7edom_mod.link_libcpp = true;
+    probe7edom_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe7edom_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe7edom_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7edom_mod.linkLibrary(litehtml_lib);
+    probe7edom_mod.linkLibrary(qjs_lib);
+
+    const probe7edom = b.addExecutable(.{
+        .name = "probe_t7e_dom",
+        .root_module = probe7edom_mod,
+    });
+    b.installArtifact(probe7edom);
+
+    const probe7edom_run = b.addRunArtifact(probe7edom);
+    probe7edom_run.step.dependOn(b.getInstallStep());
+    b.step("t7e-dom", "T7-E A 级：JS 建树 -> 排版 -> 出字对账").dependOn(&probe7edom_run.step);
 }
