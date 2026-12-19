@@ -364,8 +364,73 @@ textContent<SPAN>=Count: 1
 
 - **命中指针 ≠ JS 节点**：`get_element_by_point` 返回的可能是 `el_text` 或没登记进 `__byPtr` 的元素，
   探针做了一次「按 tag 找节点再派发」的替代路径。要真正「点哪儿打哪儿」，
-  需要把命中结果沿 `parent()` 往上找到第一个已登记节点，这一步还没写。
+  需要把命中结果沿 `parent()` 往上找到第一个已登记节点，这一步还没写。→ **C3 已补，见 §14**
 - `document` / `window` 上的监听只在本对象上生效，没有把 body 的冒泡链接到 window。
 - 事件对象的 `timestamp` 用 `Date.now()`，没有 `performance.now()` 的单调性。
+
+---
+
+## 14. C3 实测：点哪儿打哪儿（2026-12-19）
+
+验收：按节点**真实矩形中心**（坐标从 `placement` 读出，不是写死的）点击，
+计数器真的 +1；点空白处不触发；第二次点击同样有效。
+`zig build t7e-hit`，探针 `test/probe_t7e_hit.zig`。
+
+### 14.1 新增
+
+| 东西 | 用途 |
+|---|---|
+| `zigfly_node_parent(doc, node)` | 命中点落在文本段/未登记元素上时，JS 侧沿真实 parent 往上找 |
+| `__zf_now()` | 原生微秒时钟（QPC）。JS 内直接量「派发本身」，不把 JS 解析时间算进去 |
+| `__fun_hit_node(x,y)` | 命中 → 沿 `__zf_parent` 往上，直到撞进 `__byPtr`；把跳数记在 `node.__hops` |
+| `__fun_click_at(x,y)` | 在解析出的真实节点上派发 click（`bubbles` + `clientX/Y`），返回 `TAG@x,y(hops=N)` |
+| `__fun_place(tag 或 node)` | 读 `__zf_placement`，返回 `"x,y,w,h"`，探针据此算中心点 |
+| `__stats` | `replace / replaced / maxNodes / maxTag / syncUp` 五个计数，用来证伪「小改动把整棵树重建了」 |
+
+### 14.2 验证结果
+
+```
+[place-button] 17,13,24,24        -> 中心点 29,25
+[click1] BUTTON@29,25(hops=0)     -> [text1] incCount: 1
+[click-empty] (700,560) -> #none  -> [text2] incCount: 1   (没触发)
+[click2] BUTTON@29,25(hops=0)     -> [text3] incCount: 2
+draw_text: "inc" / "Count:" / " " / "2"   page height = 50
+```
+
+- 命中直接落回已登记元素时 `hops=0`；落在文本段上会先走 `__zf_parent` 再命中（本次没遇到，代码路径在）。
+- **纯 inline 元素量不到矩形**：`span` 有有效指针（`p=2304766624528`），但 `zigfly_node_placement`
+  返回 0——inline 盒子的位置不在 `element::get_placement()` 里。命中测试不受影响（它走 render_item）。
+  将来要量 inline 的框，得从 `render_item` 的 box 取，或退而用父元素矩形。
+
+### 14.3 关键结论：稳态更新是「局部重写」，6ms 的税只在第一笔
+
+`appendChild` 拿到指针后**立刻 `relinkChildren`**，把片段带来的整棵子树指针贴下去。
+于是 React「先建子树、最后挂根」的那一次性缺口被补上了：
+
+```
+[stats] replace=3 replacedNodes=3 maxNodes=1(DIV) syncUp=3     // 两次点击
+```
+
+每次文本更新只重写 **1 个叶子节点**，不是整个 body。C2 里记的「一次文本更新 = 最近祖先整段重写（6ms 级）」
+只在「父节点当时确实还没有指针」的第一笔成立；指针贴齐之后不再发生。
+
+### 14.4 耗时（800×600，2 元素 App，debug 构建）
+
+| 阶段 | 第一次点击 | 第二次点击 |
+|---|---|---|
+| dispatch（命中 + React 同步渲染 + 局部重写） | 1873 µs | 1396 µs |
+| pending jobs（React 调度器续跑） | 2621 µs | 2425 µs |
+| `zigfly_doc_render` | 365 µs | 367 µs |
+| 合计 | ≈4.9 ms | ≈4.2 ms |
+
+是 debug 构建、微型 DOM。**这个数不能外推到真实页面**：节点上千、祖先链更深时要重测，
+而且真正的瓶颈目前看是 jobs（React 自己的 commit），不是我们的重写。
+
+### 14.5 踩到的坑：`JS_Eval` 的源码必须 NUL 结尾
+
+运行时拼出来的 JS（如 `__fun_click_at(29, 25)`）会让 quickjs-ng 在末尾报
+`SyntaxError: invalid UTF-8 sequence`，报的列号正好是 `len + 1`。
+字面量源码天然带 NUL，所以这个问题一直没暴露。所有 eval 现在都先拷进 NUL 结尾的缓冲区再交出去。
+
 
 

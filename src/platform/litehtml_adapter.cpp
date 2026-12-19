@@ -704,4 +704,13 @@ int32_t zigfly_node_placement(void* doc, zigfly_node node, int32_t* out_xywh)
     return 1;
 }
 
+zigfly_node zigfly_node_parent(void* doc, zigfly_node node)
+{
+    (void)doc;
+    element* e = as_el(node);
+    if (!e) return 0;
+    auto p = e->parent();
+    return p ? as_node(p.get()) : 0;
+}
+
 } // extern "C"

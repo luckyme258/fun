@@ -24,6 +24,8 @@ pub const Prelude =
     \\  var g = globalThis;
     \\  if (!g.__logs) g.__logs = [];
     \\  if (!g.__byPtr) g.__byPtr = {};   // element* -> JS 节点，命中测试反查用
+    \\  // 维护性计数（只增不减，探针读它出证据）
+    \\  if (!g.__stats) g.__stats = { replace: 0, replaced: 0, maxNodes: 0, maxTag: '', syncUp: 0 };
     \\  function esc(s){
     \\    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     \\  }
@@ -63,7 +65,12 @@ pub const Prelude =
     \\    this.children.push(n);
     \\    if (this.__p) {
     \\      n.__p = __zf_append_child(this.__p, n.__serialize());
-    \\      if (n.__p) g.__byPtr[n.__p] = n;   // 命中测试要能把指针还原成节点对象
+    \\      if (n.__p) {
+    \\        g.__byPtr[n.__p] = n;
+    \\        // 片段里带来的后代也已经在 litehtml 树里了，顺手把指针贴下去：
+    \\        // 不贴的话它们后面每次改字都要沿 parent 往上找祖先整段重写（React 的挂载顺序正好这样）。
+    \\        relinkChildren(n);
+    \\      }
     \\    }
     \\    return n;
     \\  };
@@ -110,6 +117,15 @@ pub const Prelude =
     \\  }
     \\  Node.prototype.__rewrite = function(){
     \\    if (!this.__p) return false;
+    \\    // 维护性计数：每次重写记一笔「重写的根 + 带下去的节点数」，
+    \\    // 用来证伪「一个小改动把整棵树重建了」这类猜测（探针直接读 __stats）。
+    \\    if (g.__stats) {
+    \\      g.__stats.replace++;
+    \\      var cnt = 0;
+    \\      (function walk(n){ cnt++; for (var i = 0; i < n.children.length; i++) walk(n.children[i]); })(this);
+    \\      g.__stats.replaced += cnt;
+    \\      if (cnt > g.__stats.maxNodes) { g.__stats.maxNodes = cnt; g.__stats.maxTag = this.tagName; }
+    \\    }
     \\    for (var i = 0; i < this.children.length; i++) forgetTree(this.children[i]);
     \\    __zf_replace(this.__p, this.__innerHTML());
     \\    relinkChildren(this);
@@ -123,6 +139,7 @@ pub const Prelude =
     \\    var n = this;
     \\    while (n && !n.__p) n = n.parentNode;
     \\    if (!n) return false;
+    \\    if (g.__stats) g.__stats.syncUp++;
     \\    return n.__rewrite();
     \\  };
     \\  Node.prototype.setAttribute = function(k, v){
@@ -402,19 +419,49 @@ pub const Prelude =
     \\    var n = g.__byPtr[p];
     \\    return (n ? n.tagName : '#ptr') + '@' + p;
     \\  };
-    \\  // 探针用：按标签找到第一个元素，发一个真冒泡的 click
-    \\  g.__fun_click_tag = function(tag){
+    \\  // 命中 -> 最近的「自己认识」的节点：文本段和没登记的元素都没有 __p 映射，
+    \\  // 沿真实 parent 往上走，直到撞进 __byPtr。
+    \\  g.__fun_hit_node = function(x, y){
+    \\    var p = __zf_hit(x, y);
+    \\    var hops = 0;
+    \\    while (p && !g.__byPtr[p]) { p = __zf_parent(p); hops++; }
+    \\    if (!p) return null;
+    \\    var n = g.__byPtr[p];
+    \\    n.__hops = hops;
+    \\    return n;
+    \\  };
+    \\  // 按标签找第一个元素（探针要拿它的矩形）
+    \\  g.__fun_find = function(tag){
     \\    tag = String(tag).toUpperCase();
     \\    var stack = [doc.body];
     \\    while (stack.length) {
     \\      var n = stack.pop();
-    \\      if (n.nodeType === 1 && n.tagName === tag) {
-    \\        n.dispatchEvent(new FunEvent('click', { bubbles: true, cancelable: true }));
-    \\        return n.tagName;
-    \\      }
+    \\      if (n.nodeType === 1 && n.tagName === tag) return n;
     \\      for (var i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]);
     \\    }
     \\    return null;
+    \\  };
+    \\  // 探针用：节点的矩形 "x,y,w,h"（文档坐标，必须在 render 之后调）
+    \\  g.__fun_place = function(tag){
+    \\    var n = (typeof tag === 'string') ? g.__fun_find(tag) : tag;
+    \\    if (!n || !n.__p) return '';
+    \\    return __zf_placement(n.__p);
+    \\  };
+    \\  // 真·点哪儿打哪儿：先命中测试，再往上找登记过的节点，最后在它身上派发 click。
+    \\  // 返回 'TAG@x,y(hops=N)' 或 '#none'。
+    \\  g.__fun_click_at = function(x, y){
+    \\    var n = g.__fun_hit_node(x, y);
+    \\    if (!n) return '#none';
+    \\    var ev = new FunEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y });
+    \\    dispatchTo(n, ev);
+    \\    return n.tagName + '@' + x + ',' + y + '(hops=' + n.__hops + ')';
+    \\  };
+    \\  // 探针用：按标签找到第一个元素，发一个真冒泡的 click
+    \\  g.__fun_click_tag = function(tag){
+    \\    var n = g.__fun_find(tag);
+    \\    if (!n) return null;
+    \\    n.dispatchEvent(new FunEvent('click', { bubbles: true, cancelable: true }));
+    \\    return n.tagName;
     \\  };
     \\  g.window = g;
     \\  g.self = g;
@@ -571,6 +618,48 @@ fn zfChildAt(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.J
     return c.JS_NewFloat64(ctx, @floatFromInt(child));
 }
 
+// 父节点句柄：命中点落在文本段或没登记的节点上时，JS 侧靠它往上找。
+fn zfParent(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 1 or g_doc == null) return c.JS_NewFloat64(ctx, 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewFloat64(ctx, 0);
+    const par = zf.zigfly_node_parent(g_doc, p);
+    return c.JS_NewFloat64(ctx, @floatFromInt(par));
+}
+
+// 节点矩形（文档坐标）：探针要按真实坐标点下去，不能靠猜。
+// 返回 "x,y,w,h"；不可见返回 ""。
+fn zfPlacement(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
+    var box: [4]i32 = .{ 0, 0, 0, 0 };
+    if (zf.zigfly_node_placement(g_doc, p, @ptrCast(&box[0])) == 0) return c.JS_NewStringLen(ctx, "", 0);
+    var buf: [64]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{d},{d},{d},{d}", .{ box[0], box[1], box[2], box[3] }) catch
+        return c.JS_NewStringLen(ctx, "", 0);
+    return c.JS_NewStringLen(ctx, s.ptr, @intCast(s.len));
+}
+
+// 微秒级时钟：探针要量「派发本身」的耗时，不能把 JS 解析也算进去。
+extern fn QueryPerformanceCounter(out: *i64) c_int;
+extern fn QueryPerformanceFrequency(out: *i64) c_int;
+var g_qpc_freq: i64 = 0;
+
+fn zfNow(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    _ = argc;
+    _ = argv;
+    if (g_qpc_freq == 0) {
+        var f: i64 = 1;
+        _ = QueryPerformanceFrequency(&f);
+        g_qpc_freq = if (f > 0) f else 1;
+    }
+    var v: i64 = 0;
+    _ = QueryPerformanceCounter(&v);
+    return c.JS_NewFloat64(ctx, @as(f64, @floatFromInt(v)) * 1000000.0 / @as(f64, @floatFromInt(g_qpc_freq)));
+}
+
 /// 把原生函数和 DOM 预置脚本装进 context。doc 必须是已经建好的 litehtml 文档。
 pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     g_doc = doc;
@@ -585,6 +674,9 @@ pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     if (!defineFn(ctx, global, "__zf_body", &zfBody)) return false;
     if (!defineFn(ctx, global, "__zf_hit", &zfHit)) return false;
     if (!defineFn(ctx, global, "__zf_child_at", &zfChildAt)) return false;
+    if (!defineFn(ctx, global, "__zf_parent", &zfParent)) return false;
+    if (!defineFn(ctx, global, "__zf_placement", &zfPlacement)) return false;
+    if (!defineFn(ctx, global, "__zf_now", &zfNow)) return false;
 
     const r = c.JS_Eval(ctx, Prelude.ptr, Prelude.len, "prelude.js", c.JS_EVAL_TYPE_GLOBAL);
     if (c.JS_IsException(r)) {

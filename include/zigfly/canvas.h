@@ -287,6 +287,11 @@ zigfly_node zigfly_node_element_child_at(void* doc, zigfly_node node, int32_t in
 // 未 render 或节点不可见时返回 0（out 不写）。
 int32_t zigfly_node_placement(void* doc, zigfly_node node, int32_t* out_xywh);
 
+// 父节点句柄；文档根或无效节点返回 0。
+// 用途：命中测试返回的可能是文本段或没登记进 JS 注册表的元素，
+// JS 侧要沿 parent 往上找到第一个自己认识（有 __p 映射）的节点，才能真正「点哪儿打哪儿」。
+zigfly_node zigfly_node_parent(void* doc, zigfly_node node);
+
 #ifdef __cplusplus
 }
 #endif

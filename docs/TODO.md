@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C / C2 全部已过（2026-12-19，C 级含真 React 18.2，C2 含 click→useState）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 / C3 全部已过（2026-12-19，C3 = 真实坐标命中）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -398,16 +398,28 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
   桥这一轮同步补进：`g.self`、`ownerDocument`、`document.nodeType=9`、11 个 `HTML*Element` 构造器、
   Promise 版 `MessageChannel` + `setTimeout` 兜底、`console` 记录到 `__logs`（否则 Promise 微任务里的异常永远看不见）。
 
-### T7-E 下一步（C3）
+### T7-E 下一步（C4）
 
-1. **命中 → JS 节点**：`get_element_by_point` 返回的可能是 `el_text` 或没登记的节点，
-   现在探针只能「按 tag 找节点再派发」。要沿 `parent()` 往上找第一个 `__byPtr` 里的节点，
-   才能真正做到「点哪儿打哪儿」。
-2. **`create_element` 进 ABI**：当前一次文本更新 = 最近有指针祖先的整段重写（6 ms 固定税），
-   根因是 React 先建子树、最后挂根，子节点拿不到指针。1:1 建元素才能降到只改一个节点。
+1. **WPT G1 起步**：`dom/nodes`（3,356 条）一条还没跑。先做跑测框架：把 WPT 的
+   `testharness.js` 能用的子集接上（`test/assert_*` + `promise_test`），再批量跑、出通过率报表。
+2. **`create_element` 进 ABI**：稳态已经是局部重写（`__stats.maxNodes=1`），所以这条不再是为了性能，
+   而是为了 `parentNode` 之外的节点身份稳定（现在重写会让子树指针换一批）。
 3. **`value` tracker**：`Object.defineProperty(node, 'value', …)` 挂节点自身这条路径未实测（表单库常用）。
-4. WPT G1（`dom/nodes` 3,356 条）一条还没跑。
+4. **inline 元素矩形**：`span` 这类 inline 的 `get_placement()` 是 0，要量框得从 `render_item` 的 box 取。
 5. 栈配额按实测回调（现在 4MB 只到 65 层 JS 递归）。
+
+### 已完成：T7-E C3 点哪儿打哪儿
+
+`zig build t7e-hit`：坐标从 `placement` 读出（button 17,13,24,24 → 中心 29,25），
+点下去 `BUTTON@29,25` → 1；点空白 `#none` 不触发；再点 → 2。
+
+- 新增 ABI `zigfly_node_parent`、原生 `__zf_now()`（QPC 微秒）、JS 侧
+  `__fun_hit_node` / `__fun_click_at` / `__fun_place` / `__stats`。
+- **appendChild 之后立刻 relinkChildren**，把整棵子树的指针贴下去 —— 稳态更新只重写 1 个叶子节点
+  （`__stats.maxNodes=1`），C2 里说的「整段重写 6ms 税」不再发生。
+- debug 构建、2 元素 App 的耗时：dispatch 1.4–1.9 ms、React jobs 2.4 ms、`doc_render` 0.37 ms。
+- 坑：`JS_Eval` 的源码必须 NUL 结尾，否则运行时拼的字符串会在末尾报 `invalid UTF-8 sequence`。
+- 详见 `docs/T7-E-DOM绑定规格.md` §14。
 
 ### 已完成：T7-E C2 事件系统
 
