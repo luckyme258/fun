@@ -13,6 +13,8 @@
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
 | T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.36%**、`dom/ranges` 46.59%，React 18.2 与 Vue 3.5 双哨兵全绿） | T7-D |
+| T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；仍缺 iframe load、真实定时器、超时机制） | T7-E |
+| T7-F | iframe / 子文档加载（多文档模型 + load 事件） | P1 | 待开工（挡住 WPT 40 条 `Document-createElement-namespace` 与一批 iframe 用例） | T7-E |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**17 文件 337 行，见本节强制重启点**） | P2 | 阻塞（等接口稳定） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 待复验 | — |
 
@@ -270,6 +272,69 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
 
 ---
 
+## T7-W　WPT 跑测器与真 testharness 的语义对齐
+
+**状态**：进行中（2026-12-19 修了三处；详见 `docs/T7-E-WPT基线.md` §16.1）　**优先级**：P2　**前置**：T7-E
+
+跑测器是我们自写的那一层（`test/wpt_harness.js` + `tools/wpt_run.zig`）：用 QuickJS 跑页面脚本、操作我们自己的 DOM，
+把 WPT 页面里的断言收成 PASS / FAIL / SKIP。它不是浏览器，语义上是"判卷老师"，**它错一次，整批分数就错**。
+
+### 已修（2026-12-19）
+
+| 问题 | 后果 | 修法 |
+|---|---|---|
+| `setup()` 只读 `explicit_done`，把回调丢了 | `Element-getElementsByTagNameNS` 16 条全部 `of undefined`——`setup` 造的树根本不存在 | 按真 testharness 语义**同步执行** `func()` |
+| `async_test(fn)` 没把 `t` 传进回调 | `t.step_func_done` 全炸，`Document-createElement-namespace` 40 条 | `t.step(function(){ fn.call(t, t) })` |
+| 修好上一条后这批用例**静默消失** | 分母缩水、通过率虚高（2316 → 2374 就是它们回来） | 新增 `__finalize()`，跑测器 drain 后把未结束的 async 用例记 `timeout` |
+
+### 仍缺（真差异，不是 bug）
+
+- **没有真实定时器 / 事件循环**：`setTimeout` 是 Promise 微任务，`requestAnimationFrame` 也是。
+  依赖"下一帧""n 毫秒后"的用例只能记 `timeout`。
+- **没有超时机制**：真 testharness 每个用例 10 秒超时并记 `Timeout`；我们现在靠收尾统一兜。
+- **没有 iframe load**：见 T7-F。
+- **`test_environment` / `idlharness` 那套没实现**：需要 WebIDL 反射的用例直接跳过。
+
+### 验收
+
+- 收尾时 `fail + pass == tests`，且 `timeout` 条数逐轮可对账（不许出现"用例凭空消失"）。
+- 每修一处 harness 语义，必须给出"修前/修后 逐文件对账"，说明涨的是哪一类，而不是只报总数。
+
+---
+
+## T7-F　iframe / 子文档加载（多文档模型）
+
+**状态**：待开工　**优先级**：P1　**前置**：T7-E
+
+### 为什么单独立项
+
+WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`，等它 `onload`，
+再拿 `iframe.contentDocument` 断言元素命名空间。这类用例现在全部记 `timeout`。
+
+它要的不是某个 DOM 接口，而是**产品能力**：一个页面里能装另一个文档、能各有一套 `document` / `window` /
+事件循环、能触发 `load`。这跟"DOM 绑定写得对不对"是两件事，混在 T7-E 里刷分只会逼着人去改判分口径。
+
+现在被它挡住的：`Document-createElement-namespace` 40 条 + 其它 iframe 类用例（`dom/nodes` 与 `dom/ranges` 都有）。
+
+### 范围（最小可行）
+
+1. 文档模型：`document` 不再唯一，`Window` / `Document` 成对出现；`iframe.contentDocument` / `contentWindow` 返回子文档。
+2. 加载：子文档走同一套 HTML 解析（`parseHTML`）+ 同一套 bridge 安装；`src` 从本地 WPT 目录读，先不做网络。
+3. 事件：子文档解析完派 `load`；父页面的 `iframe.onload` 能收到。
+4. 隔离：父子各自的事件表、各自的 `__ranges` / `MutationObserver` 队列；JS 上下文可以共用（先不追求独立 realm）。
+
+### 不做
+
+- 跨域隔离、`postMessage`、`sandbox` 属性、嵌套 iframe 的层叠上下文。
+- 真网络加载（网络层仍是 T7-B/T7-C 之后的事）。
+
+### 验收
+
+- `zig build t7e-dom` / `t7e-react` / `t7e-vue` / `t7e-range` 全绿，`zig build check` 34/34。
+- WPT `Document-createElement-namespace` 从 11/51 提到 ≥45/51（剩下的是 SVG/MathML 文件 MIME 的限制）。
+- 新探针 `t7e-iframe`：父子文档各建一棵树，父改子、子改父都能出字对账。
+
+---
 ## T8　C ABI 与命名空间改名 `zigfly` → `fun`
 
 **状态**：**阻塞**　**优先级**：P2
