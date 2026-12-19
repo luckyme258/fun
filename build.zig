@@ -698,6 +698,38 @@ pub fn build(b: *std.Build) void {
     const probe7ereact_run = b.addRunArtifact(probe7ereact);
     b.step("t7e-react", "T7-E 哨兵：真 React 18.2 在桥上的第一个卡点").dependOn(&probe7ereact_run.step);
 
+    // --- T7-E 里程碑：真页面（litehtml 解析出的 #root）里挂 React 18.2 ---
+    const probe7emount_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_mount.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "script", .module = script_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe7emount_mod.link_libc = true;
+    probe7emount_mod.link_libcpp = true;
+    probe7emount_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |pp| probe7emount_mod.addSystemIncludePath(lh_root.path(b, pp));
+    probe7emount_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7emount_mod.linkLibrary(litehtml_lib);
+    probe7emount_mod.linkLibrary(qjs_lib);
+    probe7emount_mod.addImport("opts", react_opts.createModule());
+
+    const probe7emount = b.addExecutable(.{
+        .name = "probe_t7e_mount",
+        .root_module = probe7emount_mod,
+    });
+    probe7emount.stack_size = 16 * 1024 * 1024;
+
+    const probe7emount_run = b.addRunArtifact(probe7emount);
+    b.step("t7e-mount", "T7-E：真页面 #root 挂 React 18.2（C14/C15/C16 联合作战）").dependOn(&probe7emount_run.step);
+
     // --- T7-E C2：事件系统（命中测试 + 捕获/冒泡 + React onClick）---
     const probe7eevent_mod = b.createModule(.{
         .root_source_file = b.path("test/probe_t7e_event.zig"),

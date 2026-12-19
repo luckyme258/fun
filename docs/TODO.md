@@ -542,6 +542,24 @@ C5 三档 → C13 命名空间已落地（1.82% → **64.36%**）。剩下的缺
 6. 伪类补齐：`:invalid`、`:has()` 等（`Element-closest` 剩 6 条）。
 7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定、
    Range 版真几何（Range 的 `getBoundingClientRect` 还是 0 矩形；元素版已在 C14 落地）。
+### 已完成：T7-E C17 真页面挂 React 18.2（C14/C15/C16 联合作战）
+
+- **探针**：`test/probe_t7e_mount.zig` + `zig build t7e-mount`（不挂 `check`，理由同 `t7e-react`：要读 140 KB 的 UMD 素材）。和 `probe_t7e_react` 的根本区别：那一个用 `document.createElement` 自己造 root，证的是"桥扛得住 React"；这一个的 `<div id="root">` 是 **litehtml 解析出来的真节点**。
+- **实测（全绿）**：
+  - 解析后 `height before mount = 114`，`js #root.__p = 2739512526384`（镜像的真指针）
+  - `react.js` 10737 B / `react-dom.js` 131882 B 求值成功：`React = object`、`ReactDOM = object`
+  - `createRoot(#root).render(<App/>)` 之后：`js diag = app=yes appP=2739512526384… rootKids=1 text=Mounted Reactcount 0plus`
+  - 重新排版 `height after mount = 181`（**排版真吃了 React 的节点**，不是只有 JS 侧自嗨），`draw_text = 10`，逐段有 `Mounted` / `React` / `count` / `0` / `plus`
+  - 交互闭环：`dispatchEvent(new MouseEvent('click', {bubbles:true}))` → `text after click = Mounted Reactcount 1plus`，重排后画到的是 `count 1`。**React 的合成事件委托（root 容器上挂 listener → 冒泡 → onClick）在我们这套 DOM 上是通的。**
+- **意义**：这是 T7-E 至今唯一一条"真解析 + 真挂载 + 真交互 + 真出字"的端到端证据。React 18.2 与 Vue 3.5 哨兵之前能过，靠的是探针自建树；从这一档起，`#root` 来自 litehtml。
+- **回归**：`zig build check` 34/34 PASS、`t7c-page` 17/17 命中。
+- **仍未闭环（诚实列举）**：
+  1. `data-*` 这类任意名属性还是白名单制，`getAttribute('data-foo')` 拿不到（要加 `zigfly_node_attr_get`）；
+  2. 镜像快照与写回的一致性没设计（React 的 `__zf_replace` 会整段重写子树，指针全变，重贴 `__p` 靠的是每次写回后重建镜像）；
+  3. 还没有网络栈，`<script src>` 全跳过——真站点 React 必须走"内联打包"这一路，这是 T7-F/T7-G 的事；
+  4. `setTimeout` / `requestAnimationFrame` 还没有宿主实现，React 的 concurrent 调度只靠微任务抽干；真站点里 `setTimeout` 用得很多。
+
+
 ### 已完成：T7-E C16 初始树同步（litehtml → JS 镜像）
 
 - **新 C ABI**（`include/zigfly/canvas.h` + `src/platform/litehtml_adapter.cpp`）：`zigfly_node_tag / _is_text / _text / _child_count（复用）/ _child_at2` + `zigfly_node_attrs_dump(doc, node, out, cap)`。
