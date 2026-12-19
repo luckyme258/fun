@@ -12,10 +12,10 @@
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 已完成（17/17） | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
-| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.36%**、`dom/ranges` 46.59%，React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步已完成） | T7-D |
+| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.36%**、`dom/ranges` 46.59%，均为 C13 时点、C16/C17 后未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；仍缺 iframe load、真实定时器、超时机制） | T7-E |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | P1 | 待开工（挡住 WPT 40 条 `Document-createElement-namespace` 与一批 iframe 用例） | T7-E |
-| T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**17 文件 337 行，见本节强制重启点**） | P2 | 阻塞（等接口稳定） | T7-C |
+| T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**36 文件 595 行；代码 26 文件 517 行 / 41 个符号**，见本节复测） | P2 | 待执行（原阻塞条件已满足） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 待复验 | — |
 
 > T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
@@ -399,57 +399,96 @@ WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`
 ---
 ## T8　C ABI 与命名空间改名 `zigfly` → `fun`
 
-**状态**：**阻塞**　**优先级**：P2
-**触发条件**：T7-C 完成、`include/` 下对外头文件不再频繁变动。理由：T7 会改接口面，现在改要改两遍。
+**状态**：**待执行（原阻塞条件已满足）**　**优先级**：P2（纯改名，零逻辑改动；但它会动 `include/` 与全部探针，越晚做越贵）
+**触发条件已满足**：T7-C 已完成（2026-12-19）。`canvas.h` 这层 C ABI 已稳定在 41 个符号；T7-E 还在加 `zigfly_node_*`，但都是同一前缀、同一机械替换。
 
 > ### 别忘了这个工单
 > 产品名已于 **2026-12-19 定为 `fun`**——是最终名，不是代号。所以这项从「可选整理」升级为「必须做」。
 > **强制重启点**：每次准备对外提交 `include/`、或对外发布构建产物之前，先扫本节一遍。
 > 已改：GitHub 仓库名、本地目录（`E:\codes\fun`）、README 标题与目录树、`docs/壳层移植与来源清单.md`。
-> 未改：`include/zigfly/`、全部 `zigfly_*` / `ZIGFLY_*` 符号、探针文件名、`build.zig` 注释。
+> 未改：`include/zigfly/`、全部 `zigfly_*` / `ZIGFLY_*` 符号、探针文件名、`build.zig` 注释、`zf_canvas` 模块名（最新数字见下节）。
 
-### 现状（2026-12-19 复测）
+### 现状（2026-12-19 二次复测，C17 之后）
 
-`Get-ChildItem -Recurse *.zig,*.c,*.cpp,*.h,*.md,*.json`，排除 `third_party|ref|.zig-cache|zig-out|.git`：
+`Get-ChildItem -Recurse`，排除 `third_party | .zig-cache | zig-out | .git`：
 
-**17 个文件、337 行**命中 `zigfly`（大小写不敏感）。比 2026-12-18 的 12 个文件多出来的，全是 T7-C/D/S 新增的探针：
+- **36 个文件、595 行**命中 `zigfly`（大小写不敏感）。
+  - 其中**代码 26 个文件 / 517 行**，文档 + README **10 个文件 / 78 行**。
+  - 代码里是 **679 处**出现、**41 个**互不相同的 `zigfly_*` 符号。
+- 符号面清单（41 个，按前缀归堆）：
+  - 类型：`zigfly_rect` / `zigfly_color` / `zigfly_clip` / `zigfly_font_desc` / `zigfly_font_metrics` / `zigfly_stop` / `zigfly_gradient` / `zigfly_gradient_kind` / `zigfly_edge` / `zigfly_borders` / `zigfly_bg_layer` / `zigfly_list_marker` / `zigfly_host` / `zigfly_node`（14 个）
+  - 画布/文档：`zigfly_canvas_create` / `_destroy` / `_set_viewport`、`zigfly_doc_create` / `_destroy` / `_render` / `_draw` / `_set_viewport` / `_width` / `_root` / `_hit_test` / `_layout_generation`（12 个）
+  - 节点：`zigfly_node_find` / `_parent` / `_tag` / `_is_text` / `_text` / `_child_count` / `_child_at2` / `_element_child_at` / `_get_attr` / `_set_attr` / `_set_html` / `_append_child_html` / `_placement` / `_computed_style` / `_attrs_dump`（15 个）
+- 宏只有 **2 个**：`ZIGFLY_CANVAS_H`（头文件守卫）、`ZIGFLY_MAX_CLIP_DEPTH`。（旧版这一节写过 `ZIGFLY_GRADIENT_*`，那几个宏已经不存在了。）
+- 目录：`include/zigfly/canvas.h`，被 **5 个代码文件** `#include`（适配层 + 4 个 `.c` 探针），`build.zig` 里还有 1 处路径。
+- Zig 侧模块名 `zf_canvas`：**15 个 `@import("zf_canvas")`** 站点 + `build.zig` 里的模块定义。
 
-| 新增文件 | 命中 | 性质 |
-|---|---|---|
-| `test/probe_t7d_mutate.c` | 60 | 调 `zigfly_node_*` 与 `zigfly_host` |
-| `test/probe_t7c_rebuild.c` | 30 | 同上 |
-| `test/probe_site.c` | 25 | 同上 |
-
-按命中数排序的完整分布：
+按命中行数排序的完整分布：
 
 ```
-79  include\zigfly\canvas.h
-65  src\platform\litehtml_adapter.cpp
-60  test\probe_t7d_mutate.c
-30  test\probe_t7c_rebuild.c
-26  test\smoke_adapter.c
-25  test\probe_site.c
-16  docs\TODO.md
- 9  docs\T7-D-可变树验证.md
- 7  docs\T1-适配层说明.md
- 5  docs\T7-JS支持路线评估.md
- 4  README.md
- 3  docs\T2-字体层说明.md
- 2  test\smoke_litehtml.cpp
- 2  build.zig
- 2  src\shell\api.zig
- 1  test\probe_t2_text.zig
- 1  test\smoke_d3d11.zig
+ 94  include\zigfly\canvas.h
+ 77  src\platform\litehtml_adapter.cpp
+ 60  test\probe_t7d_mutate.c
+ 30  test\probe_t7c_rebuild.c
+ 28  docs\TODO.md
+ 26  test\smoke_adapter.c
+ 25  test\probe_site.c
+ 21  src\js\bridge.zig
+ 19  src\page\host.zig
+ 17  test\probe_t7e_style.zig
+ 17  test\probe_t7e_vue.zig
+ 15  src\page\page.zig
+ 15  test\probe_t7e_mount.zig
+ 14  test\probe_t7e_hit.zig
+ 14  test\probe_t7e_script.zig
+ 13  docs\T7-E-DOM绑定规格.md
+ 12  test\probe_t7e_event.zig
+ 12  test\probe_t7e_rect.zig
+ 11  test\probe_t7e_react.zig
+ 10  test\probe_t7e_dom.zig
+  9  docs\T7-D-可变树验证.md
+  9  tools\wpt_run.zig
+  9  test\probe_t7e_range.zig
+  7  docs\T1-适配层说明.md
+  6  README.md
+  5  docs\T7-JS支持路线评估.md
+  4  docs\项目梳理-2026-12-19.md
+  3  build.zig
+  3  docs\T2-字体层说明.md
+  2  src\shell\api.zig
+  2  docs\T7-JS与DOM-资产盘点与路线.md
+  2  test\smoke_litehtml.cpp
+  1  test\probe_t7c_page.zig
+  1  test\smoke_d3d11.zig
+  1  test\probe_t2_text.zig
+  1  docs\T7-E-WPT基线.md
 ```
 
-→ **改名前必须重新 grep，别照这份清单硬改**。探针只会越加越多，数字只会涨。
-→ 反例/样板：`docs/T7-SITE-真实站点体检.md` 是按新名写的，**0 命中**，新文档照这个写就不会再往回长。
+→ 数字比 2026-12-18 的 12 文件 / 337 行、2026-12-19 早间的 17 文件 / 337 行都涨了：涨的全是 T7-E（C14–C17）新增的 `t7e_*` 探针和 DOM 绑定。**改名前必须重新 grep，别照这份清单硬改。**
+
+### 改动量评估（2026-12-19，C17 之后）
+
+| 层 | 文件 | 行 | 改法 | 会不会被编译器接住 |
+|---|---|---|---|---|
+| 头文件目录 + 守卫宏 | 1 | 94 | `git mv include/zigfly include/fun`；`ZIGFLY_CANVAS_H`→`FUN_CANVAS_H` | 会（`#include` 找不到） |
+| C ABI 定义 | 1 | 77 | 41 个符号 `zigfly_*`→`fun_*`，纯机械 | 会 |
+| Zig 绑定 | 4（`bridge`/`page`/`host`/`root`） | 57 | `zf.zigfly_*`→`zf.fun_*`（`@cImport` 名字跟着头文件走） | 会 |
+| C 探针 | 5 | 143 | `#include` + 全部符号 + 打印文案 | 会（链接期） |
+| Zig 探针 | 13 | 143 | 同上 | 会 |
+| `tools/wpt_run.zig` | 1 | 9 | 同上 | 会 |
+| `build.zig` | 1 | 3 | 头文件路径 + 注释 | 会 |
+| 模块名 `zf_canvas` → `fun_canvas` | 15 处 import + 1 处定义 | 29 | 纯改名，可**单独一刀**或干脆不改 | 会 |
+| 文档 | 10 | 78 | 文案 | 不会（只能靠 grep 验收） |
+
+**结论：595 行命中里，真正要人判断的只有 3 处**——`test/probe_t2_text.zig` 的字体度量样本字符串、`smoke_adapter.c` / `smoke_litehtml.cpp` 里的 HTML 标题文案、T8 自己的叙述。其余全是 `zigfly_`→`fun_` 的一次正则替换，且**改错必编译失败**，不会静默出错。
+
+工作量：一个提交、一轮全量重建（适配层重新编 litehtml 约 90 秒）+ `zig build check` / `t7c-page` / `t7e-*` 回归；不涉及逻辑改动，不需要重新设计 ABI。
 
 ### 逐文件处理方式（2026-12-18 版，对上述 12 个文件仍有效）
 
 | 文件 | 命中性质 | 处理方式 |
 |---|---|---|
-| `include/zigfly/canvas.h` | 目录名 + 头文件保护宏 `ZIGFLY_CANVAS_H` + 全部 `zigfly_*` 类型与函数（约 30 个符号）+ `ZIGFLY_MAX_CLIP_DEPTH` + `ZIGFLY_GRADIENT_*` | 目录改 `include/fun/`，宏与符号统一 `fun_*` / `FUN_*` |
+| `include/zigfly/canvas.h` | 目录名 + 守卫宏 `ZIGFLY_CANVAS_H` + **41 个** `zigfly_*` 类型与函数 + `ZIGFLY_MAX_CLIP_DEPTH`（`ZIGFLY_GRADIENT_*` 已不存在，别照旧清单找） | 目录改 `include/fun/`，宏与符号统一 `fun_*` / `FUN_*` |
 | `src/platform/litehtml_adapter.cpp` | `#include "zigfly/canvas.h"` + 全部符号调用 | 跟随头文件 |
 | `test/smoke_adapter.c` | `#include` + 全部 `zigfly_*` + 探针文案 | 跟随头文件 |
 | `test/smoke_litehtml.cpp` | 包含 + HTML 标题文案 | 跟随头文件，文案可选 |
@@ -552,7 +591,7 @@ C5 三档 → C13 命名空间已落地（1.82% → **64.36%**）。剩下的缺
   - 重新排版 `height after mount = 181`（**排版真吃了 React 的节点**，不是只有 JS 侧自嗨），`draw_text = 10`，逐段有 `Mounted` / `React` / `count` / `0` / `plus`
   - 交互闭环：`dispatchEvent(new MouseEvent('click', {bubbles:true}))` → `text after click = Mounted Reactcount 1plus`，重排后画到的是 `count 1`。**React 的合成事件委托（root 容器上挂 listener → 冒泡 → onClick）在我们这套 DOM 上是通的。**
 - **意义**：这是 T7-E 至今唯一一条"真解析 + 真挂载 + 真交互 + 真出字"的端到端证据。React 18.2 与 Vue 3.5 哨兵之前能过，靠的是探针自建树；从这一档起，`#root` 来自 litehtml。
-- **回归**：`zig build check` 34/34 PASS、`t7c-page` 17/17 命中。
+- **回归**：`zig build check` 全绿（其中 `t7d` 34/34；`t7e-rect` / `t7e-script` PASS；T2/T4/T5/T6 探针分别 11/19/17/16 全中）、`t7c-page` 17/17 命中。
 - **仍未闭环（诚实列举）**：
   1. `data-*` 这类任意名属性还是白名单制，`getAttribute('data-foo')` 拿不到（要加 `zigfly_node_attr_get`）；
   2. 镜像快照与写回的一致性没设计（React 的 `__zf_replace` 会整段重写子树，指针全变，重贴 `__p` 靠的是每次写回后重建镜像）；
@@ -567,9 +606,9 @@ C5 三档 → C13 命名空间已落地（1.82% → **64.36%**）。剩下的缺
 - **改法**：适配层按白名单用 `get_attr(name)` 逐个问，命中才写；整条按 `name 0x1F value 0x1E` 拼一次返回（一个节点一次原生调用）。白名单 78 个名字：`id` / `class` / `style` / `href` / `src` / `srcset` / `alt` / `title` / `type` / `value` / `placeholder` / `rel` / `target` / `width` / `height` / 表单状态位 / `aria-*` / 常见 SVG（`viewBox` / `fill` / `stroke` / `d` / `xmlns`）等。
 - **桥侧**：`__zf_attrs` 原生 + prelude `__mirrorKids(jsParent, nativePtr)` 递归镜像，JS 节点与 litehtml 节点双向绑定 `__p` 与 `g.__byPtr`；镜像后重认 `html` 下的 `head` / `body`。
 - **实测（`zig build t7e-script` PASS）**：`body.innerHTML` 序列化出 `<div id="pre" class="box">hooked</div><script></script><script></script><div id="made" style="height:40px;width:200px;" data-x="1">new</div>`；`initial #pre: litehtml=1795427510064 js='box|hooked|1795427510064'`（className 读得到、`textContent` 对得上、`__p` 是同一指针）；`body kids: js=8 litehtml=8`。
-- **回归**：`zig build check` 34/34 PASS（含 `t7e-rect` / `t7e-script`）、`t7c-page` 17/17 命中（帧 255）、`t7e-react` PASS、`t7e-vue` PASS。
+- **回归**：`zig build check` 全绿（`t7d` 34/34 + `t7e-rect` / `t7e-script` PASS + T2/T4/T5/T6 探针全中）、`t7c-page` 17/17 命中（帧 255）、`t7e-react` PASS、`t7e-vue` PASS、`t7e-mount` PASS。
 - **踩坑（值得记）**：用 PowerShell 拼 C++ 片段时 `'"'"'` 那套转义把 `'\0'` 打成了三截字面量，适配层报 `expected ';' after expression`。改成数值 `0` 收尾后干净。
-- **明确欠账**：① `data-*` 这类**任意名字**的属性列举不了（白名单制），`data-x` 能读到只是因为在白名单里；其余要等 ABI 加 `zigfly_node_attr_get(name)`。② 镜像是**快照**：脚本 `setAttribute` / `textContent` 写回后与 litehtml 的一致性维护还没设计（`__zf_replace` 会整段重写子树、指针全变）。
+- **明确欠账**：① `data-*` 这类**任意名字**的属性列举不了（白名单制，名单里只有 `data-testid` 一个 data 属性）；探针里 `data-x` 能读到，是因为那是脚本用 `setAttribute` 写进 JS 侧 `_attrs` 的，不是从 HTML 镜像来的。② 镜像是**快照**：脚本 `setAttribute` / `textContent` 写回后与 litehtml 的一致性维护还没设计（`__zf_replace` 会整段重写子树、指针全变）。
 
 ### 已完成：T7-E C15 页面脚本宿主（`Script`）+ Page 接线
 
@@ -612,7 +651,7 @@ C5 三档 → C13 命名空间已落地（1.82% → **64.36%**）。剩下的缺
   - `computed = block|rgb(0, 170, 0)|rgb(51, 102, 204)|28px|200px|italic|1|rgb(51, 102, 204)|""`
   - `rect0 = ok=63;rect=8,8,200,40;place=8,8,200,40;scroll=0,0`（63 = 6 条断言全过）
   - `rect1 = dy=40;placeY=8;rectY=-32;sx=0;sy=40;py=40`（注入滚动 40：rect 平移、placement 不动）
-- **回归**：`zig build check` 34/34 PASS + 七探针全绿；`t7e-react` PASS、`t7e-vue` PASS。
+- **回归**：`zig build check` 全绿（其中 `t7d` 34/34，另外七探针全绿）；`t7e-react` PASS、`t7e-vue` PASS。
 - **欠账（明确不装懂）**：滚动量还没从 `src/page/page.zig` 注入（现在只有探针在调 `setScroll`）；
   `z-index: auto` 报成数字 0；不支持伪元素；margin / padding / line-height 无直接 getter，未提供；
   没有真 DOMRect 原型（返回普通对象）。

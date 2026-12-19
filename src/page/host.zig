@@ -11,7 +11,7 @@
 //!   回调里给的所有矩形也都已经加上 x/y 偏移。所以宿主拿到什么就直接用，
 //!   垂直滚动只需把 offset_y 传成 -scroll_y，宿主不做二次平移。
 //!
-//! 裁剪：每个回调都带一条 `zigfly_clip` 栈（文档坐标，含 count 层）。宿主逐层压进
+//! 裁剪：每个回调都带一条 `fun_clip` 栈（文档坐标，含 count 层）。宿主逐层压进
 //! DrawList 的裁剪栈，画完再逐层弹掉 —— 保证一个图元不会污染下一个图元的裁剪。
 
 const std = @import("std");
@@ -92,7 +92,7 @@ pub const Host = struct {
 
     /// C 侧的 host 结构体。**必须固定住**：canvas 存的是这个地址，
     /// 所以只能在 Host 落到稳定内存之后（`bind`）再填，不能从 init 里返回临时值。
-    abi_storage: zf.zigfly_host = std.mem.zeroes(zf.zigfly_host),
+    abi_storage: zf.fun_host = std.mem.zeroes(zf.fun_host),
 
     pub fn init(alloc: std.mem.Allocator, r: *gfx.Renderer, atlas: *text.Atlas, list: *drawlist.DrawList) Host {
         return .{ .alloc = alloc, .r = r, .atlas = atlas, .list = list };
@@ -103,7 +103,7 @@ pub const Host = struct {
         self.abi_storage = self.buildAbi();
     }
 
-    pub fn abi(self: *Host) *zf.zigfly_host {
+    pub fn abi(self: *Host) *zf.fun_host {
         return &self.abi_storage;
     }
 
@@ -133,8 +133,8 @@ pub const Host = struct {
         return self.caption[0..self.caption_len];
     }
 
-    pub fn buildAbi(self: *Host) zf.zigfly_host {
-        var h = std.mem.zeroes(zf.zigfly_host);
+    pub fn buildAbi(self: *Host) zf.fun_host {
+        var h = std.mem.zeroes(zf.fun_host);
         h.user = @ptrCast(self);
         h.create_font = &cbCreateFont;
         h.delete_font = &cbDeleteFont;
@@ -166,7 +166,7 @@ pub const Host = struct {
 
     // ---- 字体 ---------------------------------------------------------------
 
-    fn keyFrom(desc: *const zf.zigfly_font_desc) FontKey {
+    fn keyFrom(desc: *const zf.fun_font_desc) FontKey {
         var k = FontKey{};
         if (desc.family != null) {
             const fam = std.mem.span(desc.family);
@@ -190,7 +190,7 @@ pub const Host = struct {
     ///
     /// 缓存有界（`max_fonts`）：满了先按"同字号同粗细"折叠；再不行就复用最相近的一条
     /// ——**绝不释放**，因为 litehtml 的 style 里还攥着这个句柄，删了就悬空。
-    fn fontFor(self: *Host, desc: *const zf.zigfly_font_desc) ?*FontEntry {
+    fn fontFor(self: *Host, desc: *const zf.fun_font_desc) ?*FontEntry {
         const k = keyFrom(desc);
         for (self.fonts.items) |f| {
             if (f.key.px2 == k.px2 and f.key.bold == k.bold and f.key.italic == k.italic and sameFamily(&f.key, &k))
@@ -274,7 +274,7 @@ pub const Host = struct {
         self.page_clip = clip;
     }
 
-    fn pushClipFn(self: *Host, clip: [*c]const zf.zigfly_clip) usize {
+    fn pushClipFn(self: *Host, clip: [*c]const zf.fun_clip) usize {
         var pushed: usize = 0;
         if (self.page_clip) |pc| {
             self.list.pushClipRect(pc.x, pc.y, pc.w, pc.h);
@@ -300,11 +300,11 @@ pub const Host = struct {
         while (i < n) : (i += 1) self.list.popClip();
     }
 
-    fn colorOf(c: zf.zigfly_color) drawlist.Color {
+    fn colorOf(c: zf.fun_color) drawlist.Color {
         return .{ .r = c.r, .g = c.g, .b = c.b, .a = c.a };
     }
 
-    fn rectOf(r: zf.zigfly_rect) drawlist.Rect {
+    fn rectOf(r: zf.fun_rect) drawlist.Rect {
         return .{
             .x = @floatFromInt(r.x),
             .y = @floatFromInt(r.y),
@@ -322,13 +322,13 @@ fn cast(user: ?*anyopaque) *Host {
     return @ptrCast(@alignCast(user.?));
 }
 
-fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.zigfly_font_desc, out: [*c]zf.zigfly_font_metrics) callconv(.c) usize {
+fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.fun_font_desc, out: [*c]zf.fun_font_metrics) callconv(.c) usize {
     const self = cast(user);
     if (desc == null or out == null) return 0;
     const e = self.fontFor(@ptrCast(desc)) orelse return 0;
     const d = desc[0];
     var deco_line: i32 = 0;
-    var deco_color = zf.zigfly_color{ .r = 0, .g = 0, .b = 0, .a = 255 };
+    var deco_color = zf.fun_color{ .r = 0, .g = 0, .b = 0, .a = 255 };
     if (d.decoration_line != 0) {
         deco_line = d.decoration_line;
         deco_color = d.decoration_color;
@@ -363,7 +363,7 @@ fn cbTextWidth(user: ?*anyopaque, t: [*c]const u8, font: usize) callconv(.c) f32
     return e.ts.measure(s) catch 0;
 }
 
-fn cbDrawText(user: ?*anyopaque, t: [*c]const u8, font: usize, color: zf.zigfly_color, pos: zf.zigfly_rect, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbDrawText(user: ?*anyopaque, t: [*c]const u8, font: usize, color: zf.fun_color, pos: zf.fun_rect, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
     self.stats.text_runs += 1;
     if (t == null or font == 0) {
@@ -391,7 +391,7 @@ fn cbDrawText(user: ?*anyopaque, t: [*c]const u8, font: usize, color: zf.zigfly_
     }
 }
 
-fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, color: zf.zigfly_color, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, color: zf.fun_color, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
     self.stats.solid_fills += 1;
     if (layer == null) return;
@@ -402,7 +402,7 @@ fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, color: zf
     self.list.fillRect(r.x, r.y, r.w, r.h, Host.colorOf(color)) catch {};
 }
 
-fn cbBorders(user: ?*anyopaque, b: [*c]const zf.zigfly_borders, draw_pos: zf.zigfly_rect, is_root: i32, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbBorders(user: ?*anyopaque, b: [*c]const zf.fun_borders, draw_pos: zf.fun_rect, is_root: i32, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
     self.stats.borders += 1;
     if (b == null) return;
@@ -416,7 +416,7 @@ fn cbBorders(user: ?*anyopaque, b: [*c]const zf.zigfly_borders, draw_pos: zf.zig
     const h: f32 = @floatFromInt(draw_pos.h);
     if (!(w > 0 and h > 0)) return;
 
-    const edge = [4]zf.zigfly_edge{ b[0].top, b[0].right, b[0].bottom, b[0].left };
+    const edge = [4]zf.fun_edge{ b[0].top, b[0].right, b[0].bottom, b[0].left };
     const radius = @max(b[0].radius_tl_x, b[0].radius_tr_x);
 
     // 四边同宽同色 → 一笔环带；否则四笔各画一条（先做对，再做圆角）
@@ -473,7 +473,7 @@ fn cbImageSize(user: ?*anyopaque, id: usize, out_w: [*c]i32, out_h: [*c]i32) cal
     if (out_h != null) out_h.* = 0;
 }
 
-fn cbDrawImage(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, id: usize, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbDrawImage(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, id: usize, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
     _ = layer;
     _ = id;
@@ -481,7 +481,7 @@ fn cbDrawImage(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, id: usize
     self.stats.images_drawn += 1;
 }
 
-fn cbGradient(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, g: [*c]const zf.zigfly_gradient, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbGradient(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, g: [*c]const zf.fun_gradient, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
     _ = clip;
     self.stats.gradients_skipped += 1;
@@ -494,7 +494,7 @@ fn cbGradient(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, g: [*c]con
     self.list.fillRect(r.x, r.y, r.w, r.h, Host.colorOf(stops[0].color)) catch {};
 }
 
-fn cbMarker(user: ?*anyopaque, marker: [*c]const zf.zigfly_list_marker, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbMarker(user: ?*anyopaque, marker: [*c]const zf.fun_list_marker, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
     _ = marker;
     _ = clip;

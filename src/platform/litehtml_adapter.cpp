@@ -1,14 +1,14 @@
 // litehtml -> C ABI 适配器
 //
 // 这一层唯一的职责是「类型转换 + 回调转发」：
-//   litehtml 的 C++ 类接口  ->  zigfly_host 里的 C 函数指针
-// 不含任何绘制逻辑、不含任何内存布局假设。Zig 侧只需要实现 zigfly_host。
+//   litehtml 的 C++ 类接口  ->  fun_host 里的 C 函数指针
+// 不含任何绘制逻辑、不含任何内存布局假设。Zig 侧只需要实现 fun_host。
 //
 // 生命周期：
-//   zigfly_canvas_create 分配 zig_canvas（document_container 的子类）
-//   zigfly_doc_create    用 createFromString 建文档，持有 canvas 指针
-//   zigfly_doc_destroy   释放文档（canvas 由调用方另行销毁）
-#include "zigfly/canvas.h"
+//   fun_canvas_create 分配 zig_canvas（document_container 的子类）
+//   fun_doc_create    用 createFromString 建文档，持有 canvas 指针
+//   fun_doc_destroy   释放文档（canvas 由调用方另行销毁）
+#include "fun/canvas.h"
 
 #include <litehtml.h>
 // 命中测试要调 render_item::get_element_by_point，litehtml.h 里只有前置声明
@@ -28,37 +28,37 @@ namespace
         return static_cast<int32_t>(std::lround(v.value()));
     }
 
-    inline zigfly_rect to_rect(const position& p)
+    inline fun_rect to_rect(const position& p)
     {
-        return zigfly_rect{to_i(p.x), to_i(p.y), to_i(p.width), to_i(p.height)};
+        return fun_rect{to_i(p.x), to_i(p.y), to_i(p.width), to_i(p.height)};
     }
 
-    inline zigfly_color to_color(const web_color& c)
+    inline fun_color to_color(const web_color& c)
     {
-        return zigfly_color{c.red, c.green, c.blue, c.alpha};
+        return fun_color{c.red, c.green, c.blue, c.alpha};
     }
 
     // litehtml 的裁剪是单链表（内层在前）。这里摊平成定长数组，交给渲染器逐层求交。
-    inline void fill_clip(const clipping* clip, zigfly_clip* out)
+    inline void fill_clip(const clipping* clip, fun_clip* out)
     {
         out->count = 0;
         for (const clipping* c = clip; c != nullptr; c = c->parent())
         {
-            if (out->count >= ZIGFLY_MAX_CLIP_DEPTH) break;
+            if (out->count >= FUN_MAX_CLIP_DEPTH) break;
             out->rects[out->count++] = to_rect(c->pos());
         }
     }
 
-    inline zigfly_edge to_edge(const border& b)
+    inline fun_edge to_edge(const border& b)
     {
-        zigfly_edge e;
+        fun_edge e;
         e.width = b.width.value();
         e.style = static_cast<int32_t>(b.style);
         e.color = to_color(b.color);
         return e;
     }
 
-    inline void fill_bg_layer(const background_layer& layer, zigfly_bg_layer* out)
+    inline void fill_bg_layer(const background_layer& layer, fun_bg_layer* out)
     {
         out->border_box = to_rect(layer.border_box);
         out->clip_box   = to_rect(layer.clip_box);
@@ -71,7 +71,7 @@ namespace
 class zig_canvas final : public litehtml::document_container
 {
   public:
-    explicit zig_canvas(const zigfly_host& h) :
+    explicit zig_canvas(const fun_host& h) :
         m_host(h)
     {
     }
@@ -88,7 +88,7 @@ class zig_canvas final : public litehtml::document_container
     {
         if (!m_host.create_font) return 0;
 
-        zigfly_font_desc d;
+        fun_font_desc d;
         d.family             = descr.family.c_str();
         d.size               = descr.size.value();
         d.style              = static_cast<int32_t>(descr.style);
@@ -97,7 +97,7 @@ class zig_canvas final : public litehtml::document_container
         d.decoration_color   = to_color(descr.decoration_color);
         d.decoration_thickness = -1;
 
-        zigfly_font_metrics m;
+        fun_font_metrics m;
         std::memset(&m, 0, sizeof(m));
         uintptr_t h = m_host.create_font(m_host.user, &d, &m);
 
@@ -129,7 +129,7 @@ class zig_canvas final : public litehtml::document_container
     void draw_text(litehtml::uint_ptr, const char* text, const litehtml::draw_text_opt& opt) override
     {
         if (!m_host.draw_text || !text) return;
-        zigfly_clip clip;
+        fun_clip clip;
         fill_clip(opt.clip, &clip);
         m_host.draw_text(m_host.user, text, opt.font, to_color(opt.color), to_rect(opt.pos), &clip);
     }
@@ -139,14 +139,14 @@ class zig_canvas final : public litehtml::document_container
                           const litehtml::clipping* clip) override
     {
         if (!m_host.draw_list_marker) return;
-        zigfly_list_marker m;
+        fun_list_marker m;
         m.marker_type   = static_cast<int32_t>(marker.marker_type);
         m.color         = to_color(marker.color);
         m.pos           = to_rect(marker.pos);
         m.index         = marker.index;
         m.image_id      = marker.image_id.has_value() ? static_cast<uintptr_t>(*marker.image_id) : 0;
         m.font          = marker.font;
-        zigfly_clip c;
+        fun_clip c;
         fill_clip(clip, &c);
         m_host.draw_list_marker(m_host.user, &m, &c);
     }
@@ -156,9 +156,9 @@ class zig_canvas final : public litehtml::document_container
                          const litehtml::clipping* clip) override
     {
         if (!m_host.draw_solid_fill) return;
-        zigfly_bg_layer l;
+        fun_bg_layer l;
         fill_bg_layer(layer, &l);
-        zigfly_clip c;
+        fun_clip c;
         fill_clip(clip, &c);
         m_host.draw_solid_fill(m_host.user, &l, to_color(color), &c);
     }
@@ -167,13 +167,13 @@ class zig_canvas final : public litehtml::document_container
                               const litehtml::background_layer::linear_gradient& gradient,
                               const litehtml::clipping* clip) override
     {
-        std::vector<zigfly_stop> stops;
+        std::vector<fun_stop> stops;
         stops.reserve(gradient.color_points.size());
         for (const auto& cp : gradient.color_points)
-            stops.push_back(zigfly_stop{cp.offset, to_color(cp.color)});
+            stops.push_back(fun_stop{cp.offset, to_color(cp.color)});
 
-        zigfly_gradient g{};
-        g.kind       = ZIGFLY_GRADIENT_LINEAR;
+        fun_gradient g{};
+        g.kind       = FUN_GRADIENT_LINEAR;
         g.stop_count = static_cast<int32_t>(stops.size());
         g.stops      = stops.empty() ? nullptr : stops.data();
         g.ax         = gradient.start.x;
@@ -188,13 +188,13 @@ class zig_canvas final : public litehtml::document_container
                               const litehtml::background_layer::radial_gradient& gradient,
                               const litehtml::clipping* clip) override
     {
-        std::vector<zigfly_stop> stops;
+        std::vector<fun_stop> stops;
         stops.reserve(gradient.color_points.size());
         for (const auto& cp : gradient.color_points)
-            stops.push_back(zigfly_stop{cp.offset, to_color(cp.color)});
+            stops.push_back(fun_stop{cp.offset, to_color(cp.color)});
 
-        zigfly_gradient g{};
-        g.kind       = ZIGFLY_GRADIENT_RADIAL;
+        fun_gradient g{};
+        g.kind       = FUN_GRADIENT_RADIAL;
         g.stop_count = static_cast<int32_t>(stops.size());
         g.stops      = stops.empty() ? nullptr : stops.data();
         g.cx         = gradient.position.x;
@@ -209,13 +209,13 @@ class zig_canvas final : public litehtml::document_container
                              const litehtml::background_layer::conic_gradient& gradient,
                              const litehtml::clipping* clip) override
     {
-        std::vector<zigfly_stop> stops;
+        std::vector<fun_stop> stops;
         stops.reserve(gradient.color_points.size());
         for (const auto& cp : gradient.color_points)
-            stops.push_back(zigfly_stop{cp.offset, to_color(cp.color)});
+            stops.push_back(fun_stop{cp.offset, to_color(cp.color)});
 
-        zigfly_gradient g{};
-        g.kind       = ZIGFLY_GRADIENT_CONIC;
+        fun_gradient g{};
+        g.kind       = FUN_GRADIENT_CONIC;
         g.stop_count = static_cast<int32_t>(stops.size());
         g.stops      = stops.empty() ? nullptr : stops.data();
         g.cx         = gradient.position.x;
@@ -232,7 +232,7 @@ class zig_canvas final : public litehtml::document_container
     {
         if (!m_host.draw_borders) return;
 
-        zigfly_borders b;
+        fun_borders b;
         b.top    = to_edge(borders.top);
         b.right  = to_edge(borders.right);
         b.bottom = to_edge(borders.bottom);
@@ -248,7 +248,7 @@ class zig_canvas final : public litehtml::document_container
         b.radius_bl_x = r.bottom_left_x.value();
         b.radius_bl_y = r.bottom_left_y.value();
 
-        zigfly_clip c;
+        fun_clip c;
         fill_clip(clip, &c);
         m_host.draw_borders(m_host.user, &b, to_rect(draw_pos), root ? 1 : 0, &c);
     }
@@ -272,9 +272,9 @@ class zig_canvas final : public litehtml::document_container
                     const litehtml::clipping* clip) override
     {
         if (!m_host.draw_image) return;
-        zigfly_bg_layer l;
+        fun_bg_layer l;
         fill_bg_layer(layer, &l);
-        zigfly_clip c;
+        fun_clip c;
         fill_clip(clip, &c);
         m_host.draw_image(m_host.user, &l, image_id, &c);
     }
@@ -284,7 +284,7 @@ class zig_canvas final : public litehtml::document_container
                               const litehtml::clipping* clip) override
     {
         if (!m_host.draw_combobox_marker) return;
-        zigfly_clip c;
+        fun_clip c;
         fill_clip(clip, &c);
         m_host.draw_combobox_marker(m_host.user, to_rect(pos), to_color(color), &c);
     }
@@ -293,7 +293,7 @@ class zig_canvas final : public litehtml::document_container
                               const litehtml::clipping* clip) override
     {
         if (!m_host.draw_checkbox_marker) return;
-        zigfly_clip c;
+        fun_clip c;
         fill_clip(clip, &c);
         m_host.draw_checkbox_marker(m_host.user, to_rect(pos), to_color(color), &c);
     }
@@ -425,18 +425,18 @@ class zig_canvas final : public litehtml::document_container
     }
 
   private:
-    void emit_gradient(const litehtml::background_layer* layer, const zigfly_gradient* g,
+    void emit_gradient(const litehtml::background_layer* layer, const fun_gradient* g,
                        const litehtml::clipping* clip)
     {
         if (!m_host.draw_gradient) return;
-        zigfly_bg_layer l;
+        fun_bg_layer l;
         fill_bg_layer(*layer, &l);
-        zigfly_clip c;
+        fun_clip c;
         fill_clip(clip, &c);
         m_host.draw_gradient(m_host.user, &l, g, &c);
     }
 
-    zigfly_host m_host;
+    fun_host m_host;
     int32_t     m_vw = 1024;
     int32_t     m_vh = 768;
 };
@@ -446,24 +446,24 @@ class zig_canvas final : public litehtml::document_container
 // ---------------------------------------------------------------------------
 extern "C" {
 
-void* zigfly_canvas_create(const zigfly_host* host)
+void* fun_canvas_create(const fun_host* host)
 {
     if (!host) return nullptr;
     return new zig_canvas(*host);
 }
 
-void zigfly_canvas_destroy(void* canvas)
+void fun_canvas_destroy(void* canvas)
 {
     delete static_cast<zig_canvas*>(canvas);
 }
 
-void zigfly_canvas_set_viewport(void* canvas, int32_t width, int32_t height)
+void fun_canvas_set_viewport(void* canvas, int32_t width, int32_t height)
 {
     if (!canvas) return;
     static_cast<zig_canvas*>(canvas)->set_viewport_size(width, height);
 }
 
-void* zigfly_doc_create(void* canvas, const char* html, int32_t html_len)
+void* fun_doc_create(void* canvas, const char* html, int32_t html_len)
 {
     if (!canvas || !html) return nullptr;
     std::string src(html, html_len > 0 ? static_cast<size_t>(html_len) : std::strlen(html));
@@ -472,14 +472,14 @@ void* zigfly_doc_create(void* canvas, const char* html, int32_t html_len)
     return new litehtml::document::ptr(doc);
 }
 
-void zigfly_doc_destroy(void* doc)
+void fun_doc_destroy(void* doc)
 {
     delete static_cast<litehtml::document::ptr*>(doc);
 }
 
 // 注意：document::render() 的返回值是根渲染盒的内容高度，不含 <html>/<body> 外边距，
 // 不是页面总高。页面总高要用 document::height()。
-float zigfly_doc_render(void* doc, int32_t max_width)
+float fun_doc_render(void* doc, int32_t max_width)
 {
     if (!doc) return 0.0f;
     auto& d = *static_cast<litehtml::document::ptr*>(doc);
@@ -487,14 +487,14 @@ float zigfly_doc_render(void* doc, int32_t max_width)
     return d->height().value();
 }
 
-float zigfly_doc_width(void* doc)
+float fun_doc_width(void* doc)
 {
     if (!doc) return 0.0f;
     auto& d = *static_cast<litehtml::document::ptr*>(doc);
     return d->width().value();
 }
 
-void zigfly_doc_draw(void* doc, int32_t offset_x, int32_t offset_y, const zigfly_rect* clip)
+void fun_doc_draw(void* doc, int32_t offset_x, int32_t offset_y, const fun_rect* clip)
 {
     if (!doc) return;
     auto& d = *static_cast<litehtml::document::ptr*>(doc);
@@ -509,12 +509,12 @@ void zigfly_doc_draw(void* doc, int32_t offset_x, int32_t offset_y, const zigfly
     }
 }
 
-void zigfly_doc_set_viewport(void* doc, int32_t width, int32_t height)
+void fun_doc_set_viewport(void* doc, int32_t width, int32_t height)
 {
     (void)doc;
     (void)width;
     (void)height;
-    // 视口变化通过 zigfly_canvas_set_viewport 生效，下次 render 会重新排版。
+    // 视口变化通过 fun_canvas_set_viewport 生效，下次 render 会重新排版。
 }
 
 // ---------------------------------------------------------------------------
@@ -526,14 +526,14 @@ void zigfly_doc_set_viewport(void* doc, int32_t width, int32_t height)
 // ---------------------------------------------------------------------------
 namespace
 {
-    inline element* as_el(zigfly_node n)
+    inline element* as_el(fun_node n)
     {
         return reinterpret_cast<element*>(n);
     }
 
-    inline zigfly_node as_node(element* e)
+    inline fun_node as_node(element* e)
     {
-        return reinterpret_cast<zigfly_node>(e);
+        return reinterpret_cast<fun_node>(e);
     }
 
     // 标签名比较：ASCII 大小写不敏感（litehtml 自己也是这么比的）
@@ -568,7 +568,7 @@ namespace
     }
 } // namespace
 
-zigfly_node zigfly_doc_root(void* doc)
+fun_node fun_doc_root(void* doc)
 {
     if (!doc) return 0;
     auto& d  = *static_cast<litehtml::document::ptr*>(doc);
@@ -576,7 +576,7 @@ zigfly_node zigfly_doc_root(void* doc)
     return as_node(rt.get());
 }
 
-zigfly_node zigfly_node_find(void* doc, zigfly_node node, const char* tag, int32_t index)
+fun_node fun_node_find(void* doc, fun_node node, const char* tag, int32_t index)
 {
     if (!doc || !tag) return 0;
     auto&     d    = *static_cast<litehtml::document::ptr*>(doc);
@@ -585,7 +585,7 @@ zigfly_node zigfly_node_find(void* doc, zigfly_node node, const char* tag, int32
     return as_node(find_nth(from, tag, index, seen));
 }
 
-int32_t zigfly_node_child_count(void* doc, zigfly_node node)
+int32_t fun_node_child_count(void* doc, fun_node node)
 {
     (void)doc;
     element* e = as_el(node);
@@ -593,7 +593,7 @@ int32_t zigfly_node_child_count(void* doc, zigfly_node node)
     return static_cast<int32_t>(e->children().size());
 }
 
-int32_t zigfly_node_get_attr(void* doc, zigfly_node node, const char* name, char* out, int32_t cap)
+int32_t fun_node_get_attr(void* doc, fun_node node, const char* name, char* out, int32_t cap)
 {
     (void)doc;
     element* e = as_el(node);
@@ -607,7 +607,7 @@ int32_t zigfly_node_get_attr(void* doc, zigfly_node node, const char* name, char
     return w;
 }
 
-int32_t zigfly_node_set_attr(void* doc, zigfly_node node, const char* name, const char* value)
+int32_t fun_node_set_attr(void* doc, fun_node node, const char* name, const char* value)
 {
     if (!doc || !name) return 0;
     element* e = as_el(node);
@@ -623,7 +623,7 @@ int32_t zigfly_node_set_attr(void* doc, zigfly_node node, const char* name, cons
     return 1;
 }
 
-int32_t zigfly_node_set_html(void* doc, zigfly_node node, const char* html, int32_t replace)
+int32_t fun_node_set_html(void* doc, fun_node node, const char* html, int32_t replace)
 {
     if (!doc || !html) return 0;
     element* e = as_el(node);
@@ -634,7 +634,7 @@ int32_t zigfly_node_set_html(void* doc, zigfly_node node, const char* html, int3
     return 1;
 }
 
-zigfly_node zigfly_node_append_child_html(void* doc, zigfly_node node, const char* html)
+fun_node fun_node_append_child_html(void* doc, fun_node node, const char* html)
 {
     if (!doc || !node || !html) return 0;
     element* e = as_el(node);
@@ -650,7 +650,7 @@ zigfly_node zigfly_node_append_child_html(void* doc, zigfly_node node, const cha
     return as_node(kids.back().get());
 }
 
-uint64_t zigfly_doc_layout_generation(void* doc)
+uint64_t fun_doc_layout_generation(void* doc)
 {
     if (!doc) return 0;
     auto& d = *static_cast<litehtml::document::ptr*>(doc);
@@ -663,7 +663,7 @@ uint64_t zigfly_doc_layout_generation(void* doc)
 // 用的同一个函数；不走 on_mouse_over 是因为那条路会改 m_over_element、设置光标、
 // 触发 on_mouse_event 回调，探针里连调几十个点会把状态搅乱。
 // client_x/client_y 与 x/y 取同一个值：不滚动时文档坐标 == 视口坐标。
-zigfly_node zigfly_doc_hit_test(void* doc, int32_t x, int32_t y)
+fun_node fun_doc_hit_test(void* doc, int32_t x, int32_t y)
 {
     if (!doc) return 0;
     auto& d = *static_cast<litehtml::document::ptr*>(doc);
@@ -674,7 +674,7 @@ zigfly_node zigfly_doc_hit_test(void* doc, int32_t x, int32_t y)
     return as_node(el.get());
 }
 
-zigfly_node zigfly_node_element_child_at(void* doc, zigfly_node node, int32_t index)
+fun_node fun_node_element_child_at(void* doc, fun_node node, int32_t index)
 {
     (void)doc;
     element* e = as_el(node);
@@ -689,7 +689,7 @@ zigfly_node zigfly_node_element_child_at(void* doc, zigfly_node node, int32_t in
     return 0;
 }
 
-int32_t zigfly_node_placement(void* doc, zigfly_node node, int32_t* out_xywh)
+int32_t fun_node_placement(void* doc, fun_node node, int32_t* out_xywh)
 {
     (void)doc;
     element* e = as_el(node);
@@ -705,7 +705,7 @@ int32_t zigfly_node_placement(void* doc, zigfly_node node, int32_t* out_xywh)
 }
 
 
-zigfly_node zigfly_node_parent(void* doc, zigfly_node node)
+fun_node fun_node_parent(void* doc, fun_node node)
 {
     (void)doc;
     element* e = as_el(node);
@@ -820,7 +820,7 @@ bool prop_is(const char* a, const char* b)
 }
 } // namespace
 
-int32_t zigfly_node_computed_style(void* doc, zigfly_node node, const char* prop, char* out, int32_t cap)
+int32_t fun_node_computed_style(void* doc, fun_node node, const char* prop, char* out, int32_t cap)
 {
     (void)doc;
     element* e = as_el(node);
@@ -859,7 +859,7 @@ int32_t zigfly_node_computed_style(void* doc, zigfly_node node, const char* prop
 // 树遍历：把 litehtml 已经解析好的树镜像进 JS 层（T7-E C16）
 //
 // 索引口径一律是 element::children()——元素和文本段混排。上面那个
-// zigfly_node_element_child_at 只走元素，够「贴指针」用，但镜像整棵树必须看得见文本。
+// fun_node_element_child_at 只走元素，够「贴指针」用，但镜像整棵树必须看得见文本。
 // ---------------------------------------------------------------------------
 
 namespace
@@ -878,7 +878,7 @@ int32_t text_of(element* e, char* out, int32_t cap)
 }
 } // namespace
 
-int32_t zigfly_node_tag(void* doc, zigfly_node node, char* out, int32_t cap)
+int32_t fun_node_tag(void* doc, fun_node node, char* out, int32_t cap)
 {
     (void)doc;
     element* e = as_el(node);
@@ -888,14 +888,14 @@ int32_t zigfly_node_tag(void* doc, zigfly_node node, char* out, int32_t cap)
     return copy_text(e->get_tagName(), out, cap);
 }
 
-int32_t zigfly_node_is_text(void* doc, zigfly_node node)
+int32_t fun_node_is_text(void* doc, fun_node node)
 {
     (void)doc;
     element* e = as_el(node);
     return (e && e->is_text()) ? 1 : 0;
 }
 
-int32_t zigfly_node_text(void* doc, zigfly_node node, char* out, int32_t cap)
+int32_t fun_node_text(void* doc, fun_node node, char* out, int32_t cap)
 {
     (void)doc;
     return text_of(as_el(node), out, cap);
@@ -919,7 +919,7 @@ const char* const kAttrNames[] = {
 };
 } // namespace
 
-int32_t zigfly_node_attrs_dump(void* doc, zigfly_node node, char* out, int32_t cap)
+int32_t fun_node_attrs_dump(void* doc, fun_node node, char* out, int32_t cap)
 {
     (void)doc;
     element* e = as_el(node);
@@ -945,7 +945,7 @@ int32_t zigfly_node_attrs_dump(void* doc, zigfly_node node, char* out, int32_t c
 }
 
 
-zigfly_node zigfly_node_child_at2(void* doc, zigfly_node node, int32_t index)
+fun_node fun_node_child_at2(void* doc, fun_node node, int32_t index)
 {
     (void)doc;
     element* e = as_el(node);

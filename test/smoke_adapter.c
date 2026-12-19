@@ -1,6 +1,6 @@
-// 纯 C 驱动探针：验证 zigfly 的 C ABI 能被非 C++ 代码（= Zig）直接使用。
+// 纯 C 驱动探针：验证 fun 的 C ABI 能被非 C++ 代码（= Zig）直接使用。
 // 所有绘制回调只打计数，不做真实绘制。
-#include "zigfly/canvas.h"
+#include "fun/canvas.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -8,7 +8,7 @@
 static int g_text, g_solid, g_border, g_marker, g_gradient, g_image;
 static int g_fonts;
 
-static uintptr_t host_create_font(void* user, const zigfly_font_desc* d, zigfly_font_metrics* m)
+static uintptr_t host_create_font(void* user, const fun_font_desc* d, fun_font_metrics* m)
 {
     (void)user;
     g_fonts++;
@@ -43,8 +43,8 @@ static float host_text_width(void* user, const char* text, uintptr_t font)
     return (float)n * 8.0f;
 }
 
-static void host_draw_text(void* user, const char* text, uintptr_t font, zigfly_color color, zigfly_rect pos,
-                           const zigfly_clip* clip)
+static void host_draw_text(void* user, const char* text, uintptr_t font, fun_color color, fun_rect pos,
+                           const fun_clip* clip)
 {
     (void)user;
     (void)font;
@@ -55,7 +55,7 @@ static void host_draw_text(void* user, const char* text, uintptr_t font, zigfly_
     if (g_text <= 3) printf("  [text] \"%s\"\n", text);
 }
 
-static void host_draw_list_marker(void* user, const zigfly_list_marker* m, const zigfly_clip* clip)
+static void host_draw_list_marker(void* user, const fun_list_marker* m, const fun_clip* clip)
 {
     (void)user;
     (void)m;
@@ -63,8 +63,8 @@ static void host_draw_list_marker(void* user, const zigfly_list_marker* m, const
     g_marker++;
 }
 
-static void host_draw_borders(void* user, const zigfly_borders* b, zigfly_rect pos, int32_t is_root,
-                              const zigfly_clip* clip)
+static void host_draw_borders(void* user, const fun_borders* b, fun_rect pos, int32_t is_root,
+                              const fun_clip* clip)
 {
     (void)user;
     (void)pos;
@@ -75,7 +75,7 @@ static void host_draw_borders(void* user, const zigfly_borders* b, zigfly_rect p
                               b->radius_tl_x);
 }
 
-static void host_draw_solid_fill(void* user, const zigfly_bg_layer* l, zigfly_color c, const zigfly_clip* clip)
+static void host_draw_solid_fill(void* user, const fun_bg_layer* l, fun_color c, const fun_clip* clip)
 {
     (void)user;
     (void)clip;
@@ -85,8 +85,8 @@ static void host_draw_solid_fill(void* user, const zigfly_bg_layer* l, zigfly_co
                l->border_box.w, l->border_box.h);
 }
 
-static void host_draw_gradient(void* user, const zigfly_bg_layer* l, const zigfly_gradient* g,
-                               const zigfly_clip* clip)
+static void host_draw_gradient(void* user, const fun_bg_layer* l, const fun_gradient* g,
+                               const fun_clip* clip)
 {
     (void)user;
     (void)l;
@@ -112,7 +112,7 @@ static void host_get_image_size(void* user, uintptr_t id, int32_t* w, int32_t* h
     *h = 0;
 }
 
-static void host_draw_image(void* user, const zigfly_bg_layer* l, uintptr_t id, const zigfly_clip* clip)
+static void host_draw_image(void* user, const fun_bg_layer* l, uintptr_t id, const fun_clip* clip)
 {
     (void)user;
     (void)l;
@@ -121,7 +121,7 @@ static void host_draw_image(void* user, const zigfly_bg_layer* l, uintptr_t id, 
     g_image++;
 }
 
-static void host_draw_combo(void* user, zigfly_rect pos, zigfly_color c, const zigfly_clip* clip)
+static void host_draw_combo(void* user, fun_rect pos, fun_color c, const fun_clip* clip)
 {
     (void)user;
     (void)pos;
@@ -129,7 +129,7 @@ static void host_draw_combo(void* user, zigfly_rect pos, zigfly_color c, const z
     (void)clip;
 }
 
-static void host_draw_check(void* user, zigfly_rect pos, zigfly_color c, const zigfly_clip* clip)
+static void host_draw_check(void* user, fun_rect pos, fun_color c, const fun_clip* clip)
 {
     (void)user;
     (void)pos;
@@ -240,10 +240,10 @@ static int32_t host_create_element(void* user, const char* tag, const char* cons
 }
 
 static const char* kHtml =
-    "<!DOCTYPE html><html><head><title>zigfly adapter probe</title></head>"
+    "<!DOCTYPE html><html><head><title>fun adapter probe</title></head>"
     "<body style=\"margin:0;background:#101014;color:#e6e6e6;font-size:16px\">"
     "<div style=\"padding:16px\">"
-    "<h1 style=\"font-size:28px;margin:0 0 12px 0\">Zigfly C ABI 探针</h1>"
+    "<h1 style=\"font-size:28px;margin:0 0 12px 0\">fun C ABI 探针</h1>"
     "<p style=\"margin:0 0 12px 0\">这一行验证 <b>粗体</b>、<i>斜体</i> 和中文换行。</p>"
     "<div style=\"background:#1e1e26;border:2px solid #3a6df0;border-radius:8px;padding:12px;margin:0 0 12px 0\">"
     "圆角 + 边框 + 内边距</div>"
@@ -256,7 +256,7 @@ static const char* kHtml =
 
 int main(void)
 {
-    zigfly_host host;
+    fun_host host;
     memset(&host, 0, sizeof(host));
     host.create_font             = host_create_font;
     host.delete_font             = host_delete_font;
@@ -286,15 +286,15 @@ int main(void)
     host.set_cursor              = host_set_cursor;
     host.create_element          = host_create_element;
 
-    void* canvas = zigfly_canvas_create(&host);
+    void* canvas = fun_canvas_create(&host);
     if (!canvas)
     {
         printf("FAIL: canvas_create\n");
         return 1;
     }
-    zigfly_canvas_set_viewport(canvas, 1024, 768);
+    fun_canvas_set_viewport(canvas, 1024, 768);
 
-    void* doc = zigfly_doc_create(canvas, kHtml, 0);
+    void* doc = fun_doc_create(canvas, kHtml, 0);
     if (!doc)
     {
         printf("FAIL: doc_create\n");
@@ -302,18 +302,18 @@ int main(void)
     }
     printf("doc_create: OK\n");
 
-    float h = zigfly_doc_render(doc, 1024);
+    float h = fun_doc_render(doc, 1024);
     printf("render#1: height = %.1f px\n", h);
 
-    zigfly_doc_draw(doc, 0, 0, NULL);
+    fun_doc_draw(doc, 0, 0, NULL);
     printf("draw: text=%d fill=%d border=%d marker=%d gradient=%d image=%d fonts=%d\n", g_text, g_solid, g_border,
            g_marker, g_gradient, g_image, g_fonts);
 
-    float h2 = zigfly_doc_render(doc, 1024);
-    printf("render#2: height = %.1f px  width = %.1f px\n", h2, zigfly_doc_width(doc));
+    float h2 = fun_doc_render(doc, 1024);
+    printf("render#2: height = %.1f px  width = %.1f px\n", h2, fun_doc_width(doc));
 
-    zigfly_doc_destroy(doc);
-    zigfly_canvas_destroy(canvas);
+    fun_doc_destroy(doc);
+    fun_canvas_destroy(canvas);
     printf("RESULT: OK\n");
     return 0;
 }

@@ -37,7 +37,7 @@ pub fn main() !void {
     // 0.17.1 起 std.heap.GeneralPurposeAllocator 已移除；探针只用临时缓冲，page_allocator 足够
     const alloc = std.heap.page_allocator;
 
-    std.debug.print("=== Zigfly T3 探针（D3D11 离屏）===\n", .{});
+    std.debug.print("=== fun T3 探针（D3D11 离屏）===\n", .{});
 
     var r = offscreen.Renderer.init(W, H) catch |e| {
         std.debug.print("FATAL: 渲染器初始化失败: {s}\n", .{@errorName(e)});

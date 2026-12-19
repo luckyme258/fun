@@ -2,9 +2,9 @@
 //
 // 两条路，代价完全不同，别混：
 //   - 结构变化（appendChild / textContent 整体替换）：序列化成 HTML 片段，走
-//     zigfly_node_append_child_html / zigfly_node_set_html，内部 gumbo 解析 + rebuild_render_tree，
+//     fun_node_append_child_html / fun_node_set_html，内部 gumbo 解析 + rebuild_render_tree，
 //     一次约 6ms 固定税。litehtml 的 rebuild_render_tree 是 private，公开路径只有这一条。
-//   - 属性/样式变化（setAttribute / style / className / classList）：直连 zigfly_node_set_attr，
+//   - 属性/样式变化（setAttribute / style / className / classList）：直连 fun_node_set_attr，
 //     不解析 HTML、不重建渲染树，只作废布局缓存。
 //
 // appendChild 会返回新节点的真指针（追加后取父节点最后一个子元素），
@@ -3016,7 +3016,7 @@ fn zfAppend(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JS
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
     const s = argStr(ctx, argv[1]) orelse return c.JS_NewInt32(ctx, 0);
     defer c.JS_FreeCString(ctx, s);
-    const rc = zf.zigfly_node_set_html(g_doc, p, s, 0);
+    const rc = zf.fun_node_set_html(g_doc, p, s, 0);
     return c.JS_NewInt32(ctx, rc);
 }
 
@@ -3026,7 +3026,7 @@ fn zfReplace(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.J
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
     const s = argStr(ctx, argv[1]) orelse return c.JS_NewInt32(ctx, 0);
     defer c.JS_FreeCString(ctx, s);
-    const rc = zf.zigfly_node_set_html(g_doc, p, s, 1);
+    const rc = zf.fun_node_set_html(g_doc, p, s, 1);
     return c.JS_NewInt32(ctx, rc);
 }
 
@@ -3037,7 +3037,7 @@ fn zfAppendChild(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewFloat64(ctx, 0);
     const s = argStr(ctx, argv[1]) orelse return c.JS_NewFloat64(ctx, 0);
     defer c.JS_FreeCString(ctx, s);
-    const child = zf.zigfly_node_append_child_html(g_doc, p, s);
+    const child = zf.fun_node_append_child_html(g_doc, p, s);
     return c.JS_NewFloat64(ctx, @floatFromInt(child));
 }
 
@@ -3049,7 +3049,7 @@ fn zfSetAttr(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.J
     defer c.JS_FreeCString(ctx, name);
     const value = argStr(ctx, argv[2]) orelse return c.JS_NewInt32(ctx, 0);
     defer c.JS_FreeCString(ctx, value);
-    const rc = zf.zigfly_node_set_attr(g_doc, p, name, value);
+    const rc = zf.fun_node_set_attr(g_doc, p, name, value);
     return c.JS_NewInt32(ctx, rc);
 }
 
@@ -3059,8 +3059,8 @@ fn zfBody(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVa
     _ = argc;
     _ = argv;
     if (g_doc == null) return c.JS_NewFloat64(ctx, 0);
-    const root = zf.zigfly_doc_root(g_doc);
-    const body = zf.zigfly_node_find(g_doc, root, "body", 0);
+    const root = zf.fun_doc_root(g_doc);
+    const body = zf.fun_node_find(g_doc, root, "body", 0);
     return c.JS_NewFloat64(ctx, @floatFromInt(body));
 }
 
@@ -3079,7 +3079,7 @@ fn zfHit(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVal
     var y: f64 = 0;
     if (c.JS_ToFloat64(ctx, &x, argv[0]) != 0) return c.JS_NewFloat64(ctx, 0);
     if (c.JS_ToFloat64(ctx, &y, argv[1]) != 0) return c.JS_NewFloat64(ctx, 0);
-    const hit = zf.zigfly_doc_hit_test(g_doc, @intFromFloat(x), @intFromFloat(y));
+    const hit = zf.fun_doc_hit_test(g_doc, @intFromFloat(x), @intFromFloat(y));
     return c.JS_NewFloat64(ctx, @floatFromInt(hit));
 }
 
@@ -3090,7 +3090,7 @@ fn zfChildAt(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.J
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewFloat64(ctx, 0);
     var idx: i32 = 0;
     if (c.JS_ToInt32(ctx, &idx, argv[1]) != 0) return c.JS_NewFloat64(ctx, 0);
-    const child = zf.zigfly_node_element_child_at(g_doc, p, idx);
+    const child = zf.fun_node_element_child_at(g_doc, p, idx);
     return c.JS_NewFloat64(ctx, @floatFromInt(child));
 }
 
@@ -3099,7 +3099,7 @@ fn zfParent(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JS
     _ = this_val;
     if (argc < 1 or g_doc == null) return c.JS_NewFloat64(ctx, 0);
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewFloat64(ctx, 0);
-    const par = zf.zigfly_node_parent(g_doc, p);
+    const par = zf.fun_node_parent(g_doc, p);
     return c.JS_NewFloat64(ctx, @floatFromInt(par));
 }
 
@@ -3110,7 +3110,7 @@ fn zfPlacement(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c
     if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
     var box: [4]i32 = .{ 0, 0, 0, 0 };
-    if (zf.zigfly_node_placement(g_doc, p, @ptrCast(&box[0])) == 0) return c.JS_NewStringLen(ctx, "", 0);
+    if (zf.fun_node_placement(g_doc, p, @ptrCast(&box[0])) == 0) return c.JS_NewStringLen(ctx, "", 0);
     var buf: [64]u8 = undefined;
     const s = std.fmt.bufPrint(&buf, "{d},{d},{d},{d}", .{ box[0], box[1], box[2], box[3] }) catch
         return c.JS_NewStringLen(ctx, "", 0);
@@ -3162,7 +3162,7 @@ fn zfRect(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVa
     if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
     var box: [4]i32 = .{ 0, 0, 0, 0 };
-    if (zf.zigfly_node_placement(g_doc, p, @ptrCast(&box[0])) == 0) return c.JS_NewStringLen(ctx, "", 0);
+    if (zf.fun_node_placement(g_doc, p, @ptrCast(&box[0])) == 0) return c.JS_NewStringLen(ctx, "", 0);
     var buf: [64]u8 = undefined;
     const s = std.fmt.bufPrint(&buf, "{d},{d},{d},{d}", .{
         box[0] - g_scroll_x, box[1] - g_scroll_y, box[2], box[3],
@@ -3180,7 +3180,7 @@ fn zfComputed(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
     const prop = argStr(ctx, argv[1]) orelse return c.JS_NewStringLen(ctx, "", 0);
     defer c.JS_FreeCString(ctx, prop);
-    const n = zf.zigfly_node_computed_style(g_doc, p, prop, @ptrCast(&g_style_buf[0]), @intCast(g_style_buf.len));
+    const n = zf.fun_node_computed_style(g_doc, p, prop, @ptrCast(&g_style_buf[0]), @intCast(g_style_buf.len));
     if (n <= 0) return c.JS_NewStringLen(ctx, "", 0);
     return c.JS_NewStringLen(ctx, @ptrCast(&g_style_buf[0]), @intCast(n));
 }
@@ -3195,7 +3195,7 @@ fn zfRoot(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVa
     _ = argc;
     _ = argv;
     if (g_doc == null) return c.JS_NewFloat64(ctx, 0);
-    const root = zf.zigfly_doc_root(g_doc);
+    const root = zf.fun_doc_root(g_doc);
     return c.JS_NewFloat64(ctx, @floatFromInt(root));
 }
 
@@ -3203,7 +3203,7 @@ fn zfTag(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVal
     _ = this_val;
     if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
-    const n = zf.zigfly_node_tag(g_doc, p, @ptrCast(&g_tree_buf[0]), @intCast(g_tree_buf.len));
+    const n = zf.fun_node_tag(g_doc, p, @ptrCast(&g_tree_buf[0]), @intCast(g_tree_buf.len));
     if (n <= 0) return c.JS_NewStringLen(ctx, "", 0);
     return c.JS_NewStringLen(ctx, @ptrCast(&g_tree_buf[0]), @intCast(n));
 }
@@ -3212,14 +3212,14 @@ fn zfIsText(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JS
     _ = this_val;
     if (argc < 1 or g_doc == null) return c.JS_NewInt32(ctx, 0);
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
-    return c.JS_NewInt32(ctx, zf.zigfly_node_is_text(g_doc, p));
+    return c.JS_NewInt32(ctx, zf.fun_node_is_text(g_doc, p));
 }
 
 fn zfText(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
     _ = this_val;
     if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
-    const n = zf.zigfly_node_text(g_doc, p, @ptrCast(&g_tree_buf[0]), @intCast(g_tree_buf.len));
+    const n = zf.fun_node_text(g_doc, p, @ptrCast(&g_tree_buf[0]), @intCast(g_tree_buf.len));
     if (n <= 0) return c.JS_NewStringLen(ctx, "", 0);
     return c.JS_NewStringLen(ctx, @ptrCast(&g_tree_buf[0]), @intCast(n));
 }
@@ -3228,7 +3228,7 @@ fn zfAttrs(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSV
     _ = this_val;
     if (argc < 1 or g_doc == null) return c.JS_NewStringLen(ctx, "", 0);
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewStringLen(ctx, "", 0);
-    const n = zf.zigfly_node_attrs_dump(g_doc, p, @ptrCast(&g_tree_buf[0]), @intCast(g_tree_buf.len));
+    const n = zf.fun_node_attrs_dump(g_doc, p, @ptrCast(&g_tree_buf[0]), @intCast(g_tree_buf.len));
     if (n <= 0) return c.JS_NewStringLen(ctx, "", 0);
     return c.JS_NewStringLen(ctx, @ptrCast(&g_tree_buf[0]), @intCast(n));
 }
@@ -3238,7 +3238,7 @@ fn zfChildCount(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]
     _ = this_val;
     if (argc < 1 or g_doc == null) return c.JS_NewInt32(ctx, 0);
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
-    return c.JS_NewInt32(ctx, zf.zigfly_node_child_count(g_doc, p));
+    return c.JS_NewInt32(ctx, zf.fun_node_child_count(g_doc, p));
 }
 
 fn zfChildAt2(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
@@ -3247,7 +3247,7 @@ fn zfChildAt2(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewFloat64(ctx, 0);
     var idx: i32 = 0;
     if (c.JS_ToInt32(ctx, &idx, argv[1]) != 0) return c.JS_NewFloat64(ctx, 0);
-    const child = zf.zigfly_node_child_at2(g_doc, p, idx);
+    const child = zf.fun_node_child_at2(g_doc, p, idx);
     return c.JS_NewFloat64(ctx, @floatFromInt(child));
 }
 

@@ -1,6 +1,6 @@
 const std = @import("std");
 
-// Zigfly 构建入口。
+// fun 构建入口。
 //
 // 现状（2026-12-19）：
 //   - 外壳层（src/shell）与它的单测在这里；
@@ -222,7 +222,7 @@ pub fn build(b: *std.Build) void {
         .linkage = .static,
     });
 
-    // ② 适配层 + 纯 C 驱动探针：证明 zigfly/canvas.h 这套 C ABI 能被非 C++ 代码直接调用
+    // ② 适配层 + 纯 C 驱动探针：证明 fun/canvas.h 这套 C ABI 能被非 C++ 代码直接调用
     const adapter_mod = b.createModule(.{
         .target = target,
         .optimize = optimize,
@@ -434,7 +434,7 @@ pub fn build(b: *std.Build) void {
     // --- T7-E A 级：DOM 桥（JS 建树 -> litehtml 树 -> 出字）---
     // Zig 0.17 没有 @cImport 了，canvas.h 只能走 translate-c 出一个具名模块。
     const canvas_tc = b.addTranslateC(.{
-        .root_source_file = b.path("include/zigfly/canvas.h"),
+        .root_source_file = b.path("include/fun/canvas.h"),
         .target = target,
         .optimize = optimize,
     });

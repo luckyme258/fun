@@ -44,7 +44,7 @@ fn recordCStr(s: [*c]const u8) void {
 // ---------------------------------------------------------------------------
 // 宿主回调
 // ---------------------------------------------------------------------------
-fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.zigfly_font_desc, out: [*c]zf.zigfly_font_metrics) callconv(.c) usize {
+fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.fun_font_desc, out: [*c]zf.fun_font_metrics) callconv(.c) usize {
     _ = user;
     var size: f32 = 16;
     if (desc != null and desc.*.size > 0) size = desc.*.size;
@@ -81,7 +81,7 @@ fn cbTextWidth(user: ?*anyopaque, text: [*c]const u8, font: usize) callconv(.c) 
     return n * 8;
 }
 
-fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.zigfly_color, pos: zf.zigfly_rect, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.fun_color, pos: zf.fun_rect, clip: [*c]const zf.fun_clip) callconv(.c) void {
     _ = user;
     _ = font;
     _ = color;
@@ -117,7 +117,7 @@ fn dumpException(ctx: ?*c.JSContext, label: []const u8) void {
 
 pub fn main() !void {
     // 1. 宿主 + 画布 + 空文档
-    var host = std.mem.zeroes(zf.zigfly_host);
+    var host = std.mem.zeroes(zf.fun_host);
     host.create_font = &cbCreateFont;
     host.delete_font = &cbDeleteFont;
     host.text_width = &cbTextWidth;
@@ -126,21 +126,21 @@ pub fn main() !void {
     host.get_default_font_size = &cbDefaultFontSize;
     host.get_default_font_name = &cbDefaultFontName;
 
-    const canvas = zf.zigfly_canvas_create(&host);
+    const canvas = zf.fun_canvas_create(&host);
     if (canvas == null) {
         std.debug.print("canvas create failed\n", .{});
         return error.NoCanvas;
     }
-    defer zf.zigfly_canvas_destroy(canvas);
-    zf.zigfly_canvas_set_viewport(canvas, 800, 600);
+    defer zf.fun_canvas_destroy(canvas);
+    zf.fun_canvas_set_viewport(canvas, 800, 600);
 
     const html = "<html><head><title>t7e</title></head><body></body></html>";
-    const doc = zf.zigfly_doc_create(canvas, html.ptr, @intCast(html.len));
+    const doc = zf.fun_doc_create(canvas, html.ptr, @intCast(html.len));
     if (doc == null) {
         std.debug.print("doc create failed\n", .{});
         return error.NoDoc;
     }
-    defer zf.zigfly_doc_destroy(doc);
+    defer zf.fun_doc_destroy(doc);
 
     // 2. JS 引擎 + 桥
     const rt = c.JS_NewRuntime();
@@ -178,9 +178,9 @@ pub fn main() !void {
     std.debug.print("script ok, body text length = {d}\n", .{rc});
 
     // 4. 排版 + 绘制（绘制过程中宿主会收到 draw_text）
-    const page_h = zf.zigfly_doc_render(doc, 800);
+    const page_h = zf.fun_doc_render(doc, 800);
     std.debug.print("page height = {d}\n", .{@as(i32, @intFromFloat(page_h))});
-    zf.zigfly_doc_draw(doc, 0, 0, null);
+    zf.fun_doc_draw(doc, 0, 0, null);
 
     // 5. 对账：有没有收到 "Hello"
     std.debug.print("draw_text count = {d}\n", .{g_text_n});

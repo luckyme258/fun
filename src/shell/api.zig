@@ -1,4 +1,4 @@
-//! Zigfly 外壳契约层：外壳（UI/渲染）与内核（litehtml 文档 + QuickJS）之间唯一的公共面。
+//! fun 外壳契约层：外壳（UI/渲染）与内核（litehtml 文档 + QuickJS）之间唯一的公共面。
 //!
 //! 来源：移植自 QuickShark `zig/src/api.zig`（E:\codes\QuickShark，提交 fb1be4d）。
 //! 原始设计意图（照抄它的规矩，因为它们是对的）：
@@ -9,7 +9,7 @@
 //!
 //! 与上游的差异（逐条可核对）：
 //!   - `Command.switch_profile` 删除：那是 WebView2「一个进程只认一个 user data
-//!     目录」的补丁接口，Zigfly 自己管 profile 目录，不需要换进程。
+//!     目录」的补丁接口，fun 自己管 profile 目录，不需要换进程。
 //!   - `TabState.crashed` 改名为 `failed`：我们没有渲染子进程，崩的是文档加载/脚本。
 //!   - `TabState.discarded` 保留但语义改成「标签存在、文档已卸载」。
 //!   - 新增 `Command.scroll` / `hit_test`？没有——事件分发属于 T6，契约等 T6 再扩。

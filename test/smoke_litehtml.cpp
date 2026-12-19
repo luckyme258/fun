@@ -124,10 +124,10 @@ class stub_container : public document_container
 };
 
 static const char* kHtml = R"HTML(<!DOCTYPE html>
-<html><head><title>zigfly probe</title></head>
+<html><head><title>fun probe</title></head>
 <body style="margin:0;background:#101014;color:#e6e6e6;font-size:16px">
   <div style="padding:16px">
-    <h1 style="font-size:28px;margin:0 0 12px 0">Zigfly 渲染探针</h1>
+    <h1 style="font-size:28px;margin:0 0 12px 0">fun 渲染探针</h1>
     <p style="margin:0 0 12px 0">这一行用来验证 <b>粗体</b>、<i>斜体</i> 和中文换行是否被 litehtml 正确排版。</p>
     <div style="background:#1e1e26;border:2px solid #3a6df0;border-radius:8px;padding:12px;margin:0 0 12px 0">
       圆角 + 边框 + 内边距的盒子

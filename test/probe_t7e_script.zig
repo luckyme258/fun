@@ -20,7 +20,7 @@ var g_txt_n: usize = 0;
 var g_txt: [64][64]u8 = undefined;
 var g_txt_len: [64]usize = undefined;
 
-fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.zigfly_font_desc, out: [*c]zf.zigfly_font_metrics) callconv(.c) usize {
+fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.fun_font_desc, out: [*c]zf.fun_font_metrics) callconv(.c) usize {
     _ = user;
     var size: f32 = 16;
     if (desc != null and desc.*.size > 0) size = desc.*.size;
@@ -56,7 +56,7 @@ fn cbTextWidth(user: ?*anyopaque, text: [*c]const u8, font: usize) callconv(.c) 
     return n * 8;
 }
 
-fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.zigfly_color, pos: zf.zigfly_rect, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.fun_color, pos: zf.fun_rect, clip: [*c]const zf.fun_clip) callconv(.c) void {
     _ = user;
     _ = font;
     _ = color;
@@ -73,14 +73,14 @@ fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.zigf
     g_txt_n += 1;
 }
 
-fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, color: zf.zigfly_color, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, color: zf.fun_color, clip: [*c]const zf.fun_clip) callconv(.c) void {
     _ = user;
     _ = layer;
     _ = color;
     _ = clip;
 }
 
-fn cbBorders(user: ?*anyopaque, borders: [*c]const zf.zigfly_borders, pos: zf.zigfly_rect, is_root: i32, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbBorders(user: ?*anyopaque, borders: [*c]const zf.fun_borders, pos: zf.fun_rect, is_root: i32, clip: [*c]const zf.fun_clip) callconv(.c) void {
     _ = user;
     _ = borders;
     _ = pos;
@@ -125,7 +125,7 @@ fn leadInt(s: []const u8) i32 {
 }
 
 pub fn main() !void {
-    var host = std.mem.zeroes(zf.zigfly_host);
+    var host = std.mem.zeroes(zf.fun_host);
     host.create_font = &cbCreateFont;
     host.delete_font = &cbDeleteFont;
     host.text_width = &cbTextWidth;
@@ -136,10 +136,10 @@ pub fn main() !void {
     host.get_default_font_size = &cbDefaultFontSize;
     host.get_default_font_name = &cbDefaultFontName;
 
-    const canvas = zf.zigfly_canvas_create(&host);
+    const canvas = zf.fun_canvas_create(&host);
     if (canvas == null) return error.NoCanvas;
-    defer zf.zigfly_canvas_destroy(canvas);
-    zf.zigfly_canvas_set_viewport(canvas, 800, 600);
+    defer zf.fun_canvas_destroy(canvas);
+    zf.fun_canvas_set_viewport(canvas, 800, 600);
 
     const html =
         \\<html><head><title>t7e-script</title></head><body>
@@ -158,8 +158,8 @@ pub fn main() !void {
         \\<script src="skip-me.js"></script>
         \\</body></html>
     ;
-    const doc = zf.zigfly_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.NoDoc;
-    defer zf.zigfly_doc_destroy(doc);
+    const doc = zf.fun_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.NoDoc;
+    defer zf.fun_doc_destroy(doc);
 
     var sc = script_mod.Script.init(doc);
     defer sc.deinit();
@@ -180,7 +180,7 @@ pub fn main() !void {
     }
 
     // 2. 初始树镜像：JS 侧必须看得见 litehtml 已经解析出来的 #pre
-    const pre_native: usize = zf.zigfly_node_find(doc, zf.zigfly_doc_root(doc), "div", 0);
+    const pre_native: usize = zf.fun_node_find(doc, zf.fun_doc_root(doc), "div", 0);
     const pre_js = sc.evalStr("(function(){ var p = document.getElementById('pre'); return p ? (p.className + '|' + p.textContent + '|' + p.__p) : '#none'; })()", &buf);
     std.debug.print("initial #pre: litehtml={d} js='{s}'\n", .{ pre_native, pre_js });
     if (pre_native == 0) {
@@ -197,8 +197,8 @@ pub fn main() !void {
     }
 
     // 3. 镜像节点上的改动必须进 litehtml 树并重新出字（'hooked' + 'new'）
-    _ = zf.zigfly_doc_render(doc, 800);
-    zf.zigfly_doc_draw(doc, 0, 0, null);
+    _ = zf.fun_doc_render(doc, 800);
+    zf.fun_doc_draw(doc, 0, 0, null);
     std.debug.print("draw_text = {d}\n", .{g_txt_n});
     dumpTexts();
     if (!sawText("hooked")) {
@@ -250,7 +250,7 @@ pub fn main() !void {
 
     // 7. 树的规模对账：JS 侧 body 的子节点数要等于 litehtml 侧（含文本段）
     const kids = sc.evalInt("document.body.children.length");
-    const native_kids: i32 = zf.zigfly_node_child_count(doc, zf.zigfly_node_find(doc, zf.zigfly_doc_root(doc), "body", 0));
+    const native_kids: i32 = zf.fun_node_child_count(doc, zf.fun_node_find(doc, zf.fun_doc_root(doc), "body", 0));
     std.debug.print("body kids: js={d} litehtml={d}\n", .{ kids, native_kids });
     if (kids != native_kids) {
         std.debug.print("T7-E script: FAIL (mirrored child count mismatch)\n", .{});

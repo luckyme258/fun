@@ -8,7 +8,7 @@
 // 用法：probe_site.exe <html 路径> [视口宽 默认 1280] [输出 bmp 路径]
 //
 // 构建：zig build t7site -Drelease
-#include "zigfly/canvas.h"
+#include "fun/canvas.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -63,7 +63,7 @@ static void put_snip(const char* text)
 // ---------------------------------------------------------------------------
 // GDI 小工具
 // ---------------------------------------------------------------------------
-static void gdi_fill(float x, float y, float w, float h, zigfly_color c)
+static void gdi_fill(float x, float y, float w, float h, fun_color c)
 {
     if (!g_draw_on || w <= 0 || h <= 0) return;
     HBRUSH br = CreateSolidBrush(RGB(c.r, c.g, c.b));
@@ -74,7 +74,7 @@ static void gdi_fill(float x, float y, float w, float h, zigfly_color c)
     DeleteObject(br);
 }
 
-static void gdi_clip(const zigfly_clip* clip)
+static void gdi_clip(const fun_clip* clip)
 {
     if (!g_draw_on) return;
     SelectClipRgn(g_dc, NULL);
@@ -113,7 +113,7 @@ static HFONT gdi_font(uintptr_t id)
 // ---------------------------------------------------------------------------
 // host 回调
 // ---------------------------------------------------------------------------
-static uintptr_t h_create_font(void* user, const zigfly_font_desc* desc, zigfly_font_metrics* m)
+static uintptr_t h_create_font(void* user, const fun_font_desc* desc, fun_font_metrics* m)
 {
     (void)user;
     float s = desc ? desc->size : 16.0f;
@@ -133,8 +133,8 @@ static uintptr_t h_create_font(void* user, const zigfly_font_desc* desc, zigfly_
     return (uintptr_t)g_fonts;
 }
 
-static void h_draw_text(void* user, const char* text, uintptr_t font, zigfly_color color,
-                        zigfly_rect pos, const zigfly_clip* clip)
+static void h_draw_text(void* user, const char* text, uintptr_t font, fun_color color,
+                        fun_rect pos, const fun_clip* clip)
 {
     (void)user;
     g_text++;
@@ -161,7 +161,7 @@ static void h_draw_text(void* user, const char* text, uintptr_t font, zigfly_col
     free(w);
 }
 
-static void h_draw_list_marker(void* user, const zigfly_list_marker* mk, const zigfly_clip* clip)
+static void h_draw_list_marker(void* user, const fun_list_marker* mk, const fun_clip* clip)
 {
     (void)user;
     g_marker++;
@@ -170,8 +170,8 @@ static void h_draw_list_marker(void* user, const zigfly_list_marker* mk, const z
     gdi_fill((float)mk->pos.x, (float)mk->pos.y, (float)mk->pos.w, (float)mk->pos.h, mk->color);
 }
 
-static void h_draw_borders(void* user, const zigfly_borders* b, zigfly_rect pos, int32_t is_root,
-                           const zigfly_clip* clip)
+static void h_draw_borders(void* user, const fun_borders* b, fun_rect pos, int32_t is_root,
+                           const fun_clip* clip)
 {
     (void)user; (void)is_root;
     g_border++;
@@ -189,7 +189,7 @@ static void h_draw_borders(void* user, const zigfly_borders* b, zigfly_rect pos,
         gdi_fill(x + w - b->right.width, y, b->right.width, h, b->right.color);
 }
 
-static void h_draw_solid_fill(void* user, const zigfly_bg_layer* l, zigfly_color c, const zigfly_clip* clip)
+static void h_draw_solid_fill(void* user, const fun_bg_layer* l, fun_color c, const fun_clip* clip)
 {
     (void)user;
     g_fill++;
@@ -200,20 +200,20 @@ static void h_draw_solid_fill(void* user, const zigfly_bg_layer* l, zigfly_color
              (float)l->border_box.w, (float)l->border_box.h, c);
 }
 
-static void h_draw_gradient(void* user, const zigfly_bg_layer* l, const zigfly_gradient* g, const zigfly_clip* clip)
+static void h_draw_gradient(void* user, const fun_bg_layer* l, const fun_gradient* g, const fun_clip* clip)
 {
     (void)user;
     g_grad++;
     if (!l) return;
     if (l->border_box.y + l->border_box.h > g_max_y) g_max_y = l->border_box.y + l->border_box.h;
     gdi_clip(clip);
-    zigfly_color c = { 200, 200, 200, 255 };
+    fun_color c = { 200, 200, 200, 255 };
     if (g && g->stop_count > 0 && g->stops) c = g->stops[0].color;
     gdi_fill((float)l->border_box.x, (float)l->border_box.y,
              (float)l->border_box.w, (float)l->border_box.h, c);
 }
 
-static void h_draw_image(void* user, const zigfly_bg_layer* l, uintptr_t image_id, const zigfly_clip* clip)
+static void h_draw_image(void* user, const fun_bg_layer* l, uintptr_t image_id, const fun_clip* clip)
 {
     (void)user;
     g_image++;
@@ -222,12 +222,12 @@ static void h_draw_image(void* user, const zigfly_bg_layer* l, uintptr_t image_i
     if (l->border_box.y + l->border_box.h > g_max_y) g_max_y = l->border_box.y + l->border_box.h;
     if (!g_draw_on) return;
     gdi_clip(clip);
-    zigfly_color ph = { 222, 222, 226, 255 };
+    fun_color ph = { 222, 222, 226, 255 };
     gdi_fill((float)l->border_box.x, (float)l->border_box.y,
              (float)l->border_box.w, (float)l->border_box.h, ph);
 }
 
-static void h_draw_combo(void* user, zigfly_rect pos, zigfly_color c, const zigfly_clip* clip)
+static void h_draw_combo(void* user, fun_rect pos, fun_color c, const fun_clip* clip)
 {
     (void)user;
     g_combo++;
@@ -235,7 +235,7 @@ static void h_draw_combo(void* user, zigfly_rect pos, zigfly_color c, const zigf
     gdi_fill((float)pos.x, (float)pos.y, (float)pos.w, (float)pos.h, c);
 }
 
-static void h_draw_check(void* user, zigfly_rect pos, zigfly_color c, const zigfly_clip* clip)
+static void h_draw_check(void* user, fun_rect pos, fun_color c, const fun_clip* clip)
 {
     (void)user;
     g_check++;
@@ -312,7 +312,7 @@ int main(int argc, char** argv)
     printf("html bytes      : %ld (%.1f KB)\n", len, (double)len / 1024.0);
     printf("viewport        : %d x 900\n", vw);
 
-    zigfly_host host;
+    fun_host host;
     memset(&host, 0, sizeof(host));
     host.create_font          = h_create_font;
     host.draw_text            = h_draw_text;
@@ -324,21 +324,21 @@ int main(int argc, char** argv)
     host.draw_combobox_marker = h_draw_combo;
     host.draw_checkbox_marker = h_draw_check;
 
-    void* canvas = zigfly_canvas_create(&host);
+    void* canvas = fun_canvas_create(&host);
     if (!canvas) { printf("FAIL: canvas_create\n"); return 1; }
-    zigfly_canvas_set_viewport(canvas, vw, 900);
+    fun_canvas_set_viewport(canvas, vw, 900);
 
     double t0 = now_ms();
-    void* doc = zigfly_doc_create(canvas, html, (int32_t)len);
+    void* doc = fun_doc_create(canvas, html, (int32_t)len);
     double t1 = now_ms();
     if (!doc) { printf("FAIL: doc_create\n"); return 1; }
 
     double t2 = now_ms();
-    float h = zigfly_doc_render(doc, vw);
+    float h = fun_doc_render(doc, vw);
     double t3 = now_ms();
 
     double t4 = now_ms();
-    zigfly_doc_draw(doc, 0, 0, NULL); // 第一遍只数指令，不出图
+    fun_doc_draw(doc, 0, 0, NULL); // 第一遍只数指令，不出图
     double t5 = now_ms();
 
     printf("--- timing (ms) ---\n");
@@ -393,7 +393,7 @@ int main(int argc, char** argv)
             DeleteObject(wb);
 
             g_draw_on = 1;
-            zigfly_doc_draw(doc, 0, 0, NULL);
+            fun_doc_draw(doc, 0, 0, NULL);
             g_draw_on = 0;
             GdiFlush();
 
@@ -409,8 +409,8 @@ int main(int argc, char** argv)
         DeleteDC(g_dc);
     }
 
-    zigfly_doc_destroy(doc);
-    zigfly_canvas_destroy(canvas);
+    fun_doc_destroy(doc);
+    fun_canvas_destroy(canvas);
     free(html);
     return 0;
 }

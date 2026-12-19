@@ -9,10 +9,10 @@
 //   重建 p95 > 50 ms  → 薄绑定路线放弃，必须走真正可变 DOM（libdom + 自写 layout）
 //
 // 计时段划分（与适配层一一对应）：
-//   create  = zigfly_doc_create  → document::createFromString（gumbo 解析 + CSS 解析 + 建元素树）
-//   render  = zigfly_doc_render  → document::render（样式计算 + 块/行盒排版）
-//   draw    = zigfly_doc_draw    → 遍历树、逐节点回调宿主（此处宿主只计数，不含 D3D11 提交）
-//   destroy = zigfly_doc_destroy → 释放整棵树
+//   create  = fun_doc_create  → document::createFromString（gumbo 解析 + CSS 解析 + 建元素树）
+//   render  = fun_doc_render  → document::render（样式计算 + 块/行盒排版）
+//   draw    = fun_doc_draw    → 遍历树、逐节点回调宿主（此处宿主只计数，不含 D3D11 提交）
+//   destroy = fun_doc_destroy → 释放整棵树
 //
 // 注意：draw 段只反映 litehtml 的树遍历开销，真实管线还要加 T6 脏区提交 + D3D11，
 //       那部分与页面结构无关（取决于图元数量），所以不并进这里，单独核算。
@@ -20,7 +20,7 @@
 // 构建：zig build t7c             （Debug，最悲观）
 //       zig build t7c -Drelease   （ReleaseSmall，接近出货形态）
 
-#include "zigfly/canvas.h"
+#include "fun/canvas.h"
 
 #include <windows.h>
 
@@ -146,7 +146,7 @@ static void sb_free(sbuf* b)
 // ---------------------------------------------------------------------------
 static int g_text, g_solid, g_border, g_marker, g_gradient, g_image, g_fonts;
 
-static uintptr_t host_create_font(void* user, const zigfly_font_desc* d, zigfly_font_metrics* m)
+static uintptr_t host_create_font(void* user, const fun_font_desc* d, fun_font_metrics* m)
 {
     (void)user;
     g_fonts++;
@@ -181,34 +181,34 @@ static float host_text_width(void* user, const char* text, uintptr_t font)
     return (float)n * 8.0f;
 }
 
-static void host_draw_text(void* user, const char* text, uintptr_t font, zigfly_color color, zigfly_rect pos,
-                           const zigfly_clip* clip)
+static void host_draw_text(void* user, const char* text, uintptr_t font, fun_color color, fun_rect pos,
+                           const fun_clip* clip)
 {
     (void)user; (void)text; (void)font; (void)color; (void)pos; (void)clip;
     g_text++;
 }
 
-static void host_draw_list_marker(void* user, const zigfly_list_marker* m, const zigfly_clip* clip)
+static void host_draw_list_marker(void* user, const fun_list_marker* m, const fun_clip* clip)
 {
     (void)user; (void)m; (void)clip;
     g_marker++;
 }
 
-static void host_draw_borders(void* user, const zigfly_borders* b, zigfly_rect pos, int32_t is_root,
-                              const zigfly_clip* clip)
+static void host_draw_borders(void* user, const fun_borders* b, fun_rect pos, int32_t is_root,
+                              const fun_clip* clip)
 {
     (void)user; (void)b; (void)pos; (void)is_root; (void)clip;
     g_border++;
 }
 
-static void host_draw_solid_fill(void* user, const zigfly_bg_layer* l, zigfly_color c, const zigfly_clip* clip)
+static void host_draw_solid_fill(void* user, const fun_bg_layer* l, fun_color c, const fun_clip* clip)
 {
     (void)user; (void)l; (void)c; (void)clip;
     g_solid++;
 }
 
-static void host_draw_gradient(void* user, const zigfly_bg_layer* l, const zigfly_gradient* g,
-                               const zigfly_clip* clip)
+static void host_draw_gradient(void* user, const fun_bg_layer* l, const fun_gradient* g,
+                               const fun_clip* clip)
 {
     (void)user; (void)l; (void)g; (void)clip;
     g_gradient++;
@@ -227,18 +227,18 @@ static void host_get_image_size(void* user, uintptr_t id, int32_t* w, int32_t* h
     *h = 0;
 }
 
-static void host_draw_image(void* user, const zigfly_bg_layer* l, uintptr_t id, const zigfly_clip* clip)
+static void host_draw_image(void* user, const fun_bg_layer* l, uintptr_t id, const fun_clip* clip)
 {
     (void)user; (void)l; (void)id; (void)clip;
     g_image++;
 }
 
-static void host_draw_combo(void* user, zigfly_rect pos, zigfly_color c, const zigfly_clip* clip)
+static void host_draw_combo(void* user, fun_rect pos, fun_color c, const fun_clip* clip)
 {
     (void)user; (void)pos; (void)c; (void)clip;
 }
 
-static void host_draw_check(void* user, zigfly_rect pos, zigfly_color c, const zigfly_clip* clip)
+static void host_draw_check(void* user, fun_rect pos, fun_color c, const fun_clip* clip)
 {
     (void)user; (void)pos; (void)c; (void)clip;
 }
@@ -330,7 +330,7 @@ static int32_t host_create_element(void* user, const char* tag, const char* cons
     return 0;
 }
 
-static void host_init(zigfly_host* h)
+static void host_init(fun_host* h)
 {
     memset(h, 0, sizeof(*h));
     h->create_font           = host_create_font;
@@ -444,16 +444,16 @@ static void run_case(const char* label, int blocks, int iters)
 
     printf("\n== %s · %d 个块 · HTML %.1f KB · 视口 1280x800 ==\n", label, blocks, (double)page.n / 1024.0);
 
-    zigfly_host host;
+    fun_host host;
     host_init(&host);
-    void* canvas = zigfly_canvas_create(&host);
+    void* canvas = fun_canvas_create(&host);
     if (!canvas)
     {
         printf("    FAIL: canvas_create\n");
         sb_free(&page);
         return;
     }
-    zigfly_canvas_set_viewport(canvas, 1280, 800);
+    fun_canvas_set_viewport(canvas, 1280, 800);
 
     samples s_create, s_render, s_draw, s_destroy, s_total;
 
@@ -470,15 +470,15 @@ static void run_case(const char* label, int blocks, int iters)
     for (int i = 0; i <= iters; i++)
     {
         double t0 = now_s();
-        void*  doc = zigfly_doc_create(canvas, page.p, (int32_t)page.n);
+        void*  doc = fun_doc_create(canvas, page.p, (int32_t)page.n);
         double t1 = now_s();
         if (!doc) break;
-        float h = zigfly_doc_render(doc, 1280);
+        float h = fun_doc_render(doc, 1280);
         double t2 = now_s();
         g_text = g_solid = g_border = g_marker = g_gradient = g_image = g_fonts = 0;
-        zigfly_doc_draw(doc, 0, 0, NULL);
+        fun_doc_draw(doc, 0, 0, NULL);
         double t3 = now_s();
-        zigfly_doc_destroy(doc);
+        fun_doc_destroy(doc);
         double t4 = now_s();
 
         if (i == 0)
@@ -514,28 +514,28 @@ static void run_case(const char* label, int blocks, int iters)
 
     // 附加：同一文档反复 render（= 不改树、只重排），看排版本身占多少
     {
-        void* doc = zigfly_doc_create(canvas, page.p, (int32_t)page.n);
+        void* doc = fun_doc_create(canvas, page.p, (int32_t)page.n);
         if (doc)
         {
             samples s_relayout;
             memset(&s_relayout, 0, sizeof(s_relayout));
             for (int i = 0; i < 20; i++)
             {
-                zigfly_doc_render(doc, 1280); // 预热
+                fun_doc_render(doc, 1280); // 预热
             }
             for (int i = 0; i < 20; i++)
             {
                 double a = now_s();
-                zigfly_doc_render(doc, 1280);
+                fun_doc_render(doc, 1280);
                 s_add(&s_relayout, now_s() - a);
             }
             stat srl = s_stat(&s_relayout);
             printf("    （参照）仅重排 render p50 %.3f ms / p95 %.3f ms\n", srl.p50 * 1000.0, srl.p95 * 1000.0);
-            zigfly_doc_destroy(doc);
+            fun_doc_destroy(doc);
         }
     }
 
-    zigfly_canvas_destroy(canvas);
+    fun_canvas_destroy(canvas);
     sb_free(&page);
 }
 

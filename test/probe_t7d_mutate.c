@@ -6,10 +6,10 @@
 //   **改完树，render 真的会按新树排版**。这一条没验过，本探针就验它。
 //
 // 四组用例：
-//   ① 改文本   zigfly_node_set_html(p, 新文字, replace=1)      → textContent
-//   ② 改样式   zigfly_node_set_attr(p, "style", ...)           → 属性变化
-//   ③ 追加     zigfly_node_set_html(div, 新段落, replace=0)     → appendChild
-//   ④ 清空     zigfly_node_set_html(div, "", replace=1)         → removeChild / innerHTML=""
+//   ① 改文本   fun_node_set_html(p, 新文字, replace=1)      → textContent
+//   ② 改样式   fun_node_set_attr(p, "style", ...)           → 属性变化
+//   ③ 追加     fun_node_set_html(div, 新段落, replace=0)     → appendChild
+//   ④ 清空     fun_node_set_html(div, "", replace=1)         → removeChild / innerHTML=""
 //
 // 每组都验三件事，全部用数字，不靠看：
 //   a. 页高变了没有（改动方不影响高度就不该变）
@@ -23,7 +23,7 @@
 // 构建：zig build t7d             （Debug）
 //       zig build t7d -Drelease   （ReleaseSmall，看真实重排成本）
 
-#include "zigfly/canvas.h"
+#include "fun/canvas.h"
 
 #include <windows.h>
 
@@ -110,7 +110,7 @@ static void rec_push(int kind, float x, float y, float w, float h, uint32_t sig)
 // ---------------------------------------------------------------------------
 static int g_fonts;
 
-static uintptr_t host_create_font(void* user, const zigfly_font_desc* d, zigfly_font_metrics* m)
+static uintptr_t host_create_font(void* user, const fun_font_desc* d, fun_font_metrics* m)
 {
     (void)user;
     g_fonts++;
@@ -144,22 +144,22 @@ static float host_text_width(void* user, const char* text, uintptr_t font)
     return (float)n * 8.0f;
 }
 
-static void host_draw_text(void* user, const char* text, uintptr_t font, zigfly_color color, zigfly_rect pos,
-                           const zigfly_clip* clip)
+static void host_draw_text(void* user, const char* text, uintptr_t font, fun_color color, fun_rect pos,
+                           const fun_clip* clip)
 {
     (void)user; (void)font; (void)color; (void)clip;
     rec_push(K_TEXT, (float)pos.x, (float)pos.y, (float)pos.w, (float)pos.h, fnv1a(text));
     if (g_ncmd > 0) strncpy(g_cmd[g_ncmd - 1].txt, text, sizeof(g_cmd[0].txt) - 1);
 }
 
-static void host_draw_list_marker(void* user, const zigfly_list_marker* m, const zigfly_clip* clip)
+static void host_draw_list_marker(void* user, const fun_list_marker* m, const fun_clip* clip)
 {
     (void)user; (void)clip;
     rec_push(K_MARKER, (float)m->pos.x, (float)m->pos.y, (float)m->pos.w, (float)m->pos.h, 0);
 }
 
-static void host_draw_borders(void* user, const zigfly_borders* b, zigfly_rect pos, int32_t is_root,
-                              const zigfly_clip* clip)
+static void host_draw_borders(void* user, const fun_borders* b, fun_rect pos, int32_t is_root,
+                              const fun_clip* clip)
 {
     (void)user; (void)is_root; (void)clip;
     uint32_t sig = ((uint32_t)b->top.color.r << 24) | ((uint32_t)b->top.color.g << 16) |
@@ -167,7 +167,7 @@ static void host_draw_borders(void* user, const zigfly_borders* b, zigfly_rect p
     rec_push(K_BORDER, (float)pos.x, (float)pos.y, (float)pos.w, (float)pos.h, sig);
 }
 
-static void host_draw_solid_fill(void* user, const zigfly_bg_layer* l, zigfly_color c, const zigfly_clip* clip)
+static void host_draw_solid_fill(void* user, const fun_bg_layer* l, fun_color c, const fun_clip* clip)
 {
     (void)user; (void)clip;
     uint32_t sig = ((uint32_t)c.r << 24) | ((uint32_t)c.g << 16) | ((uint32_t)c.b << 8) | (uint32_t)c.a;
@@ -175,8 +175,8 @@ static void host_draw_solid_fill(void* user, const zigfly_bg_layer* l, zigfly_co
              sig);
 }
 
-static void host_draw_gradient(void* user, const zigfly_bg_layer* l, const zigfly_gradient* g,
-                               const zigfly_clip* clip)
+static void host_draw_gradient(void* user, const fun_bg_layer* l, const fun_gradient* g,
+                               const fun_clip* clip)
 {
     (void)user; (void)g; (void)clip;
     rec_push(K_GRAD, (float)l->border_box.x, (float)l->border_box.y, (float)l->border_box.w,
@@ -196,19 +196,19 @@ static void host_get_image_size(void* user, uintptr_t id, int32_t* w, int32_t* h
     *h = 0;
 }
 
-static void host_draw_image(void* user, const zigfly_bg_layer* l, uintptr_t id, const zigfly_clip* clip)
+static void host_draw_image(void* user, const fun_bg_layer* l, uintptr_t id, const fun_clip* clip)
 {
     (void)user; (void)id; (void)clip;
     rec_push(K_IMAGE, (float)l->border_box.x, (float)l->border_box.y, (float)l->border_box.w,
              (float)l->border_box.h, 0);
 }
 
-static void host_draw_combo(void* user, zigfly_rect pos, zigfly_color c, const zigfly_clip* clip)
+static void host_draw_combo(void* user, fun_rect pos, fun_color c, const fun_clip* clip)
 {
     (void)user; (void)pos; (void)c; (void)clip;
 }
 
-static void host_draw_check(void* user, zigfly_rect pos, zigfly_color c, const zigfly_clip* clip)
+static void host_draw_check(void* user, fun_rect pos, fun_color c, const fun_clip* clip)
 {
     (void)user; (void)pos; (void)c; (void)clip;
 }
@@ -300,7 +300,7 @@ static int32_t host_create_element(void* user, const char* tag, const char* cons
     return 0;
 }
 
-static void host_init(zigfly_host* h)
+static void host_init(fun_host* h)
 {
     memset(h, 0, sizeof(*h));
     h->create_font           = host_create_font;
@@ -338,11 +338,11 @@ static void host_init(zigfly_host* h)
 static void snapshot(void* doc, snap* out)
 {
     g_ncmd  = 0;
-    out->height = zigfly_doc_render(doc, 800);
-    zigfly_doc_draw(doc, 0, 0, NULL);
+    out->height = fun_doc_render(doc, 800);
+    fun_doc_draw(doc, 0, 0, NULL);
     out->n   = g_ncmd < MAX_CMD ? g_ncmd : MAX_CMD;
     memcpy(out->c, g_cmd, sizeof(cmd) * (size_t)out->n);
-    out->gen = zigfly_doc_layout_generation(doc);
+    out->gen = fun_doc_layout_generation(doc);
 }
 
 // 分段测：重排 / 全页绘制（无裁剪）/ 视口裁剪绘制，三者分开计时。
@@ -351,18 +351,18 @@ static void measure(void* doc, snap* out, double* t_render, double* t_draw_full,
 {
     g_ncmd = 0;
     double a = now_ms();
-    out->height = zigfly_doc_render(doc, 800);
+    out->height = fun_doc_render(doc, 800);
     double b = now_ms();
-    zigfly_doc_draw(doc, 0, 0, NULL);
+    fun_doc_draw(doc, 0, 0, NULL);
     double c = now_ms();
 
     out->n = g_ncmd < MAX_CMD ? g_ncmd : MAX_CMD;
     memcpy(out->c, g_cmd, sizeof(cmd) * (size_t)out->n);
-    out->gen = zigfly_doc_layout_generation(doc);
+    out->gen = fun_doc_layout_generation(doc);
 
     g_ncmd = 0;
-    zigfly_rect clip = {0, 0, 800, 600};
-    zigfly_doc_draw(doc, 0, 0, &clip);
+    fun_rect clip = {0, 0, 800, 600};
+    fun_doc_draw(doc, 0, 0, &clip);
     double d = now_ms();
 
     if (t_render) *t_render = b - a;
@@ -550,18 +550,18 @@ int main(void)
 {
     QueryPerformanceFrequency(&g_freq);
 
-    zigfly_host host;
+    fun_host host;
     host_init(&host);
 
-    void* canvas = zigfly_canvas_create(&host);
+    void* canvas = fun_canvas_create(&host);
     if (!canvas)
     {
         printf("FAIL: canvas_create\n");
         return 1;
     }
-    zigfly_canvas_set_viewport(canvas, 800, 600);
+    fun_canvas_set_viewport(canvas, 800, 600);
 
-    void* doc = zigfly_doc_create(canvas, kHtml, 0);
+    void* doc = fun_doc_create(canvas, kHtml, 0);
     if (!doc)
     {
         printf("FAIL: doc_create\n");
@@ -577,13 +577,13 @@ int main(void)
 
     // ---------------- ① 改文本 ----------------
     {
-        printf("\n== ① 改文本：zigfly_node_set_html(p1, 新文字, replace=1) ==\n");
-        zigfly_node p1 = zigfly_node_find(doc, 0, "p", 0);
+        printf("\n== ① 改文本：fun_node_set_html(p1, 新文字, replace=1) ==\n");
+        fun_node p1 = fun_node_find(doc, 0, "p", 0);
         check("找到 p1", p1 != 0, NULL);
         if (p1)
         {
             double t0 = now_ms();
-            int32_t ok = zigfly_node_set_html(doc, p1, "ALPHA 改过的更长的文字内容 ABCDEFG", 1);
+            int32_t ok = fun_node_set_html(doc, p1, "ALPHA 改过的更长的文字内容 ABCDEFG", 1);
             double t1 = now_ms();
             snapshot(doc, &g_b);
             double t2 = now_ms();
@@ -605,25 +605,25 @@ int main(void)
 
     // ---------------- ② 改样式 ----------------
     {
-        printf("\n== ② 改样式：zigfly_node_set_attr(p2, \"style\", background 换成绿) ==\n");
-        zigfly_node p2 = zigfly_node_find(doc, 0, "p", 1);
+        printf("\n== ② 改样式：fun_node_set_attr(p2, \"style\", background 换成绿) ==\n");
+        fun_node p2 = fun_node_find(doc, 0, "p", 1);
         check("找到 p2", p2 != 0, NULL);
         if (p2)
         {
             char before[256] = {0};
-            zigfly_node_get_attr(doc, p2, "style", before, (int32_t)sizeof(before));
+            fun_node_get_attr(doc, p2, "style", before, (int32_t)sizeof(before));
             printf("    改前 style=\"%s\"\n", before);
 
             snapshot(doc, &g_a); // 以①之后的状态为新基线
 
             double t0 = now_ms();
-            int32_t ok = zigfly_node_set_attr(doc, p2, "style", "background:#00ff00");
+            int32_t ok = fun_node_set_attr(doc, p2, "style", "background:#00ff00");
             double t1 = now_ms();
             snapshot(doc, &g_b);
             double t2 = now_ms();
 
             char after[256] = {0};
-            zigfly_node_get_attr(doc, p2, "style", after, (int32_t)sizeof(after));
+            fun_node_get_attr(doc, p2, "style", after, (int32_t)sizeof(after));
             printf("    改后 style=\"%s\"\n", after);
             printf("    改属性 %.3f ms · 重排+绘制 %.3f ms · 页高 %.1f → %.1f px\n", t1 - t0, t2 - t1, g_a.height,
                    g_b.height);
@@ -643,26 +643,26 @@ int main(void)
 
     // ---------------- ③ 追加 ----------------
     {
-        printf("\n== ③ 追加：zigfly_node_set_html(tail, 两个新段落, replace=0) ==\n");
-        zigfly_node tail = zigfly_node_find(doc, 0, "div", 1);
+        printf("\n== ③ 追加：fun_node_set_html(tail, 两个新段落, replace=0) ==\n");
+        fun_node tail = fun_node_find(doc, 0, "div", 1);
         check("找到 tail div", tail != 0, NULL);
         if (tail)
         {
-            int32_t kids_before = zigfly_node_child_count(doc, tail);
+            int32_t kids_before = fun_node_child_count(doc, tail);
             snapshot(doc, &g_a);
             const uint32_t tail_sig = 0;
             (void)tail_sig;
             check("基线里能找到尾段文字", text_contains(&g_a, "TAIL"), NULL);
 
             double t0 = now_ms();
-            int32_t ok = zigfly_node_set_html(
+            int32_t ok = fun_node_set_html(
                 doc, tail,
                 "<p>APPENDED 新增段落一</p><p>APPENDED 新增段落二</p>", 0);
             double t1 = now_ms();
             snapshot(doc, &g_b);
             double t2 = now_ms();
 
-            int32_t kids_after = zigfly_node_child_count(doc, tail);
+            int32_t kids_after = fun_node_child_count(doc, tail);
             printf("    子节点 %d → %d · 改树 %.3f ms · 重排+绘制 %.3f ms · 页高 %.1f → %.1f px\n", kids_before,
                    kids_after, t1 - t0, t2 - t1, g_a.height, g_b.height);
 
@@ -682,21 +682,21 @@ int main(void)
 
     // ---------------- ④ 清空 ----------------
     {
-        printf("\n== ④ 清空：zigfly_node_set_html(tail, \"\", replace=1) ==\n");
-        zigfly_node tail = zigfly_node_find(doc, 0, "div", 1);
+        printf("\n== ④ 清空：fun_node_set_html(tail, \"\", replace=1) ==\n");
+        fun_node tail = fun_node_find(doc, 0, "div", 1);
         check("找到 tail div", tail != 0, NULL);
         if (tail)
         {
-            int32_t kids_before = zigfly_node_child_count(doc, tail);
+            int32_t kids_before = fun_node_child_count(doc, tail);
             snapshot(doc, &g_a);
 
             double t0 = now_ms();
-            int32_t ok = zigfly_node_set_html(doc, tail, "", 1);
+            int32_t ok = fun_node_set_html(doc, tail, "", 1);
             double t1 = now_ms();
             snapshot(doc, &g_b);
             double t2 = now_ms();
 
-            int32_t kids_after = zigfly_node_child_count(doc, tail);
+            int32_t kids_after = fun_node_child_count(doc, tail);
             printf("    子节点 %d → %d · 改树 %.3f ms · 重排+绘制 %.3f ms · 页高 %.1f → %.1f px\n", kids_before,
                    kids_after, t1 - t0, t2 - t1, g_a.height, g_b.height);
 
@@ -722,7 +722,7 @@ int main(void)
         sb_init(&page);
         build_big_page(&page, 60);
 
-        void* big = zigfly_doc_create(canvas, page.p, (int32_t)page.n);
+        void* big = fun_doc_create(canvas, page.p, (int32_t)page.n);
         if (!big)
         {
             check("大页面文档创建", 0, NULL);
@@ -736,9 +736,9 @@ int main(void)
             printf("    基线（不改任何东西）：重排 %.3f · 全页绘制 %.3f · 视口裁剪绘制 %.3f ms\n", tr, tdf, tdc);
 
             // (a) 改文本
-            zigfly_node mid  = zigfly_node_find(big, 0, "p", 30);
+            fun_node mid  = fun_node_find(big, 0, "p", 30);
             double      a0   = now_ms();
-            int32_t     okA  = mid ? zigfly_node_set_html(big, mid, "改过的一整段更长的文字 REPLACED", 1) : 0;
+            int32_t     okA  = mid ? fun_node_set_html(big, mid, "改过的一整段更长的文字 REPLACED", 1) : 0;
             double      a1   = now_ms();
             measure(big, &g_b, &tr, &tdf, &tdc);
             printf("    (a) 改单个文本节点：改树 %.3f · 重排 %.3f · 全页绘制 %.3f · 视口绘制 %.3f ms\n", a1 - a0,
@@ -747,10 +747,10 @@ int main(void)
 
             // (b) 追加两个段落到 body 末尾
             measure(big, &g_a, &tr, &tdf, &tdc);
-            zigfly_node body = zigfly_node_find(big, 0, "body", 0);
+            fun_node body = fun_node_find(big, 0, "body", 0);
             double      b0   = now_ms();
             int32_t     okB =
-                body ? zigfly_node_set_html(big, body, "<p>APPENDED 新段落一</p><p>APPENDED 新段落二</p>", 0) : 0;
+                body ? fun_node_set_html(big, body, "<p>APPENDED 新段落一</p><p>APPENDED 新段落二</p>", 0) : 0;
             double b1 = now_ms();
             measure(big, &g_b, &tr, &tdf, &tdc);
             printf("    (b) 追加两个段落：改树 %.3f · 重排 %.3f · 全页绘制 %.3f · 视口绘制 %.3f ms"
@@ -761,9 +761,9 @@ int main(void)
 
             // (c) 改样式
             measure(big, &g_a, &tr, &tdf, &tdc);
-            zigfly_node card = zigfly_node_find(big, 0, "div", 5);
+            fun_node card = fun_node_find(big, 0, "div", 5);
             double      c0   = now_ms();
-            int32_t     okC  = card ? zigfly_node_set_attr(big, card, "style", "background:#400040") : 0;
+            int32_t     okC  = card ? fun_node_set_attr(big, card, "style", "background:#400040") : 0;
             double      c1   = now_ms();
             measure(big, &g_b, &tr, &tdf, &tdc);
             printf("    (c) 改一个 style 属性：改树 %.3f · 重排 %.3f · 全页绘制 %.3f · 视口绘制 %.3f ms\n",
@@ -772,12 +772,12 @@ int main(void)
 
             // 与整页重建对照
             double r0 = now_ms();
-            void*  re = zigfly_doc_create(canvas, page.p, (int32_t)page.n);
+            void*  re = fun_doc_create(canvas, page.p, (int32_t)page.n);
             double r1 = now_ms();
-            if (re) zigfly_doc_destroy(re);
+            if (re) fun_doc_destroy(re);
             printf("    对照：同样这份 HTML 整页重建（仅 create 解析建树）%.3f ms\n", r1 - r0);
 
-            zigfly_doc_destroy(big);
+            fun_doc_destroy(big);
         }
         free(page.p);
     }
@@ -785,7 +785,7 @@ int main(void)
     printf("\n合计：PASS %d · FAIL %d\n", g_pass, g_fail);
     printf("\nRESULT: %s\n", g_fail == 0 ? "OK" : "FAILED");
 
-    zigfly_doc_destroy(doc);
-    zigfly_canvas_destroy(canvas);
+    fun_doc_destroy(doc);
+    fun_canvas_destroy(canvas);
     return g_fail == 0 ? 0 : 1;
 }

@@ -58,7 +58,7 @@ var g_txt_n: usize = 0;
 var g_txt: [128][96]u8 = undefined;
 var g_txt_len: [128]usize = undefined;
 
-fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.zigfly_font_desc, out: [*c]zf.zigfly_font_metrics) callconv(.c) usize {
+fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.fun_font_desc, out: [*c]zf.fun_font_metrics) callconv(.c) usize {
     _ = user;
     var size: f32 = 16;
     if (desc != null and desc.*.size > 0) size = desc.*.size;
@@ -94,7 +94,7 @@ fn cbTextWidth(user: ?*anyopaque, text: [*c]const u8, font: usize) callconv(.c) 
     return n * 8;
 }
 
-fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.zigfly_color, pos: zf.zigfly_rect, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.fun_color, pos: zf.fun_rect, clip: [*c]const zf.fun_clip) callconv(.c) void {
     _ = user;
     _ = font;
     _ = color;
@@ -108,7 +108,7 @@ fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.zigf
     g_txt_n += 1;
 }
 
-fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, color: zf.zigfly_color, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, color: zf.fun_color, clip: [*c]const zf.fun_clip) callconv(.c) void {
     _ = user;
     _ = layer;
     _ = color;
@@ -163,7 +163,7 @@ pub fn main() !void {
     };
     std.debug.print("react {d} B, react-dom {d} B\n", .{ react_src.len, reactdom_src.len });
 
-    var host = std.mem.zeroes(zf.zigfly_host);
+    var host = std.mem.zeroes(zf.fun_host);
     host.create_font = &cbCreateFont;
     host.delete_font = &cbDeleteFont;
     host.text_width = &cbTextWidth;
@@ -173,9 +173,9 @@ pub fn main() !void {
     host.get_default_font_size = &cbDefaultFontSize;
     host.get_default_font_name = &cbDefaultFontName;
 
-    const canvas = zf.zigfly_canvas_create(&host) orelse return error.NoCanvas;
-    defer zf.zigfly_canvas_destroy(canvas);
-    zf.zigfly_canvas_set_viewport(canvas, 800, 600);
+    const canvas = zf.fun_canvas_create(&host) orelse return error.NoCanvas;
+    defer zf.fun_canvas_destroy(canvas);
+    zf.fun_canvas_set_viewport(canvas, 800, 600);
 
     // 真 HTML：root 由 litehtml 解析出来，不是 createElement 造的
     const html =
@@ -189,9 +189,9 @@ pub fn main() !void {
         \\<div id="root"></div>
         \\</body></html>
     ;
-    const doc = zf.zigfly_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.NoDoc;
-    defer zf.zigfly_doc_destroy(doc);
-    const h0 = zf.zigfly_doc_render(doc, 800);
+    const doc = zf.fun_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.NoDoc;
+    defer zf.fun_doc_destroy(doc);
+    const h0 = zf.fun_doc_render(doc, 800);
     std.debug.print("height before mount = {d}\n", .{@as(i32, @intFromFloat(@ceil(h0)))});
 
     var sc = script_mod.Script.init(doc);
@@ -246,9 +246,9 @@ pub fn main() !void {
 
     // 6. 排版 + 出字：React 的内容必须真的画出来
     g_txt_n = 0;
-    const h1 = zf.zigfly_doc_render(doc, 800);
+    const h1 = zf.fun_doc_render(doc, 800);
     const hh1: i32 = @intFromFloat(@ceil(h1));
-    zf.zigfly_doc_draw(doc, 0, 0, null);
+    zf.fun_doc_draw(doc, 0, 0, null);
     std.debug.print("height after mount = {d}, draw_text = {d}\n", .{ hh1, g_txt_n });
     dumpTexts();
     if (!sawText("Mounted")) fail("mounted content not laid out (no 'Mounted')", .{});
@@ -267,11 +267,11 @@ pub fn main() !void {
     std.debug.print("text after click = {s}\n", .{after_click});
 
     g_txt_n = 0;
-    _ = zf.zigfly_doc_render(doc, 800);
-    zf.zigfly_doc_draw(doc, 0, 0, null);
+    _ = zf.fun_doc_render(doc, 800);
+    zf.fun_doc_draw(doc, 0, 0, null);
     dumpTexts();
     if (std.mem.indexOf(u8, after_click, "count 1") != null) {
-        std.debug.print("T7-E mount probe: PASS (interactive: count 0 -> count 1, height={d})\n", .{@as(i32, @intFromFloat(@ceil(zf.zigfly_doc_render(doc, 800))))});
+        std.debug.print("T7-E mount probe: PASS (interactive: count 0 -> count 1, height={d})\n", .{@as(i32, @intFromFloat(@ceil(zf.fun_doc_render(doc, 800))))});
     } else {
         std.debug.print("T7-E mount probe: PASS (static mount; click->setState not closed)\n", .{});
     }

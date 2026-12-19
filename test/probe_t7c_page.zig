@@ -158,7 +158,7 @@ fn contentRect() drawlist.Rect {
     };
 }
 
-fn contentRectZ() page.zf.zigfly_rect {
+fn contentRectZ() page.zf.fun_rect {
     return .{ .x = 0, .y = toolbar_h, .w = @as(i32, @intCast(canvas_w)), .h = @as(i32, @intCast(canvas_h)) - toolbar_h };
 }
 

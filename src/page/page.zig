@@ -33,14 +33,14 @@ pub const Page = struct {
 
     pub fn open(host: *host_mod.Host, url: []const u8, html: []const u8, width: i32, height: i32) !Page {
         const alloc = host.alloc;
-        const canvas = zf.zigfly_canvas_create(host.abi()) orelse return error.CanvasCreateFailed;
-        errdefer zf.zigfly_canvas_destroy(canvas);
-        zf.zigfly_canvas_set_viewport(canvas, width, height);
+        const canvas = zf.fun_canvas_create(host.abi()) orelse return error.CanvasCreateFailed;
+        errdefer zf.fun_canvas_destroy(canvas);
+        zf.fun_canvas_set_viewport(canvas, width, height);
 
-        const doc = zf.zigfly_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.DocCreateFailed;
-        errdefer zf.zigfly_doc_destroy(doc);
+        const doc = zf.fun_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.DocCreateFailed;
+        errdefer zf.fun_doc_destroy(doc);
 
-        const h = zf.zigfly_doc_render(doc, width);
+        const h = zf.fun_doc_render(doc, width);
         const url_copy = try alloc.dupe(u8, url);
         errdefer alloc.free(url_copy);
 
@@ -52,7 +52,7 @@ pub const Page = struct {
             .width = width,
             .height = if (h > 0) @intFromFloat(@ceil(h)) else 0,
             .content_top = host.content_top,
-            .layout_gen = zf.zigfly_doc_layout_generation(doc),
+            .layout_gen = zf.fun_doc_layout_generation(doc),
             .renders = 1,
         };
         // 页面脚本：真站点全靠它，探针也走这条路径，不另开一条假路。
@@ -69,20 +69,20 @@ pub const Page = struct {
 
     pub fn close(self: *Page) void {
         self.script.deinit();
-        zf.zigfly_doc_destroy(self.doc);
-        zf.zigfly_canvas_destroy(self.canvas);
+        zf.fun_doc_destroy(self.doc);
+        zf.fun_canvas_destroy(self.canvas);
         self.host.alloc.free(self.url);
     }
 
     /// 视口变了（改窗口大小）：重新排版，滚动位置重新夹紧。
     pub fn relayout(self: *Page, width: i32, height: i32) void {
         if (width == self.width and height == self.viewportH()) return;
-        zf.zigfly_canvas_set_viewport(self.canvas, width, height);
-        zf.zigfly_doc_set_viewport(self.doc, width, height);
-        const h = zf.zigfly_doc_render(self.doc, width);
+        zf.fun_canvas_set_viewport(self.canvas, width, height);
+        zf.fun_doc_set_viewport(self.doc, width, height);
+        const h = zf.fun_doc_render(self.doc, width);
         self.width = width;
         self.height = if (h > 0) @intFromFloat(@ceil(h)) else 0;
-        self.layout_gen = zf.zigfly_doc_layout_generation(self.doc);
+        self.layout_gen = zf.fun_doc_layout_generation(self.doc);
         self.renders += 1;
         self.clampScroll();
     }
@@ -112,7 +112,7 @@ pub const Page = struct {
 
     /// 把页面画进 list（list 由调用方 reset）。`clip` 是画布坐标的内容区，
     /// 同时充当 litehtml 的绘制裁剪（litehtml 的 clip 就在 hdc 空间）。
-    pub fn draw(self: *Page, clip: zf.zigfly_rect) usize {
+    pub fn draw(self: *Page, clip: zf.fun_rect) usize {
         const before = self.host.list.shapeCount();
         // 视口兜底裁剪：litehtml 的 clip 链只覆盖内容盒，滚出/滚入的边角它不管，
         // 宿主统一把内容区夹进去，页面就不会画到工具栏上。
@@ -123,7 +123,7 @@ pub const Page = struct {
             .h = @floatFromInt(clip.h),
         });
         defer self.host.setPageClip(null);
-        zf.zigfly_doc_draw(self.doc, 0, self.content_top - self.scroll_y, &clip);
+        zf.fun_doc_draw(self.doc, 0, self.content_top - self.scroll_y, &clip);
         return self.host.list.shapeCount() - before;
     }
 };

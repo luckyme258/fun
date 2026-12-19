@@ -4,7 +4,7 @@
 //   1. 内联 style 的 backgroundColor / color / fontSize / border 能被引擎认出来
 //      —— 依据是宿主回调收到了对应的纯色填充、文字颜色、字号、边框宽度；
 //   2. 节点挂上树之后**再改颜色**，第二次绘制必须变——证明走的是
-//      zigfly_node_set_attr 直连，不是整段重写；
+//      fun_node_set_attr 直连，不是整段重写；
 //   3. className / classList 的口径与 attribute 一致；
 //   4. textContent 整体替换后文字真的变了。
 //
@@ -37,7 +37,7 @@ fn resetRecords() void {
     g_border_n = 0;
 }
 
-fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.zigfly_font_desc, out: [*c]zf.zigfly_font_metrics) callconv(.c) usize {
+fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.fun_font_desc, out: [*c]zf.fun_font_metrics) callconv(.c) usize {
     _ = user;
     var size: f32 = 16;
     if (desc != null and desc.*.size > 0) size = desc.*.size;
@@ -74,7 +74,7 @@ fn cbTextWidth(user: ?*anyopaque, text: [*c]const u8, font: usize) callconv(.c) 
     return n * 8;
 }
 
-fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.zigfly_color, pos: zf.zigfly_rect, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.fun_color, pos: zf.fun_rect, clip: [*c]const zf.fun_clip) callconv(.c) void {
     _ = user;
     _ = pos;
     _ = clip;
@@ -92,7 +92,7 @@ fn cbDrawText(user: ?*anyopaque, text: [*c]const u8, font: usize, color: zf.zigf
     g_txt_n += 1;
 }
 
-fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, color: zf.zigfly_color, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, color: zf.fun_color, clip: [*c]const zf.fun_clip) callconv(.c) void {
     _ = user;
     _ = layer;
     _ = clip;
@@ -101,7 +101,7 @@ fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, color: zf
     g_fill_n += 1;
 }
 
-fn cbBorders(user: ?*anyopaque, borders: [*c]const zf.zigfly_borders, pos: zf.zigfly_rect, is_root: i32, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+fn cbBorders(user: ?*anyopaque, borders: [*c]const zf.fun_borders, pos: zf.fun_rect, is_root: i32, clip: [*c]const zf.fun_clip) callconv(.c) void {
     _ = user;
     _ = pos;
     _ = is_root;
@@ -191,7 +191,7 @@ fn hasBorder(w: f32, rgba: [4]u8) bool {
 }
 
 pub fn main() !void {
-    var host = std.mem.zeroes(zf.zigfly_host);
+    var host = std.mem.zeroes(zf.fun_host);
     host.create_font = &cbCreateFont;
     host.delete_font = &cbDeleteFont;
     host.text_width = &cbTextWidth;
@@ -202,15 +202,15 @@ pub fn main() !void {
     host.get_default_font_size = &cbDefaultFontSize;
     host.get_default_font_name = &cbDefaultFontName;
 
-    const canvas = zf.zigfly_canvas_create(&host);
+    const canvas = zf.fun_canvas_create(&host);
     if (canvas == null) return error.NoCanvas;
-    defer zf.zigfly_canvas_destroy(canvas);
-    zf.zigfly_canvas_set_viewport(canvas, 800, 600);
+    defer zf.fun_canvas_destroy(canvas);
+    zf.fun_canvas_set_viewport(canvas, 800, 600);
 
     const html = "<html><head><title>t7e-style</title></head><body></body></html>";
-    const doc = zf.zigfly_doc_create(canvas, html.ptr, @intCast(html.len));
+    const doc = zf.fun_doc_create(canvas, html.ptr, @intCast(html.len));
     if (doc == null) return error.NoDoc;
-    defer zf.zigfly_doc_destroy(doc);
+    defer zf.fun_doc_destroy(doc);
 
     const rt = c.JS_NewRuntime();
     if (rt == null) return error.NoRuntime;
@@ -243,8 +243,8 @@ pub fn main() !void {
     }
 
     resetRecords();
-    _ = zf.zigfly_doc_render(doc, 800);
-    zf.zigfly_doc_draw(doc, 0, 0, null);
+    _ = zf.fun_doc_render(doc, 800);
+    zf.fun_doc_draw(doc, 0, 0, null);
     dumpRecords("draw 1");
 
     const green = [4]u8{ 0x00, 0xAA, 0x00, 0xFF };
@@ -277,8 +277,8 @@ pub fn main() !void {
     }
 
     resetRecords();
-    _ = zf.zigfly_doc_render(doc, 800);
-    zf.zigfly_doc_draw(doc, 0, 0, null);
+    _ = zf.fun_doc_render(doc, 800);
+    zf.fun_doc_draw(doc, 0, 0, null);
     dumpRecords("draw 2");
 
     if (!hasTextColorSize(red_text, 28)) {
@@ -317,8 +317,8 @@ pub fn main() !void {
     }
 
     resetRecords();
-    _ = zf.zigfly_doc_render(doc, 800);
-    zf.zigfly_doc_draw(doc, 0, 0, null);
+    _ = zf.fun_doc_render(doc, 800);
+    zf.fun_doc_draw(doc, 0, 0, null);
     dumpRecords("draw 3");
 
     var found_changed = false;
