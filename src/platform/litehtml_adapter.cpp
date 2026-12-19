@@ -632,6 +632,22 @@ int32_t zigfly_node_set_html(void* doc, zigfly_node node, const char* html, int3
     return 1;
 }
 
+zigfly_node zigfly_node_append_child_html(void* doc, zigfly_node node, const char* html)
+{
+    if (!doc || !node || !html) return 0;
+    element* e = as_el(node);
+    if (!e) return 0;
+
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    // replace = false：追加到末尾。内部会 gumbo 解析片段 + 重算样式 + rebuild_render_tree
+    // （rebuild_render_tree 是 private，公开路径只有这一个）
+    d->append_children_from_string(*e, html, false);
+
+    const auto& kids = e->children();
+    if (kids.empty()) return 0;
+    return as_node(kids.back().get());
+}
+
 uint64_t zigfly_doc_layout_generation(void* doc)
 {
     if (!doc) return 0;

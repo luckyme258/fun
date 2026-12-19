@@ -258,6 +258,11 @@ int32_t zigfly_node_set_attr(void* doc, zigfly_node node, const char* name, cons
 // 内部会重算样式并重建渲染树。返回 1 成功。
 int32_t zigfly_node_set_html(void* doc, zigfly_node node, const char* html, int32_t replace);
 
+// 追加一个 HTML 片段到 node 末尾，并返回**新插入的那个节点**的句柄（= 父节点的最后一个子元素）。
+// 用途：JS 的 appendChild 需要拿到真指针，之后改样式/属性才能走 zigfly_node_set_attr 直连，
+// 不必再整段重写字符串。片段必须只含一个根元素（调用方保证），否则只返回最后一个。
+zigfly_node zigfly_node_append_child_html(void* doc, zigfly_node node, const char* html);
+
 // 文档的排版代号。每次 render 都会自增；任何作废布局缓存的操作也会让它变。
 // 用来证伪「测到的是缓存命中的旧布局」。
 uint64_t zigfly_doc_layout_generation(void* doc);

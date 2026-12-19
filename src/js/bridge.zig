@@ -1,24 +1,22 @@
-// JS 世界与 C++ 树之间的第一层桥（T7-E A 级）
+// JS 世界与 C++ 树之间的桥（T7-E A/B 级）
 //
-// 现在的口径很窄，只为一件事服务：让 JS 建出来的节点能真的落进 litehtml 树并出字。
-// 所以这一版是「pending 节点 + 序列化成片段 append」的过渡实现：
+// 两条路，代价完全不同，别混：
+//   - 结构变化（appendChild / textContent 整体替换）：序列化成 HTML 片段，走
+//     zigfly_node_append_child_html / zigfly_node_set_html，内部 gumbo 解析 + rebuild_render_tree，
+//     一次约 6ms 固定税。litehtml 的 rebuild_render_tree 是 private，公开路径只有这一条。
+//   - 属性/样式变化（setAttribute / style / className / classList）：直连 zigfly_node_set_attr，
+//     不解析 HTML、不重建渲染树，只作废布局缓存。
 //
-//   JS: document.createElement('div')  ->  Node 对象（纯 JS，未进树，__p = 0）
-//   JS: body.appendChild(div)          ->  __zf_append(body.__p, "<div>...</div>")
-//                                          C++: zigfly_node_set_html(doc, body, html, 0)
+// appendChild 会返回新节点的真指针（追加后取父节点最后一个子元素），
+// 所以挂上去之后再改样式是直连的，不必整段重写。
 //
-// 为什么先这么干：litehtml 的 append_children_from_string 已经在 T7-D 验过，
-// 能在不整页重解析的前提下把片段挂上去。先打通「JS -> 树 -> 出字」，再换直连 element 指针。
-//
-// 下一步（B 级）要换掉的部分：createElement 直接调 zigfly_node_create_element 拿真指针，
-// appendChild 直接调 zigfly_node_append，不再序列化字符串。
-// 规格见 docs/T7-E-DOM绑定规格.md。
+// 已知边界（B 级不处理）：只有被 append 的那一个节点拿到指针，它的后代暂时是 0，
+// 后代的样式改动落不下去。要么后面补 __zf_find_child，要么等 create_element 进 ABI。
 
 const std = @import("std");
 const c = @import("quickjs_c");
 const zf = @import("zf_canvas");
 
-// 单文档（A 级只有一个）——B 级要多标签页时这里要换成 handle 表。
 var g_doc: ?*anyopaque = null;
 
 pub const Prelude =
@@ -34,9 +32,19 @@ pub const Prelude =
     \\    this.parentNode = null;
     \\    this._text = isText ? String(text) : '';
     \\    this._attrs = {};
-    \\    this.style = {};
+    \\    this._styleStore = {};
+    \\    this._styleProxy = null;
     \\    this.__p = 0;
     \\  }
+    \\  Node.prototype.__cssName = function(k){
+    \\    return String(k).replace(/[A-Z]/g, function(ch){ return '-' + ch.toLowerCase(); });
+    \\  };
+    \\  Node.prototype.__flushStyle = function(){
+    \\    var s = '';
+    \\    for (var k in this._styleStore) s += this.__cssName(k) + ':' + this._styleStore[k] + ';';
+    \\    this._attrs['style'] = s;
+    \\    if (this.__p) __zf_setattr(this.__p, 'style', s);
+    \\  };
     \\  Node.prototype.__serialize = function(){
     \\    if (this.nodeType === 3) return esc(this._text);
     \\    var name = this.tagName.toLowerCase();
@@ -51,7 +59,7 @@ pub const Prelude =
     \\    if (n.parentNode) n.parentNode.removeChild(n);
     \\    n.parentNode = this;
     \\    this.children.push(n);
-    \\    if (this.__p) __zf_append(this.__p, n.__serialize());
+    \\    if (this.__p) n.__p = __zf_append_child(this.__p, n.__serialize());
     \\    return n;
     \\  };
     \\  Node.prototype.removeChild = function(n){
@@ -60,12 +68,82 @@ pub const Prelude =
     \\    n.parentNode = null;
     \\    return n;
     \\  };
-    \\  Node.prototype.setAttribute = function(k, v){ this._attrs[k] = String(v); if (this.__p) __zf_replace(this.__p, this.__serialize()); };
-    \\  Node.prototype.getAttribute = function(k){ return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; };
-    \\  Node.prototype.removeAttribute = function(k){ delete this._attrs[k]; };
+    \\  Node.prototype.setAttribute = function(k, v){
+    \\    v = String(v);
+    \\    this._attrs[k] = v;
+    \\    if (k === 'style') { this._styleStore = {}; }
+    \\    if (this.__p) __zf_setattr(this.__p, k, v);
+    \\  };
+    \\  Node.prototype.getAttribute = function(k){
+    \\    return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
+    \\  };
+    \\  Node.prototype.hasAttribute = function(k){
+    \\    return Object.prototype.hasOwnProperty.call(this._attrs, k);
+    \\  };
+    \\  Node.prototype.removeAttribute = function(k){
+    \\    delete this._attrs[k];
+    \\    if (this.__p) __zf_setattr(this.__p, k, '');
+    \\  };
     \\  Node.prototype.addEventListener = function(){};
     \\  Node.prototype.removeEventListener = function(){};
-    \\  Object.defineProperty(Node.prototype, 'firstChild', { get: function(){ return this.children.length ? this.children[0] : null; } });
+    \\  Object.defineProperty(Node.prototype, 'firstChild', {
+    \\    get: function(){ return this.children.length ? this.children[0] : null; }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'childNodes', {
+    \\    get: function(){ return this.children; }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'className', {
+    \\    get: function(){ return this._attrs['class'] || ''; },
+    \\    set: function(v){ this.setAttribute('class', v); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'id', {
+    \\    get: function(){ return this._attrs['id'] || ''; },
+    \\    set: function(v){ this.setAttribute('id', v); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'style', {
+    \\    get: function(){
+    \\      if (!this._styleProxy) {
+    \\        var self = this;
+    \\        if (!this._styleStore) this._styleStore = {};
+    \\        this._styleProxy = new Proxy(this._styleStore, {
+    \\          set: function(t, k, v){ t[k] = String(v); self.__flushStyle(); return true; },
+    \\          get: function(t, k){ return t[k]; }
+    \\        });
+    \\      }
+    \\      return this._styleProxy;
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'classList', {
+    \\    get: function(){
+    \\      var self = this;
+    \\      function cur(){
+    \\        var s = self._attrs['class'] || '';
+    \\        return s.split(/\s+/).filter(function(x){ return x.length > 0; });
+    \\      }
+    \\      return {
+    \\        add: function(){
+    \\          var list = cur();
+    \\          for (var i = 0; i < arguments.length; i++) {
+    \\            if (list.indexOf(arguments[i]) < 0) list.push(arguments[i]);
+    \\          }
+    \\          self.setAttribute('class', list.join(' '));
+    \\        },
+    \\        remove: function(){
+    \\          var list = cur();
+    \\          for (var i = 0; i < arguments.length; i++) {
+    \\            var at = list.indexOf(arguments[i]);
+    \\            if (at >= 0) list.splice(at, 1);
+    \\          }
+    \\          self.setAttribute('class', list.join(' '));
+    \\        },
+    \\        contains: function(x){ return cur().indexOf(x) >= 0; },
+    \\        toggle: function(x){
+    \\          if (cur().indexOf(x) >= 0) { this.remove(x); return false; }
+    \\          this.add(x); return true;
+    \\        }
+    \\      };
+    \\    }
+    \\  });
     \\  Object.defineProperty(Node.prototype, 'textContent', {
     \\    get: function(){
     \\      if (this.nodeType === 3) return this._text;
@@ -76,7 +154,7 @@ pub const Prelude =
     \\    set: function(v){
     \\      this.children = [];
     \\      this._text = String(v);
-    \\      if (this.__p) __zf_replace(this.__p, this.__serialize());
+    \\      if (this.__p) __zf_replace(this.__p, esc(this._text));
     \\    }
     \\  });
     \\  var doc = {
@@ -98,33 +176,62 @@ pub const Prelude =
     \\})();
 ;
 
+fn argPtr(ctx: ?*c.JSContext, v: c.JSValue) ?usize {
+    var d: f64 = 0;
+    if (c.JS_ToFloat64(ctx, &d, v) != 0) return null;
+    if (d <= 0) return null;
+    return @intFromFloat(d);
+}
+
+fn argStr(ctx: ?*c.JSContext, v: c.JSValue) ?[*:0]const u8 {
+    const s = c.JS_ToCStringLen2(ctx, null, v, false);
+    return s;
+}
+
 fn zfAppend(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
     _ = this_val;
     if (argc < 2 or g_doc == null) return c.JS_NewInt32(ctx, 0);
-    var p: f64 = 0;
-    if (c.JS_ToFloat64(ctx, &p, argv[0]) != 0) return c.JS_NewInt32(ctx, 0);
-    var len: usize = 0;
-    const s = c.JS_ToCStringLen2(ctx, &len, argv[1], false);
-    if (s == null) return c.JS_NewInt32(ctx, 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
+    const s = argStr(ctx, argv[1]) orelse return c.JS_NewInt32(ctx, 0);
     defer c.JS_FreeCString(ctx, s);
-    const rc = zf.zigfly_node_set_html(g_doc, @as(usize, @intFromFloat(p)), s, 0);
+    const rc = zf.zigfly_node_set_html(g_doc, p, s, 0);
     return c.JS_NewInt32(ctx, rc);
 }
 
 fn zfReplace(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
     _ = this_val;
     if (argc < 2 or g_doc == null) return c.JS_NewInt32(ctx, 0);
-    var p: f64 = 0;
-    if (c.JS_ToFloat64(ctx, &p, argv[0]) != 0) return c.JS_NewInt32(ctx, 0);
-    var len: usize = 0;
-    const s = c.JS_ToCStringLen2(ctx, &len, argv[1], false);
-    if (s == null) return c.JS_NewInt32(ctx, 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
+    const s = argStr(ctx, argv[1]) orelse return c.JS_NewInt32(ctx, 0);
     defer c.JS_FreeCString(ctx, s);
-    const rc = zf.zigfly_node_set_html(g_doc, @as(usize, @intFromFloat(p)), s, 1);
+    const rc = zf.zigfly_node_set_html(g_doc, p, s, 1);
     return c.JS_NewInt32(ctx, rc);
 }
 
-// 全局常量：body 的句柄（A 级只需要这一个挂点）
+// 追加并返回新节点指针（float64：x64 地址装不进 int32）
+fn zfAppendChild(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 2 or g_doc == null) return c.JS_NewFloat64(ctx, 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewFloat64(ctx, 0);
+    const s = argStr(ctx, argv[1]) orelse return c.JS_NewFloat64(ctx, 0);
+    defer c.JS_FreeCString(ctx, s);
+    const child = zf.zigfly_node_append_child_html(g_doc, p, s);
+    return c.JS_NewFloat64(ctx, @floatFromInt(child));
+}
+
+fn zfSetAttr(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 3 or g_doc == null) return c.JS_NewInt32(ctx, 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
+    const name = argStr(ctx, argv[1]) orelse return c.JS_NewInt32(ctx, 0);
+    defer c.JS_FreeCString(ctx, name);
+    const value = argStr(ctx, argv[2]) orelse return c.JS_NewInt32(ctx, 0);
+    defer c.JS_FreeCString(ctx, value);
+    const rc = zf.zigfly_node_set_attr(g_doc, p, name, value);
+    return c.JS_NewInt32(ctx, rc);
+}
+
+// 全局常量：body 的句柄（A/B 级只需要这一个挂点）
 fn zfBody(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
     _ = this_val;
     _ = argc;
@@ -132,12 +239,11 @@ fn zfBody(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVa
     if (g_doc == null) return c.JS_NewFloat64(ctx, 0);
     const root = zf.zigfly_doc_root(g_doc);
     const body = zf.zigfly_node_find(g_doc, root, "body", 0);
-    // 指针必须走 float64：x64 上的地址装不进 int32（这一刀踩过一次 panic）
     return c.JS_NewFloat64(ctx, @floatFromInt(body));
 }
 
 fn defineFn(ctx: ?*c.JSContext, global: c.JSValue, name: [*c]const u8, f: *const c.JSCFunction) bool {
-    const v = c.JS_NewCFunction(ctx, f, name, 2);
+    const v = c.JS_NewCFunction(ctx, f, name, 3);
     if (c.JS_IsException(v)) return false;
     return c.JS_DefinePropertyValueStr(ctx, global, name, v, 7) != 0;
 }
@@ -151,6 +257,8 @@ pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
 
     if (!defineFn(ctx, global, "__zf_append", &zfAppend)) return false;
     if (!defineFn(ctx, global, "__zf_replace", &zfReplace)) return false;
+    if (!defineFn(ctx, global, "__zf_append_child", &zfAppendChild)) return false;
+    if (!defineFn(ctx, global, "__zf_setattr", &zfSetAttr)) return false;
     if (!defineFn(ctx, global, "__zf_body", &zfBody)) return false;
 
     const r = c.JS_Eval(ctx, Prelude.ptr, Prelude.len, "prelude.js", c.JS_EVAL_TYPE_GLOBAL);

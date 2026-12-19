@@ -464,4 +464,37 @@ pub fn build(b: *std.Build) void {
     const probe7edom_run = b.addRunArtifact(probe7edom);
     probe7edom_run.step.dependOn(b.getInstallStep());
     b.step("t7e-dom", "T7-E A 级：JS 建树 -> 排版 -> 出字对账").dependOn(&probe7edom_run.step);
+
+    // --- T7-E B 级：样式生效（内联 style / classList / 挂树后改色）---
+    const probe7estyle_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_style.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe7estyle_mod.link_libc = true;
+    probe7estyle_mod.link_libcpp = true;
+    probe7estyle_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe7estyle_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe7estyle_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7estyle_mod.linkLibrary(litehtml_lib);
+    probe7estyle_mod.linkLibrary(qjs_lib);
+
+    const probe7estyle = b.addExecutable(.{
+        .name = "probe_t7e_style",
+        .root_module = probe7estyle_mod,
+    });
+    b.installArtifact(probe7estyle);
+
+    const probe7estyle_run = b.addRunArtifact(probe7estyle);
+    probe7estyle_run.step.dependOn(b.getInstallStep());
+    b.step("t7e-style", "T7-E B 级：内联样式 / classList / 挂树后改色对账").dependOn(&probe7estyle_run.step);
 }
