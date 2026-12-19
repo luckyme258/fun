@@ -120,3 +120,64 @@ Get-Content .git\wpt_full.log | Select-String '^SUMMARY'
 - 脚本级崩溃只记次数和前三条，不展开（90 次里多数是 `frames` / `DOMParser`）。
 - 断言数 1973 与之前按静态扫描估的 3356 有差距：估算含 `dom/nodes` 下尚未被稀疏检出的子目录，
   以跑测器实测为准。
+
+## 7. C5 三档结果（2026-12-19 实测）
+
+同一份清单、同一台机器，逐档补完就复跑一次。三条数字是同一口径（398 文件 / `dom/nodes`）：
+
+| 档 | tests | pass | fail | rate | script_err |
+|---|---|---|---|---|---|
+| C4 基线 | 1973 | 36 | 1937 | 1.82% | 90 |
+| C5-1 文档工厂 + 片段/注释 | 2169 | 54 | 2115 | 2.49% | 81 |
+| C5-2 CharacterData + ChildNode + 活体集合 | 2187 | 237 | 1950 | 10.84% | 76 |
+| C5-3 innerHTML + cloneNode + attributes | 2234 | 472 | 1762 | 21.13% | 71 |
+
+C5-1 只把「能跑起来的文件」变多（`script_err` 90→81），通过率几乎不动——因为缺的是
+**基础方法**（`append`、`createDocumentFragment`）而不是**语义**。C5-2 / C5-3 才是被大量断言直接命中的部分。
+
+### 7.1 每档补的具体成员
+
+- **C5-1**：`DOMException`（含 25 个 name/code）、`Node` 支持 nodeType 8/11、`appendChild` 规范校验
+  （空值、叶子节点、片段搬孩子）、`append` / `prepend` / `replaceChildren` / `remove`、
+  `document.implementation`（`createHTMLDocument` / `createDocument` / `createDocumentType` / `hasFeature`）、
+  `createComment`、`createDocumentFragment`、`ownerDocument` 改读 `_doc`。
+- **C5-2**：CharacterData 全套（`appendData` / `insertData` / `deleteData` / `replaceData` /
+  `substringData` / `length`）、ChildNode（`before` / `after` / `replaceWith`）、
+  `firstChild` / `lastChild` / `nextSibling` / `previousSibling` / `hasChildNodes`、活体 `childNodes`、
+  `getElementsByTagName` / `getElementsByClassName` / `getElementById`（活体集合用 Proxy 现算）、
+  `document.createEvent` + `initEvent` / `initCustomEvent`、`createProcessingInstruction`、
+  `createCDATASection`、`adoptNode`、`localName` / `prefix` / `namespaceURI`。
+- **C5-3**：`innerHTML` / `outerHTML`（自带 HTML 分词器，支持引号配对、注释、自闭合、14 个 void 标签）、
+  `cloneNode(deep)`、`replaceChild`、`moveBefore`、活体 `attributes`（NamedNodeMap）、
+  `setAttributeNS` / `getAttributeNS` / `hasAttributeNS` / `removeAttributeNS` /
+  `getAttributeNode` / `getAttributeNodeNS` / `setAttributeNode` / `removeAttributeNode` /
+  `getAttributeNames` / `toggleAttribute`、`lookupNamespaceURI` / `isDefaultNamespace` / `lookupPrefix`、
+  `getElementsByTagNameNS`、`document.contentType`。
+
+### 7.2 两个坑
+
+1. **`Object.defineProperty` 不能重复定义同一个属性**。C5-2 里 `childNodes` / `firstChild` 各被写了两遍
+   （旧代码一份、新代码一份），QuickJS 直接抛 `TypeError: property is not configurable`，
+   Prelude 整个装不起来 → 跑测器输出 `tests=0`。记住这条：**`SUMMARY tests=0` 等于桥没装起来**，
+   不是测试文件有问题。
+2. **`document` 现在 `Object.create(Node.prototype)`**（白拿 `childNodes` / `appendChild` /
+   `getElementsByTagName`），但原型上的 `ownerDocument` 访问器会被继承，
+   必须 `defineProperty(d, 'ownerDocument', { value: null })` 用自有属性压掉，否则 `document.ownerDocument`
+   会返回自己。
+
+### 7.3 回归确认
+
+C5-3 之后重跑三个探针，数字与 C3 一致，未被 DOM 改动拖累：
+
+```
+t7e-react  ok   页高 44px  draw_text 3 条（"Count:" / " " / "0"）
+t7e-event  ok   [click] BUTTON  [body-text] incCount: 1
+t7e-hit    ok   [place-button] 17,13,24,24  [click1] BUTTON@29,25(hops=0) dispatch=1920us
+```
+
+### 7.4 下一批（按失败数排）
+
+`ParentNode-querySelector-escapes`(68) + `Element-closest`(29) → **选择器引擎**；
+`Node-cloneNode`(68) → 克隆的身份/顺序细节；`Node-insertBefore`(34) + `Node-removeChild`(28) → 规范校验；
+`Document-createEvent`(252，单文件) → `initEvent` 后重派发与 `instanceof`；
+`MutationObserver`(34) → 要配微任务队列，排在后面。

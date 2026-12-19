@@ -29,15 +29,38 @@ pub const Prelude =
     \\  function esc(s){
     \\    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     \\  }
-    \\  function Node(tag, isText, text){
-    \\    this.nodeType = isText ? 3 : 1;
-    \\    this.tagName = isText ? '#text' : String(tag).toUpperCase();
+    \\  // DOMException：WPT 的 assert_throws_dom 只认 name/code，别的都算失败。
+    \\  var DOM_CODES = {
+    \\    INDEX_SIZE_ERR: 1, DOMSTRING_SIZE_ERR: 2, HIERARCHY_REQUEST_ERR: 3, WRONG_DOCUMENT_ERR: 4,
+    \\    INVALID_CHARACTER_ERR: 5, NO_DATA_ALLOWED_ERR: 6, NO_MODIFICATION_ALLOWED_ERR: 7,
+    \\    NOT_FOUND_ERR: 8, NOT_SUPPORTED_ERR: 9, INUSE_ATTRIBUTE_ERR: 10, INVALID_STATE_ERR: 11,
+    \\    SYNTAX_ERR: 12, INVALID_MODIFICATION_ERR: 13, NAMESPACE_ERR: 14, INVALID_ACCESS_ERR: 15,
+    \\    VALIDATION_ERR: 16, TYPE_MISMATCH_ERR: 17, SECURITY_ERR: 18, NETWORK_ERR: 19,
+    \\    ABORT_ERR: 20, URL_MISMATCH_ERR: 21, QUOTA_EXCEEDED_ERR: 22, TIMEOUT_ERR: 23,
+    \\    INVALID_NODE_TYPE_ERR: 24, DATA_CLONE_ERR: 25
+    \\  };
+    \\  function DOMException(message, name){
+    \\    this.message = message === undefined ? '' : String(message);
+    \\    this.name = name === undefined ? 'Error' : String(name);
+    \\    this.code = DOM_CODES[this.name] || 0;
+    \\  }
+    \\  DOMException.prototype = Object.create(Error.prototype);
+    \\  DOMException.prototype.constructor = DOMException;
+    \\  g.DOMException = DOMException;
+    \\  function domError(msg, name){ throw new DOMException(msg, name); }
+    \\  // nodeType: 1 元素 / 3 文本 / 8 注释 / 11 片段
+    \\  function Node(tag, isText, text, kind){
+    \\    var t = kind || (isText ? 3 : 1);
+    \\    this.nodeType = t;
+    \\    this.tagName = t === 3 ? '#text' : t === 8 ? '#comment' : t === 11 ? '#document-fragment' : String(tag).toUpperCase();
+    \\    this.nodeName = this.tagName;
     \\    this.children = [];
     \\    this.parentNode = null;
-    \\    this._text = isText ? String(text) : '';
+    \\    this._text = (t === 3 || t === 8) ? String(text === undefined ? '' : text) : '';
     \\    this._attrs = {};
     \\    this._styleStore = {};
     \\    this._styleProxy = null;
+    \\    this._doc = null;
     \\    this.__p = 0;
     \\  }
     \\  Node.prototype.__cssName = function(k){
@@ -51,6 +74,21 @@ pub const Prelude =
     \\  };
     \\  Node.prototype.__serialize = function(){
     \\    if (this.nodeType === 3) return esc(this._text);
+    \\    if (this.nodeType === 8) return '<!--' + this._text + '-->';
+    \\    if (this.nodeType === 4) return '<![CDATA[' + this._text + ']]>';
+    \\    if (this.nodeType === 7) return '<?' + this.target + ' ' + this._text + '?>';
+    \\    if (this.nodeType === 10) return '<!DOCTYPE ' + (this.name || 'html') + '>';
+    \\    if (this.nodeType === 9) {
+    \\      var ds = '';
+    \\      if (this.doctype) ds += this.doctype.__serialize();
+    \\      for (var di = 0; di < this.children.length; di++) ds += this.children[di].__serialize();
+    \\      return ds;
+    \\    }
+    \\    if (this.nodeType === 11) {
+    \\      var f = '';
+    \\      for (var j = 0; j < this.children.length; j++) f += this.children[j].__serialize();
+    \\      return f;
+    \\    }
     \\    var name = this.tagName.toLowerCase();
     \\    var s = '<' + name;
     \\    for (var k in this._attrs) s += ' ' + k + '="' + esc(this._attrs[k]) + '"';
@@ -59,9 +97,27 @@ pub const Prelude =
     \\    for (var i = 0; i < this.children.length; i++) s += this.children[i].__serialize();
     \\    return s + '</' + name + '>';
     \\  };
+    \\  // 只能挂在元素/片段/文档下面（3 = HIERARCHY_REQUEST_ERR）
+    \\  Node.prototype.__canHost = function(){
+    \\    return this.nodeType === 1 || this.nodeType === 9 || this.nodeType === 11;
+    \\  };
     \\  Node.prototype.appendChild = function(n){
+    \\    if (n === null || n === undefined) throw new TypeError('appendChild: node is required');
+    \\    if (typeof n !== 'object' || n.nodeType === undefined) throw new TypeError('appendChild: not a Node');
+    \\    if (!this.__canHost()) domError('appendChild on a leaf node', 'HIERARCHY_REQUEST_ERR');
+    \\    // 片段：按规范把它的孩子搬过来，片段自己永远不进树
+    \\    if (n.nodeType === 11) {
+    \\      var kids = n.children.slice();
+    \\      for (var fi = 0; fi < kids.length; fi++) {
+    \\        kids[fi].parentNode = null;
+    \\        this.appendChild(kids[fi]);
+    \\      }
+    \\      n.children.length = 0;
+    \\      return n;
+    \\    }
     \\    if (n.parentNode) n.parentNode.removeChild(n);
     \\    n.parentNode = this;
+    \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
     \\    this.children.push(n);
     \\    if (this.__p) {
     \\      n.__p = __zf_append_child(this.__p, n.__serialize());
@@ -73,6 +129,168 @@ pub const Prelude =
     \\      }
     \\    }
     \\    return n;
+    \\  };
+    \\  // ParentNode / ChildNode 混入里最常用的几个
+    \\  Node.prototype.__toNode = function(x){
+    \\    if (typeof x === 'string') {
+    \\      var t = new Node('#text', true, x);
+    \\      t._doc = this._doc;
+    \\      return t;
+    \\    }
+    \\    return x;
+    \\  };
+    \\  Node.prototype.append = function(){
+    \\    for (var i = 0; i < arguments.length; i++) this.appendChild(this.__toNode(arguments[i]));
+    \\  };
+    \\  Node.prototype.prepend = function(){
+    \\    var first = this.children.length ? this.children[0] : null;
+    \\    for (var i = 0; i < arguments.length; i++) this.insertBefore(this.__toNode(arguments[i]), first);
+    \\  };
+    \\  Node.prototype.replaceChildren = function(){
+    \\    while (this.children.length) this.removeChild(this.children[0]);
+    \\    for (var i = 0; i < arguments.length; i++) this.appendChild(this.__toNode(arguments[i]));
+    \\  };
+    \\  Node.prototype.remove = function(){
+    \\    if (this.parentNode) this.parentNode.removeChild(this);
+    \\  };
+    \\  Node.prototype.before = function(){
+    \\    var p = this.parentNode; if (!p) return;
+    \\    for (var i = 0; i < arguments.length; i++) p.insertBefore(this.__toNode(arguments[i]), this);
+    \\  };
+    \\  Node.prototype.after = function(){
+    \\    var p = this.parentNode; if (!p) return;
+    \\    var next = null, arr = p.children, idx = arr.indexOf(this);
+    \\    if (idx >= 0 && idx + 1 < arr.length) next = arr[idx + 1];
+    \\    for (var i = 0; i < arguments.length; i++) p.insertBefore(this.__toNode(arguments[i]), next);
+    \\  };
+    \\  Node.prototype.replaceWith = function(){
+    \\    var p = this.parentNode; if (!p) return;
+    \\    var next = null, arr = p.children, idx = arr.indexOf(this);
+    \\    if (idx >= 0 && idx + 1 < arr.length) next = arr[idx + 1];
+    \\    p.removeChild(this);
+    \\    for (var i = 0; i < arguments.length; i++) p.insertBefore(this.__toNode(arguments[i]), next);
+    \\  };
+    \\  // ---- CharacterData（Text / Comment 共用）----
+    \\  Node.prototype.__isChar = function(){ return this.nodeType === 3 || this.nodeType === 8 || this.nodeType === 4; };
+    \\  Node.prototype.__touch = function(){
+    \\    var p = this.parentNode;
+    \\    if (p) p.__syncUp();
+    \\  };
+    \\  Node.prototype.appendData = function(s){ if (!this.__isChar()) return; this._text += String(s); this.__touch(); };
+    \\  Node.prototype.insertData = function(off, s){
+    \\    if (!this.__isChar()) return;
+    \\    off = off >>> 0; s = String(s);
+    \\    if (off > this._text.length) domError('insertData offset out of range', 'INDEX_SIZE_ERR');
+    \\    this._text = this._text.slice(0, off) + s + this._text.slice(off);
+    \\    this.__touch();
+    \\  };
+    \\  Node.prototype.deleteData = function(off, cnt){
+    \\    if (!this.__isChar()) return;
+    \\    off = off >>> 0; cnt = cnt >>> 0;
+    \\    if (off > this._text.length) domError('deleteData offset out of range', 'INDEX_SIZE_ERR');
+    \\    this._text = this._text.slice(0, off) + this._text.slice(off + cnt);
+    \\    this.__touch();
+    \\  };
+    \\  Node.prototype.replaceData = function(off, cnt, s){
+    \\    if (!this.__isChar()) return;
+    \\    off = off >>> 0; cnt = cnt >>> 0; s = String(s);
+    \\    if (off > this._text.length) domError('replaceData offset out of range', 'INDEX_SIZE_ERR');
+    \\    this._text = this._text.slice(0, off) + s + this._text.slice(off + cnt);
+    \\    this.__touch();
+    \\  };
+    \\  Node.prototype.substringData = function(off, cnt){
+    \\    if (!this.__isChar()) return '';
+    \\    off = off >>> 0; cnt = cnt >>> 0;
+    \\    if (off > this._text.length) domError('substringData offset out of range', 'INDEX_SIZE_ERR');
+    \\    return this._text.substr(off, cnt);
+    \\  };
+    \\  Object.defineProperty(Node.prototype, 'length', {
+    \\    get: function(){ return this.__isChar() ? this._text.length : 0; }
+    \\  });
+    \\  // 命名空间相关只读属性（WPT 的 namespace 用例几乎全靠它们判断）
+    \\  Object.defineProperty(Node.prototype, 'localName', {
+    \\    get: function(){
+    \\      if (this.nodeType !== 1) return null;
+    \\      return this._ln !== undefined ? this._ln : this.tagName.toLowerCase();
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'prefix', {
+    \\    get: function(){ return this._prefix === undefined ? null : this._prefix; }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'namespaceURI', {
+    \\    get: function(){
+    \\      if (this._ns !== undefined) return this._ns;
+    \\      return this.nodeType === 1 ? 'http://www.w3.org/1999/xhtml' : null;
+    \\    }
+    \\  });
+    \\  // ---- 关系属性 ----
+    \\  Object.defineProperty(Node.prototype, 'firstChild', { get: function(){ return this.children.length ? this.children[0] : null; } });
+    \\  Object.defineProperty(Node.prototype, 'lastChild', { get: function(){ return this.children.length ? this.children[this.children.length - 1] : null; } });
+    \\  Object.defineProperty(Node.prototype, 'hasChildNodes', { value: function(){ return this.children.length > 0; } });
+    \\  Object.defineProperty(Node.prototype, 'nextSibling', {
+    \\    get: function(){
+    \\      var p = this.parentNode; if (!p) return null;
+    \\      var i = p.children.indexOf(this);
+    \\      return (i >= 0 && i + 1 < p.children.length) ? p.children[i + 1] : null;
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'previousSibling', {
+    \\    get: function(){
+    \\      var p = this.parentNode; if (!p) return null;
+    \\      var i = p.children.indexOf(this);
+    \\      return i > 0 ? p.children[i - 1] : null;
+    \\    }
+    \\  });
+    \\  // childNodes 要「活着」：每次读都从 this.children 现算
+    \\  function listProxy(getArr){
+    \\    return new Proxy({}, {
+    \\      get: function(t, k){
+    \\        var a = getArr();
+    \\        if (k === 'length') return a.length;
+    \\        if (k === 'item') return function(i){ return a[i] || null; };
+    \\        if (typeof k === 'string' && k !== '' && /^[0-9]+$/.test(k)) return a[+k];
+    \\        return t[k];
+    \\      },
+    \\      has: function(t, k){
+    \\        var a = getArr();
+    \\        if (k === 'length') return true;
+    \\        if (typeof k === 'string' && /^[0-9]+$/.test(k)) return +k < a.length;
+    \\        return k in t;
+    \\      }
+    \\    });
+    \\  }
+    \\  Object.defineProperty(Node.prototype, 'childNodes', { get: function(){ var self = this; return listProxy(function(){ return self.children; }); } });
+    \\  // ---- 按名字/类名/标签收集（live）----
+    \\  function collectBy(root, pred){
+    \\    var out = [];
+    \\    (function walk(n){
+    \\      for (var i = 0; i < n.children.length; i++) {
+    \\        var c = n.children[i];
+    \\        if (c.nodeType === 1 && pred(c)) out.push(c);
+    \\        walk(c);
+    \\      }
+    \\    })(root);
+    \\    return out;
+    \\  }
+    \\  function liveList(root, pred){
+    \\    return listProxy(function(){ return collectBy(root, pred); });
+    \\  }
+    \\  Node.prototype.getElementsByTagName = function(name){
+    \\    var nm = String(name).toLowerCase();
+    \\    return liveList(this, function(n){ return nm === '*' || n.tagName.toLowerCase() === nm; });
+    \\  };
+    \\  Node.prototype.getElementsByClassName = function(name){
+    \\    var want = String(name).split(/\s+/).filter(function(x){ return x; });
+    \\    if (!want.length) return liveList(this, function(){ return false; });
+    \\    return liveList(this, function(n){
+    \\      var cls = (n._attrs['class'] || '').split(/\s+/);
+    \\      for (var i = 0; i < want.length; i++) if (cls.indexOf(want[i]) < 0) return false;
+    \\      return true;
+    \\    });
+    \\  };
+    \\  Node.prototype.getElementById = function(id){
+    \\    var hits = collectBy(this, function(n){ return n._attrs['id'] === String(id); });
+    \\    return hits.length ? hits[0] : null;
     \\  };
     \\  Node.prototype.removeChild = function(n){
     \\    var i = this.children.indexOf(n);
@@ -143,20 +361,306 @@ pub const Prelude =
     \\    return n.__rewrite();
     \\  };
     \\  Node.prototype.setAttribute = function(k, v){
+    \\    k = this.__attrKey(k);
     \\    v = String(v);
     \\    this._attrs[k] = v;
     \\    if (k === 'style') { this._styleStore = {}; }
     \\    if (this.__p) __zf_setattr(this.__p, k, v); else this.__syncUp();
     \\  };
     \\  Node.prototype.getAttribute = function(k){
+    \\    k = this.__attrKey(k);
     \\    return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
     \\  };
     \\  Node.prototype.hasAttribute = function(k){
+    \\    k = this.__attrKey(k);
     \\    return Object.prototype.hasOwnProperty.call(this._attrs, k);
     \\  };
     \\  Node.prototype.removeAttribute = function(k){
+    \\    k = this.__attrKey(k);
     \\    delete this._attrs[k];
+    \\    if (this._attrNodes) delete this._attrNodes[k];
     \\    if (this.__p) __zf_setattr(this.__p, k, ''); else this.__syncUp();
+    \\  };
+    \\  // ---- 属性：命名空间版 + Attr 节点 + attributes(NamedNodeMap) ----
+    \\  // HTML 文档里的元素属性名一律小写（attributes.html 一大半断言就在测这个）
+    \\  Node.prototype.__htmlCase = function(){
+    \\    return this.namespaceURI === 'http://www.w3.org/1999/xhtml';
+    \\  };
+    \\  Node.prototype.__attrKey = function(name){
+    \\    var s = String(name);
+    \\    return this.__htmlCase() ? s.toLowerCase() : s;
+    \\  };
+    \\  Node.prototype.__attrNode = function(key){
+    \\    if (!this._attrNodes) this._attrNodes = {};
+    \\    if (!this._attrNodes[key]) {
+    \\      var a = makeAttr(this._doc, null, key, '');
+    \\      a.ownerElement = this;
+    \\      this._attrNodes[key] = a;
+    \\    }
+    \\    this._attrNodes[key].value = this._attrs[key];
+    \\    return this._attrNodes[key];
+    \\  };
+    \\  Node.prototype.__findNS = function(ns, local){
+    \\    for (var k in this._attrs) {
+    \\      var a = this._attrNodes && this._attrNodes[k];
+    \\      var an = a ? a.namespaceURI : null;
+    \\      var al = a ? a.localName : k;
+    \\      if (al === local && an === (ns === undefined ? null : ns)) return k;
+    \\    }
+    \\    return null;
+    \\  };
+    \\  Node.prototype.setAttributeNS = function(ns, qname, value){
+    \\    var key = this.__attrKey(qname);
+    \\    this._attrs[key] = String(value);
+    \\    if (!this._attrNodes) this._attrNodes = {};
+    \\    var a = makeAttr(this._doc, ns === undefined ? null : ns, key, String(value));
+    \\    a.ownerElement = this;
+    \\    this._attrNodes[key] = a;
+    \\    if (key === 'style') this._styleStore = {};
+    \\    if (this.__p) __zf_setattr(this.__p, key, String(value)); else this.__syncUp();
+    \\  };
+    \\  Node.prototype.getAttributeNS = function(ns, local){
+    \\    var k = this.__findNS(ns, local);
+    \\    return k === null ? null : this._attrs[k];
+    \\  };
+    \\  Node.prototype.hasAttributeNS = function(ns, local){
+    \\    return this.__findNS(ns, local) !== null;
+    \\  };
+    \\  Node.prototype.removeAttributeNS = function(ns, local){
+    \\    var k = this.__findNS(ns, local);
+    \\    if (k !== null) this.removeAttribute(k);
+    \\  };
+    \\  Node.prototype.getAttributeNode = function(name){
+    \\    var k = this.__attrKey(name);
+    \\    if (!Object.prototype.hasOwnProperty.call(this._attrs, k)) return null;
+    \\    return this.__attrNode(k);
+    \\  };
+    \\  Node.prototype.getAttributeNodeNS = function(ns, local){
+    \\    var k = this.__findNS(ns, local);
+    \\    return k === null ? null : this.__attrNode(k);
+    \\  };
+    \\  Node.prototype.setAttributeNode = function(attr){
+    \\    var old = this.getAttributeNode(attr.name);
+    \\    this.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+    \\    var cur = this.__attrNode(this.__attrKey(attr.name));
+    \\    cur.namespaceURI = attr.namespaceURI;
+    \\    cur.ownerElement = this;
+    \\    return old;
+    \\  };
+    \\  Node.prototype.setAttributeNodeNS = function(attr){ return this.setAttributeNode(attr); };
+    \\  Node.prototype.removeAttributeNode = function(attr){
+    \\    if (!attr || attr.ownerElement !== this) domError('attribute not owned by element', 'NOT_FOUND_ERR');
+    \\    this.removeAttribute(attr.name);
+    \\    attr.ownerElement = null;
+    \\    return attr;
+    \\  };
+    \\  Node.prototype.getAttributeNames = function(){
+    \\    var out = [];
+    \\    for (var k in this._attrs) out.push(k);
+    \\    return out;
+    \\  };
+    \\  Node.prototype.toggleAttribute = function(name, force){
+    \\    var has = this.hasAttribute(name);
+    \\    if (has && force !== true) { this.removeAttribute(name); return false; }
+    \\    if (!has && force !== false) { this.setAttribute(name, ''); return true; }
+    \\    return has;
+    \\  };
+    \\  Object.defineProperty(Node.prototype, 'attributes', {
+    \\    get: function(){
+    \\      var self = this;
+    \\      return new Proxy({}, {
+    \\        get: function(t, k){
+    \\          var names = self.getAttributeNames();
+    \\          if (k === 'length') return names.length;
+    \\          if (k === 'item') return function(i){ return names[i] === undefined ? null : self.__attrNode(names[i]); };
+    \\          if (k === 'getNamedItem') return function(n){ return self.getAttributeNode(n); };
+    \\          if (k === 'getNamedItemNS') return function(ns, l){ return self.getAttributeNodeNS(ns, l); };
+    \\          if (k === 'setNamedItem') return function(a){ return self.setAttributeNode(a); };
+    \\          if (k === 'removeNamedItem') return function(n){
+    \\            var a = self.getAttributeNode(n);
+    \\            if (!a) domError('no such attribute', 'NOT_FOUND_ERR');
+    \\            return self.removeAttributeNode(a);
+    \\          };
+    \\          if (k === 'removeNamedItemNS') return function(ns, l){
+    \\            var a = self.getAttributeNodeNS(ns, l);
+    \\            if (!a) domError('no such attribute', 'NOT_FOUND_ERR');
+    \\            return self.removeAttributeNode(a);
+    \\          };
+    \\          if (typeof k === 'string' && /^[0-9]+$/.test(k)) return names[+k] === undefined ? undefined : self.__attrNode(names[+k]);
+    \\          return t[k];
+    \\        },
+    \\        has: function(t, k){
+    \\          var names = self.getAttributeNames();
+    \\          if (k === 'length') return true;
+    \\          if (typeof k === 'string' && /^[0-9]+$/.test(k)) return +k < names.length;
+    \\          return k in t;
+    \\        }
+    \\      });
+    \\    }
+    \\  });
+    \\  // ---- innerHTML / outerHTML（自带一个够用的 HTML 分词器）----
+    \\  // 真实站点的 HTML 是 litehtml 在 C++ 侧解析的；这里只服务 JS 自己写字符串的场景
+    \\  // （React 的 dangerouslySetInnerHTML、WPT 的 innerHTML 用例）。
+    \\  var VOID_TAGS = { area:1, base:1, br:1, col:1, embed:1, hr:1, img:1, input:1, link:1, meta:1, param:1, source:1, track:1, wbr:1 };
+    \\  function parseHTML(d, str){
+    \\    var s = String(str), i = 0, out = [], stack = [], cur = out;
+    \\    while (i < s.length) {
+    \\      var lt = s.indexOf('<', i);
+    \\      if (lt < 0) { if (i < s.length) cur.push(d.createTextNode(s.slice(i))); break; }
+    \\      if (lt > i) { cur.push(d.createTextNode(s.slice(i, lt))); i = lt; }
+    \\      if (s.substr(i, 4) === '<!--') {
+    \\        var ce = s.indexOf('-->', i + 4);
+    \\        if (ce < 0) ce = s.length;
+    \\        cur.push(d.createComment(s.slice(i + 4, ce)));
+    \\        i = ce + 3; continue;
+    \\      }
+    \\      if (s.charAt(i + 1) === '/') {
+    \\        var ge = s.indexOf('>', i);
+    \\        if (ge < 0) break;
+    \\        var nm = s.slice(i + 2, ge).trim().toLowerCase();
+    \\        for (var k = stack.length - 1; k >= 0; k--) {
+    \\          if (stack[k].tagName.toLowerCase() === nm) { stack.length = k; break; }
+    \\        }
+    \\        cur = stack.length ? stack[stack.length - 1].children : out;
+    \\        i = ge + 1; continue;
+    \\      }
+    \\      if (s.charAt(i + 1) === '!') { var de = s.indexOf('>', i); i = de < 0 ? s.length : de + 1; continue; }
+    \\      // 开始标签：先按引号配对找到真正的 '>'
+    \\      var j = i + 1, quote = 0, gt = -1;
+    \\      for (; j < s.length; j++) {
+    \\        var ch = s.charAt(j);
+    \\        if (quote) { if (ch === quote) quote = 0; }
+    \\        else if (ch === '"' || ch === "'") quote = ch;
+    \\        else if (ch === '>') { gt = j; break; }
+    \\      }
+    \\      if (gt < 0) { cur.push(d.createTextNode(s.slice(i))); break; }
+    \\      var body = s.slice(i + 1, gt);
+    \\      var selfClose = body.charAt(body.length - 1) === '/';
+    \\      if (selfClose) body = body.slice(0, -1);
+    \\      var tm = /^([a-zA-Z0-9:_-]+)/.exec(body);
+    \\      if (!tm) { i = gt + 1; continue; }
+    \\      var tag = tm[1].toLowerCase();
+    \\      var el = d.createElement(tag);
+    \\      var re = /([^\s=\/]+)(?:\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g, am;
+    \\      var attrStr = body.slice(tm[1].length);
+    \\      while ((am = re.exec(attrStr))) {
+    \\        var val = am[3] !== undefined ? am[3] : am[4] !== undefined ? am[4] : am[5] !== undefined ? am[5] : '';
+    \\        el.setAttribute(am[1].toLowerCase(), val);
+    \\      }
+    \\      if (stack.length) el.parentNode = stack[stack.length - 1];
+    \\      cur.push(el);
+    \\      if (!VOID_TAGS[tag] && !selfClose) { stack.push(el); cur = el.children; }
+    \\      i = gt + 1;
+    \\    }
+    \\    return out;
+    \\  }
+    \\  Object.defineProperty(Node.prototype, 'innerHTML', {
+    \\    get: function(){ return this.__innerHTML(); },
+    \\    set: function(v){
+    \\      this.children.length = 0;
+    \\      this._text = '';
+    \\      var nodes = parseHTML(this._doc || doc, v);
+    \\      for (var i = 0; i < nodes.length; i++) {
+    \\        var n = nodes[i];
+    \\        n.parentNode = null;
+    \\        this.appendChild(n);
+    \\      }
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'outerHTML', {
+    \\    get: function(){ return this.__serialize(); },
+    \\    set: function(v){
+    \\      var p = this.parentNode;
+    \\      if (!p) return;
+    \\      var nodes = parseHTML(this._doc || doc, v);
+    \\      var frag = (this._doc || doc).createDocumentFragment();
+    \\      for (var i = 0; i < nodes.length; i++) frag.appendChild(nodes[i]);
+    \\      p.replaceChild(frag, this);
+    \\    }
+    \\  });
+    \\  // ---- 树的复制/替换/移动 ----
+    \\  Node.prototype.cloneNode = function(deep){
+    \\    var n = new Node(this.tagName, this.nodeType === 3, this._text, this.nodeType);
+    \\    for (var k in this._attrs) n._attrs[k] = this._attrs[k];
+    \\    n._doc = this._doc;
+    \\    if (this._ns !== undefined) n._ns = this._ns;
+    \\    if (this._prefix !== undefined) n._prefix = this._prefix;
+    \\    if (this._ln !== undefined) n._ln = this._ln;
+    \\    if (this.nodeType === 10) { n.name = this.name; n.publicId = this.publicId; n.systemId = this.systemId; n.nodeName = this.name; }
+    \\    if (this.nodeType === 7) { n.target = this.target; n.nodeName = this.target; }
+    \\    if (deep) {
+    \\      for (var i = 0; i < this.children.length; i++) {
+    \\        var c = this.children[i].cloneNode(true);
+    \\        c.parentNode = n;
+    \\        n.children.push(c);
+    \\      }
+    \\    }
+    \\    return n;
+    \\  };
+    \\  Node.prototype.replaceChild = function(n, old){
+    \\    if (n === null || n === undefined || old === null || old === undefined) throw new TypeError('replaceChild: node is required');
+    \\    if (old.parentNode !== this) domError('replaceChild: old child not in this parent', 'NOT_FOUND_ERR');
+    \\    if (n === old) return old;
+    \\    if (n.nodeType === 11) {
+    \\      var kids = n.children.slice();
+    \\      for (var fi = 0; fi < kids.length; fi++) { kids[fi].parentNode = null; this.insertBefore(kids[fi], old); }
+    \\      n.children.length = 0;
+    \\      this.removeChild(old);
+    \\      return old;
+    \\    }
+    \\    if (n.parentNode) n.parentNode.removeChild(n);
+    \\    var idx = this.children.indexOf(old);
+    \\    if (idx < 0) domError('replaceChild: old child lost', 'NOT_FOUND_ERR');
+    \\    this.children[idx] = n;
+    \\    n.parentNode = this;
+    \\    old.parentNode = null;
+    \\    this.__syncUp();
+    \\    return old;
+    \\  };
+    \\  // moveBefore：原子移动（不经过 remove），语义上等价于「先摘再插」
+    \\  Node.prototype.moveBefore = function(n, ref){
+    \\    if (n === ref || n === this) return;
+    \\    var p = n.parentNode;
+    \\    if (p) {
+    \\      var i = p.children.indexOf(n);
+    \\      if (i >= 0) p.children.splice(i, 1);
+    \\      n.parentNode = null;
+    \\    }
+    \\    this.insertBefore(n, ref || null);
+    \\  };
+    \\  Node.prototype.getElementsByTagNameNS = function(ns, local){
+    \\    var wantNs = ns === undefined ? null : ns, wantLocal = String(local).toLowerCase();
+    \\    return liveList(this, function(n){
+    \\      if (wantLocal !== '*' && n.localName.toLowerCase() !== wantLocal) return false;
+    \\      if (ns === '*') return true;
+    \\      return n.namespaceURI === wantNs;
+    \\    });
+    \\  };
+    \\  // ---- 命名空间查询 ----
+    \\  Node.prototype.lookupNamespaceURI = function(prefix){
+    \\    var p = prefix === undefined || prefix === '' ? null : String(prefix);
+    \\    var n = this;
+    \\    while (n && n.nodeType) {
+    \\      if (n.nodeType === 1) {
+    \\        if (n._prefix === p || (p === null && n._prefix === undefined)) {
+    \\          var ns = n.namespaceURI;
+    \\          if (ns) return ns;
+    \\        }
+    \\        var k = p === null ? 'xmlns' : 'xmlns:' + p;
+    \\        if (Object.prototype.hasOwnProperty.call(n._attrs, k)) return n._attrs[k] || null;
+    \\      }
+    \\      n = n.nodeType === 9 ? null : n.parentNode;
+    \\    }
+    \\    return (p === 'xml') ? 'http://www.w3.org/XML/1998/namespace' : null;
+    \\  };
+    \\  Node.prototype.isDefaultNamespace = function(ns){ return this.lookupNamespaceURI(null) === (ns === undefined ? null : ns); };
+    \\  Node.prototype.lookupPrefix = function(ns){
+    \\    var n = this;
+    \\    while (n && n.nodeType === 1) {
+    \\      if (n.namespaceURI === ns && n._prefix) return n._prefix;
+    \\      n = n.parentNode;
+    \\    }
+    \\    return null;
     \\  };
     \\  // ---- 事件系统（T7-E C2）----
     \\  // React 18 走根委托：只在容器上 addEventListener('click', fn, true/false)，
@@ -209,6 +713,18 @@ pub const Prelude =
     \\  FunEvent.prototype.stopImmediatePropagation = function(){ this._stop = true; this._stopNow = true; };
     \\  FunEvent.prototype.persist = function(){};
     \\  FunEvent.prototype.composedPath = function(){ return this._path; };
+    \\  // createEvent + initEvent 的老路径：库里（和 WPT）大量用它，不实现就是 NOT_SUPPORTED
+    \\  FunEvent.prototype.initEvent = function(type, bubbles, cancelable){
+    \\    this.type = String(type);
+    \\    this.bubbles = !!bubbles;
+    \\    this.cancelable = !!cancelable;
+    \\    this.defaultPrevented = false;
+    \\    this._initialized = true;
+    \\  };
+    \\  FunEvent.prototype.initCustomEvent = function(type, bubbles, cancelable, detail){
+    \\    this.initEvent(type, bubbles, cancelable);
+    \\    this.detail = detail;
+    \\  };
     \\  g.Event = FunEvent;
     \\  g.MouseEvent = FunEvent;
     \\  g.UIEvent = FunEvent;
@@ -258,12 +774,6 @@ pub const Prelude =
     \\    return !ev.defaultPrevented;
     \\  }
     \\  Node.prototype.dispatchEvent = function(ev){ return dispatchTo(this, ev); };
-    \\  Object.defineProperty(Node.prototype, 'firstChild', {
-    \\    get: function(){ return this.children.length ? this.children[0] : null; }
-    \\  });
-    \\  Object.defineProperty(Node.prototype, 'childNodes', {
-    \\    get: function(){ return this.children; }
-    \\  });
     \\  Object.defineProperty(Node.prototype, 'className', {
     \\    get: function(){ return this._attrs['class'] || ''; },
     \\    set: function(v){ this.setAttribute('class', v); }
@@ -329,6 +839,7 @@ pub const Prelude =
     \\  Object.defineProperty(Node.prototype, 'textContent', {
     \\    get: function(){
     \\      if (this.nodeType === 3) return this._text;
+    \\      if (this.nodeType === 8) return this._text;
     \\      var s = this._text;
     \\      for (var i = 0; i < this.children.length; i++) s += this.children[i].textContent;
     \\      return s;
@@ -343,18 +854,18 @@ pub const Prelude =
     \\  // 所以这一条是「点一下数字变一下」的必经之路。litehtml 侧没有按文本节点改字
     \\  // 的 ABI，只能把父节点的内容整体重写一次。
     \\  Object.defineProperty(Node.prototype, 'nodeValue', {
-    \\    get: function(){ return this.nodeType === 3 ? this._text : null; },
+    \\    get: function(){ return (this.nodeType === 3 || this.nodeType === 8) ? this._text : null; },
     \\    set: function(v){
-    \\      if (this.nodeType !== 3) return;
+    \\      if (this.nodeType !== 3 && this.nodeType !== 8) return;
     \\      this._text = String(v);
     \\      var p = this.parentNode;
     \\      if (p) p.__syncUp();
     \\    }
     \\  });
     \\  Object.defineProperty(Node.prototype, 'data', {
-    \\    get: function(){ return this.nodeType === 3 ? this._text : null; },
+    \\    get: function(){ return (this.nodeType === 3 || this.nodeType === 8) ? this._text : null; },
     \\    set: function(v){
-    \\      if (this.nodeType !== 3) return;
+    \\      if (this.nodeType !== 3 && this.nodeType !== 8) return;
     \\      this._text = String(v);
     \\      if (this.parentNode) this.parentNode.__syncUp();
     \\    }
@@ -383,24 +894,136 @@ pub const Prelude =
     \\    g.__wrapRec = wrapRec;
     \\    Node.prototype = wrapRec(Node.prototype, 'Node');
     \\  }
-    \\  var doc = {
-    \\    body: new Node('body', false, ''),
-    \\    head: new Node('head', false, ''),
-    \\    documentElement: new Node('html', false, ''),
-    \\    createElement: function(t){ return new Node(t, false, ''); },
-    \\    createTextNode: function(t){ return new Node('#text', true, t); },
-    \\    getElementById: function(){ return null; },
-    \\    querySelector: function(){ return null; },
-    \\    querySelectorAll: function(){ return []; },
-    \\    addEventListener: function(){ return Node.prototype.addEventListener.apply(doc, arguments); },
-    \\    removeEventListener: function(){ return Node.prototype.removeEventListener.apply(doc, arguments); },
-    \\    dispatchEvent: function(ev){ return dispatchTo(doc, ev); }
-    \\  };
+    \\  // ---- Attr ----
+    \\  // 属性节点（nodeType 2）：WPT 的 attributes / NamedNodeMap 一堆用例要真对象。
+    \\  function makeAttr(ownerDoc, ns, name, value){
+    \\    var fq = String(name);
+    \\    var parts = fq.split(':');
+    \\    var a = {
+    \\      nodeType: 2,
+    \\      name: fq,
+    \\      nodeName: fq,
+    \\      localName: parts.length > 1 ? parts[1] : fq,
+    \\      prefix: parts.length > 1 ? parts[0] : null,
+    \\      namespaceURI: ns === undefined ? null : ns,
+    \\      value: value === undefined ? '' : String(value),
+    \\      specified: true,
+    \\      ownerDocument: ownerDoc || null,
+    \\      ownerElement: null,
+    \\      _doc: ownerDoc || null
+    \\    };
+    \\    // textContent / nodeValue 对 Attr 就是它的值（WPT 的 attributes 用例会读）
+    \\    Object.defineProperty(a, 'textContent', {
+    \\      get: function(){ return a.value; },
+    \\      set: function(v){ a.value = String(v); if (a.ownerElement) a.ownerElement.setAttribute(a.name, a.value); }
+    \\    });
+    \\    Object.defineProperty(a, 'nodeValue', {
+    \\      get: function(){ return a.value; },
+    \\      set: function(v){ a.value = String(v); if (a.ownerElement) a.ownerElement.setAttribute(a.name, a.value); }
+    \\    });
+    \\    return a;
+    \\  }
+    \\  // ---- 文档工厂 ----
+    \\  // WPT 到处用 document.implementation.createHTMLDocument()，拿到的必须是「另一个文档」：
+    \\  // 节点要带 _doc，ownerDocument 才能正确回答（adoption 类用例全靠这个）。
+    \\  function newDocument(){
+    \\    // 用 Node.prototype 当原型：childNodes / appendChild / getElementsByTagName / firstChild
+    \\    // 这些全部白拿，不用在 document 上手抄一遍。
+    \\    var d = Object.create(Node.prototype);
+    \\    d.body = new Node('body', false, '');
+    \\    d.head = new Node('head', false, '');
+    \\    d.documentElement = new Node('html', false, '');
+    \\    d.children = [d.documentElement];
+    \\    d.createElement = function(t){ var n = new Node(t, false, ''); n._doc = d; return n; };
+    \\    d.createElementNS = function(ns, t){ var s = String(t); var n = new Node(s.split(':').pop(), false, ''); n._doc = d; n._ns = ns === null ? null : String(ns); if (s.indexOf(':') >= 0) { n._prefix = s.split(':')[0]; n.tagName = s.toUpperCase(); n.nodeName = n.tagName; } return n; };
+    \\    d.createTextNode = function(t){ var n = new Node('#text', true, t); n._doc = d; return n; };
+    \\    d.createComment = function(t){ var n = new Node('#comment', false, t, 8); n._doc = d; return n; };
+    \\    d.createDocumentFragment = function(){ var n = new Node('#document-fragment', false, '', 11); n._doc = d; return n; };
+    \\    d.createAttribute = function(name){ return makeAttr(d, null, String(name), ''); };
+    \\    d.createAttributeNS = function(ns, name){ return makeAttr(d, ns === null ? null : String(ns), String(name), ''); };
+    \\    d.createProcessingInstruction = function(target, data){
+    \\      var n = new Node('#processing-instruction', false, data === undefined ? '' : String(data), 7);
+    \\      n.target = String(target);
+    \\      n.nodeName = n.target;
+    \\      n._doc = d;
+    \\      return n;
+    \\    };
+    \\    d.createCDATASection = function(data){ var n = new Node('#cdata-section', false, data === undefined ? '' : String(data), 4); n._doc = d; return n; };
+    \\    d.adoptNode = function(node){ if (node) node._doc = d; return node; };
+    \\    d.importNode = function(node, deep){ return node; };
+    \\    d.createEvent = function(name){
+    \\      var n = String(name).toLowerCase();
+    \\      var known = { event: 1, events: 1, htmlevents: 1, svgevents: 1, customevent: 1, mouseevent: 1, mouseevents: 1,
+    \\                    uievent: 1, uievents: 1, keyboardevent: 1, keyboardevents: 1, focusevent: 1,
+    \\                    compositionevent: 1, wheelevent: 1, dragevent: 1, animationevent: 1, transitionevent: 1 };
+    \\      if (!known[n]) domError('createEvent: unsupported interface ' + name, 'NOT_SUPPORTED_ERR');
+    \\      return new FunEvent('');
+    \\    };
+    \\    d.querySelector = function(){ return null; };
+    \\    d.querySelectorAll = function(){ return []; };
+    \\    d.contentType = 'text/html';
+    \\    d.getElementsByTagNameNS = function(ns, local){ return Node.prototype.getElementsByTagNameNS.call(d, ns, local); };
+    \\    d.dispatchEvent = function(ev){ return dispatchTo(d, ev); };
+    \\    d.nodeType = 9;
+    \\    d.nodeName = '#document';
+    \\    d.tagName = '#document';
+    \\    Object.defineProperty(d, 'ownerDocument', { value: null, writable: true });
+    \\    d._doc = d;
+    \\    d.title = '';
+    \\    d.doctype = null;
+    \\    d.readyState = 'complete';
+    \\    d.documentElement._doc = d;
+    \\    d.head._doc = d;
+    \\    d.body._doc = d;
+    \\    d.documentElement.children.push(d.head, d.body);
+    \\    d.head.parentNode = d.documentElement;
+    \\    d.body.parentNode = d.documentElement;
+    \\    d.documentElement.parentNode = d;   // 事件冒泡要能一路走到 document
+    \\    d.activeElement = d.body;
+    \\    // DocumentType / Document 构造：够 createDocumentType 与 doctype 字段用
+    \\    d.implementation = {
+    \\      hasFeature: function(){ return true; },
+    \\      createDocumentType: function(name, publicId, systemId){
+    \\        var dt = new Node('#doctype', false, '', 10);
+    \\        dt.name = String(name);
+    \\        dt.publicId = publicId === undefined ? '' : String(publicId);
+    \\        dt.systemId = systemId === undefined ? '' : String(systemId);
+    \\        dt.nodeName = dt.name;
+    \\        dt._doc = d;
+    \\        return dt;
+    \\      },
+    \\      createDocument: function(ns, qname, doctype){
+    \\        var nd = newDocument();
+    \\        nd.doctype = doctype || null;
+    \\        if (qname) {
+    \\          var rootEl = nd.createElementNS(ns, qname);
+    \\          nd.replaceChild(rootEl, nd.documentElement);
+    \\          nd.documentElement = rootEl;
+    \\        }
+    \\        return nd;
+    \\      },
+    \\      createHTMLDocument: function(title){
+    \\        var nd = newDocument();
+    \\        if (title !== undefined) {
+    \\          var ti = nd.createElement('title');
+    \\          var tx = nd.createTextNode(String(title));
+    \\          ti.children.push(tx);
+    \\          tx.parentNode = ti;
+    \\          nd.head.children.push(ti);
+    \\          ti.parentNode = nd.head;
+    \\          nd.title = String(title);
+    \\        }
+    \\        return nd;
+    \\      }
+    \\    };
+    \\    return d;
+    \\  }
+    \\  var doc = newDocument();
     \\  doc.body.__p = __zf_body();
     \\  // React 的事件委托会顺着 ownerDocument 去找 document（listenToAllSupportedEvents 里
     \\  // `var b = 9 === a.nodeType ? a : a.ownerDocument;`），节点没这个属性就直接炸。
     \\  Object.defineProperty(Node.prototype, 'ownerDocument', {
-    \\    get: function(){ return doc; }
+    \\    get: function(){ return this._doc || doc; }
     \\  });
     \\  doc.nodeType = 9;
     \\  doc.nodeName = '#document';
@@ -433,6 +1056,9 @@ pub const Prelude =
     \\  g.HTMLDocument = function HTMLDocument(){};
     \\  g.Document = g.HTMLDocument;
     \\  g.Text = function Text(){};
+    \\  g.DocumentFragment = function DocumentFragment(){ return new Node('#document-fragment', false, '', 11); };
+    \\  g.Comment = function Comment(){ return new Node('#comment', false, '', 8); };
+    \\  g.CharacterData = Node;
     \\  doc.activeElement = doc.body;
     \\  if (doc.body.__p) g.__byPtr[doc.body.__p] = doc.body;
     \\  // document 也套一层（原型已在上面对 doc 的创建之前换好了）

@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C / C2 / C3 已过 + C4 基线已建（2026-12-19，WPT dom/nodes 1.82%）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档已过（2026-12-19，WPT dom/nodes 21.13%）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -398,17 +398,40 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
   桥这一轮同步补进：`g.self`、`ownerDocument`、`document.nodeType=9`、11 个 `HTML*Element` 构造器、
   Promise 版 `MessageChannel` + `setTimeout` 兜底、`console` 记录到 `__logs`（否则 Promise 微任务里的异常永远看不见）。
 
-### T7-E 下一步（C5）
+### T7-E 下一步（C6 及以后）
 
-1. **按缺口清单补 DOM**（`docs/T7-E-WPT基线.md` §3、§4 有排序）：
-   `document.implementation` → `createDocumentFragment` / `append` / `prepend` / `replaceChildren`
-   → `createComment` / `createProcessingInstruction` / `doctype` → 命名空间三件套
-   → `cloneNode` / `attributes` → 选择器引擎。
-2. **选择器引擎**（唯一要写的新子系统）：先支持 `#id`、`.class`、`tag`、`[attr]`、后代/子代、`*`。
-3. **`create_element` 进 ABI**：稳态已是局部重写（`__stats.maxNodes=1`），这条是为了节点身份稳定。
-4. **`value` tracker**：`Object.defineProperty(node, 'value', …)` 挂节点自身这条路径未实测。
-5. **inline 元素矩形**：`span` 这类 inline 的 `get_placement()` 是 0，要量框得从 `render_item` 的 box 取。
-6. 栈配额按实测回调（现在 4MB 只到 65 层 JS 递归）。
+C5 三档已落地（1.82% → 21.13%，见下）。剩下的缺口按实测失败数排：
+
+1. **选择器引擎**（唯一要写的新子系统）：`ParentNode-querySelector-escapes` 68 条、`Element-closest` 29 条
+   都挂在这上面。先支持 `#id`、`.class`、`tag`、`[attr]`、`[attr=val]`、后代/子代、`*`、`:not(简单)`。
+2. **`Node-cloneNode` 细节**（68 条）：属性节点身份、`_attrs` 顺序、克隆后 `ownerDocument`。
+3. **`insertBefore` / `removeChild` 的规范校验**（34 + 28 条）：`NotFoundError`、自引用、`Document` 亲缘限制。
+4. **`createEvent` 家族**（252 条，`Document-createEvent.https.html` 一个文件）：`initEvent` 后重新派发、
+   各接口的 `instanceof`、`type` 默认值。
+5. **`MutationObserver`**：34 条属性用例；要做的话得配真微任务队列，排在选择器之后。
+6. **`Document-createElement-namespace`**（49 条）与 `lookupNamespaceURI`（35 条）：命名空间继承语义。
+7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+
+### 已完成：T7-E C5 DOM 缺口三档
+
+按 C4 缺口清单逐档补，每档都实测复跑（398 文件 / dom/nodes）：
+
+| 档 | 补了什么 | tests | pass | rate | script_err |
+|---|---|---|---|---|---|
+| C4 基线 | — | 1973 | 36 | 1.82% | 90 |
+| C5-1 | `DOMException`(带 code 表) / `Node` 支持注释与片段 / `appendChild` 规范校验(空值、叶子、片段搬孩子) / `append`·`prepend`·`replaceChildren`·`remove` / `document.implementation`(`createHTMLDocument`·`createDocument`·`createDocumentType`) / `createComment` / `createDocumentFragment` / `ownerDocument` 读 `_doc` | 2169 | 54 | 2.49% | 81 |
+| C5-2 | CharacterData 全套(`appendData`·`insertData`·`deleteData`·`replaceData`·`substringData`·`length`) / ChildNode(`before`·`after`·`replaceWith`) / `firstChild`·`lastChild`·`nextSibling`·`previousSibling` / 活体 `childNodes` / `getElementsByTagName`·`getElementsByClassName`·`getElementById` / `createEvent`+`initEvent` / `createProcessingInstruction`·`createCDATASection` / `adoptNode` / `localName`·`prefix`·`namespaceURI` | 2187 | 237 | 10.84% | 76 |
+| C5-3 | `innerHTML`·`outerHTML` + 自带 HTML 分词器 / `cloneNode` / `replaceChild` / `moveBefore` / `attributes`(NamedNodeMap，活体) / `setAttributeNS`·`getAttributeNS`·`hasAttributeNS`·`removeAttributeNS`·`getAttributeNode`·`setAttributeNode`·`removeAttributeNode`·`getAttributeNames`·`toggleAttribute` / `lookupNamespaceURI`·`isDefaultNamespace`·`lookupPrefix` / `getElementsByTagNameNS` / `contentType` | 2234 | 472 | 21.13% | 71 |
+
+- **属性名大小写**：HTML 命名空间下 `setAttribute/getAttribute/…` 一律折叠成小写（`attributes.html` 大半断言在测它），
+  `createElementNS` 建的外来命名空间元素保留原样。
+- **回归**：`t7e-react` / `t7e-event` / `t7e-hit` 三档全绿，点击路径数字没抬（`place-button 17,13,24,24`、
+  `BUTTON@29,25(hops=0)`、dispatch 1920µs）。
+- **踩坑（重要）**：`Object.defineProperty` 重复定义同一个属性（`childNodes` / `firstChild` 各写了两遍）
+  → QuickJS `TypeError: property is not configurable` → 整个 Prelude 装不起来 → **全部文件 0 断言**
+  （`tests=0`）。以后看到 `SUMMARY tests=0` 先怀疑桥挂在了最前面，而不是测试本身。
+- **踩坑**：`document` 改成 `Object.create(Node.prototype)` 后，`ownerDocument` 的访问器会被继承，
+  必须用 `defineProperty(d,'ownerDocument',{value:null})` 把自有属性压上去。
 
 ### 已完成：T7-E C4 WPT 基线
 
