@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器 + C7 校验 + C8 MutationObserver（2026-12-19，WPT dom/nodes 31.16%）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器 + C7 校验 + C8 MutationObserver + C9 异常名/转换/字符引用（2026-12-19，WPT dom/nodes 42.84%）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -412,6 +412,23 @@ C5 三档 + C6 选择器 + C7-1/C7-2 已落地（1.82% → 25.79%）。剩下的
    `fetch` 和 `DOMParser`（29 条 DOMParser 缺失），属于「要真 XML 解析器」的一块，往后排。
 6. 伪类补齐：`:invalid`、`:has()`、`:checked` 等（`Element-closest` 剩 6 条）。
 7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+
+### 已完成：T7-E C9 异常名 / WebIDL 转换 / 字符引用 / 文档身份（31.16% → 42.84%）
+
+- **DOMException 的 name 改规范名**（`HierarchyRequestError` 而不是 `HIERARCHY_REQUEST_ERR`），
+  同时把 `assert_throws_dom` 改成「规范名或旧式常量或 code 任一对得上就算过」。
+  这一改贡献了绝大部分收益：大量插入/删除失败用例之前全被判失败。
+- **ChildNode 参数按 WebIDL 转换**：`after(null)` 插文本 `"null"`，不再抛 `TypeError`（36 条）。
+- **字符引用解码**：`&#x00A0;` 等数字引用 + `amp/lt/gt/quot/apos/nbsp`，文本与属性值都过
+  （`getElementsByClassName-whitespace-class-names` 26 条）。
+- **ownerDocument 身份**：`__wpt` 下主文档被 Proxy 包了一层，元素的 `_doc` 指向裸对象，
+  两个对象 `show()` 都打成 `"[object Object]"`，从日志看不出差异（28 条）。
+  给主文档打 `__mainDoc` 标记后在 getter 里统一返回 `g.document`。
+- **插入前校验顺序**照规范排（父类型 → 祖先 → 引用孩子 → 节点类型 → 位置 → 文档结构），
+  `Node-insertBefore` 的「Should check … before checking …」三条用例才对得上。
+
+数字：tests 2311 / pass 990 / **42.84%** / script_err 55。`Node-insertBefore` 6/40 → 23/40，
+`Node-removeChild` 0/28 → 12/28。
 
 ### 已完成：T7-E C8 MutationObserver + 注入兜底（25.79% → 31.16%）
 

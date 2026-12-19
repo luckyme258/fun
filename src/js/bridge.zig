@@ -39,10 +39,33 @@ pub const Prelude =
     \\    ABORT_ERR: 20, URL_MISMATCH_ERR: 21, QUOTA_EXCEEDED_ERR: 22, TIMEOUT_ERR: 23,
     \\    INVALID_NODE_TYPE_ERR: 24, DATA_CLONE_ERR: 25
     \\  };
+    \\  // 旧式常量名 -> 标准 name。规范里 e.name 必须是 'HierarchyRequestError' 这种驼峰形式，
+    \\  // 把 'HIERARCHY_REQUEST_ERR' 直接塞进 name 会让 assert_throws_dom 全判失败
+    \\  // （实测 44 条 "threw HIERARCHY_REQUEST_ERR/3, expected DOMException"）。
+    \\  var DOM_NAMES = {
+    \\    INDEX_SIZE_ERR: 'IndexSizeError', DOMSTRING_SIZE_ERR: 'DOMStringSizeError',
+    \\    HIERARCHY_REQUEST_ERR: 'HierarchyRequestError', WRONG_DOCUMENT_ERR: 'WrongDocumentError',
+    \\    INVALID_CHARACTER_ERR: 'InvalidCharacterError', NO_DATA_ALLOWED_ERR: 'NoDataAllowedError',
+    \\    NO_MODIFICATION_ALLOWED_ERR: 'NoModificationAllowedError', NOT_FOUND_ERR: 'NotFoundError',
+    \\    NOT_SUPPORTED_ERR: 'NotSupportedError', INUSE_ATTRIBUTE_ERR: 'InUseAttributeError',
+    \\    INVALID_STATE_ERR: 'InvalidStateError', SYNTAX_ERR: 'SyntaxError',
+    \\    INVALID_MODIFICATION_ERR: 'InvalidModificationError', NAMESPACE_ERR: 'NamespaceError',
+    \\    INVALID_ACCESS_ERR: 'InvalidAccessError', VALIDATION_ERR: 'ValidationError',
+    \\    TYPE_MISMATCH_ERR: 'TypeMismatchError', SECURITY_ERR: 'SecurityError',
+    \\    NETWORK_ERR: 'NetworkError', ABORT_ERR: 'AbortError',
+    \\    URL_MISMATCH_ERR: 'URLMismatchError', QUOTA_EXCEEDED_ERR: 'QuotaExceededError',
+    \\    TIMEOUT_ERR: 'TimeoutError', INVALID_NODE_TYPE_ERR: 'InvalidNodeTypeError',
+    \\    DATA_CLONE_ERR: 'DataCloneError'
+    \\  };
     \\  function DOMException(message, name){
     \\    this.message = message === undefined ? '' : String(message);
-    \\    this.name = name === undefined ? 'Error' : String(name);
-    \\    this.code = DOM_CODES[this.name] || 0;
+    \\    var raw = name === undefined ? 'Error' : String(name);
+    \\    this.code = DOM_CODES[raw] || 0;
+    \\    this.name = DOM_NAMES[raw] || raw;
+    \\    // 调用方直接写规范名时把 code 也补上
+    \\    if (this.code === 0) {
+    \\      for (var k in DOM_NAMES) if (DOM_NAMES[k] === raw) { this.code = DOM_CODES[k]; break; }
+    \\    }
     \\  }
     \\  DOMException.prototype = Object.create(Error.prototype);
     \\  DOMException.prototype.constructor = DOMException;
@@ -262,11 +285,13 @@ pub const Prelude =
     \\  function ensurePreInsertionValidity(parent, node, child){
     \\    if (node === null || node === undefined) throw new TypeError('node is required');
     \\    if (typeof node !== 'object' || node.nodeType === undefined) throw new TypeError('node is not a Node');
+    \\    // 顺序照规范走，WPT 专门有用例测这个顺序（Node-insertBefore 里三条以
+    \\    // "Should check … before checking …" 命名的断言）：父类型 → 祖先 → 引用孩子 → 节点类型
     \\    if (!parent.__canHost()) domError('parent is not an Element, Document or DocumentFragment', 'HIERARCHY_REQUEST_ERR');
+    \\    if (isInclusiveAncestor(node, parent)) domError('the node is an ancestor of the parent', 'HIERARCHY_REQUEST_ERR');
     \\    if (child !== null && child !== undefined && child.parentNode !== parent) {
     \\      domError('the reference child is not a child of this node', 'NOT_FOUND_ERR');
     \\    }
-    \\    if (isInclusiveAncestor(node, parent)) domError('the node is an ancestor of the parent', 'HIERARCHY_REQUEST_ERR');
     \\    if (node.nodeType === 11) {
     \\      // 片段：按它的孩子逐个校验（片段自己永远不进树）
     \\      for (var i = 0; i < node.children.length; i++) checkOneInsertable(parent, node.children[i], child);
@@ -303,13 +328,13 @@ pub const Prelude =
     \\    return n;
     \\  };
     \\  // ParentNode / ChildNode 混入里最常用的几个
+    \\  // 参数不是节点就按 WebIDL 的 (Node or DOMString) 规则转字符串：
+    \\  // after(null) 应该插入文本 "null"，不是抛 TypeError（实测 36 条踩在这上面）。
     \\  Node.prototype.__toNode = function(x){
-    \\    if (typeof x === 'string') {
-    \\      var t = new Node('#text', true, x);
-    \\      t._doc = this._doc;
-    \\      return t;
-    \\    }
-    \\    return x;
+    \\    if (x && typeof x === 'object' && x.nodeType !== undefined) return x;
+    \\    var t = new Node('#text', true, String(x));
+    \\    t._doc = this._doc;
+    \\    return t;
     \\  };
     \\  Node.prototype.append = function(){
     \\    for (var i = 0; i < arguments.length; i++) this.appendChild(this.__toNode(arguments[i]));
@@ -717,13 +742,30 @@ pub const Prelude =
     \\  var VOID_TAGS = { area:1, base:1, br:1, col:1, embed:1, hr:1, img:1, input:1, link:1, meta:1, param:1, source:1, track:1, wbr:1 };
     \\  function parseHTML(d, str){
     \\    var s = String(str), i = 0, out = [], stack = [], cur = out, owner = null;
+    \\    // 字符引用：数字引用 &#x00A0; / &#160; 和常见的几个命名实体。
+    \\    // 站点上 &amp; 满页都是，WPT 的 whitespace-class-names 更是整篇用 &#x00A0; 当 class，
+    \\    // 不解码的话 class 名长度对不上、classList 也认不出来。
+    \\    var ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+    \\    function unent(x){
+    \\      if (!x || x.indexOf('&') < 0) return x;
+    \\      return x.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/g, function(m, body){
+    \\        if (body.charAt(0) === '#') {
+    \\          var cp = body.charAt(1) === 'x' || body.charAt(1) === 'X'
+    \\            ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+    \\          if (!isFinite(cp) || cp <= 0 || cp > 0x10FFFF) return m;
+    \\          try { return String.fromCodePoint(cp); } catch (e) { return m; }
+    \\        }
+    \\        var k = body.toLowerCase();
+    \\        return ENT[k] === undefined ? m : ENT[k];
+    \\      });
+    \\    }
     \\    // 文本/注释也要挂 parentNode：不挂的话 previousSibling / textContent / 事件冒泡
     \\    // 走到文本节点就断链（实测 `form + form`、`:last-child` 全栽在这上面）。
     \\    function put(n){ if (owner) n.parentNode = owner; cur.push(n); }
     \\    while (i < s.length) {
     \\      var lt = s.indexOf('<', i);
-    \\      if (lt < 0) { if (i < s.length) put(d.createTextNode(s.slice(i))); break; }
-    \\      if (lt > i) { put(d.createTextNode(s.slice(i, lt))); i = lt; }
+    \\      if (lt < 0) { if (i < s.length) put(d.createTextNode(unent(s.slice(i)))); break; }
+    \\      if (lt > i) { put(d.createTextNode(unent(s.slice(i, lt)))); i = lt; }
     \\      if (s.substr(i, 4) === '<!--') {
     \\        var ce = s.indexOf('-->', i + 4);
     \\        if (ce < 0) ce = s.length;
@@ -750,7 +792,7 @@ pub const Prelude =
     \\        else if (ch === '"' || ch === "'") quote = ch;
     \\        else if (ch === '>') { gt = j; break; }
     \\      }
-    \\      if (gt < 0) { put(d.createTextNode(s.slice(i))); break; }
+    \\      if (gt < 0) { put(d.createTextNode(unent(s.slice(i)))); break; }
     \\      var body = s.slice(i + 1, gt);
     \\      var selfClose = body.charAt(body.length - 1) === '/';
     \\      if (selfClose) body = body.slice(0, -1);
@@ -762,7 +804,7 @@ pub const Prelude =
     \\      var attrStr = body.slice(tm[1].length);
     \\      while ((am = re.exec(attrStr))) {
     \\        var val = am[3] !== undefined ? am[3] : am[4] !== undefined ? am[4] : am[5] !== undefined ? am[5] : '';
-    \\        el.setAttribute(am[1].toLowerCase(), val);
+    \\        el.setAttribute(am[1].toLowerCase(), unent(val));
     \\      }
     \\      put(el);
     \\      if (!VOID_TAGS[tag] && !selfClose) { stack.push(el); cur = el.children; owner = el; }
@@ -1521,12 +1563,20 @@ pub const Prelude =
     \\  // React 的事件委托会顺着 ownerDocument 去找 document（listenToAllSupportedEvents 里
     \\  // `var b = 9 === a.nodeType ? a : a.ownerDocument;`），节点没这个属性就直接炸。
     \\  Object.defineProperty(Node.prototype, 'ownerDocument', {
-    \\    get: function(){ return this._doc || doc; }
+    \\    get: function(){
+    \\      var dd = this._doc;
+    \\      // 主文档在 __wpt 模式下会被 Proxy 包一层，而元素的 _doc 指向裸对象。
+    \\      // 不统一回 g.document 的话 `assert_equals(el.ownerDocument, document)` 永远失败
+    \\      // （两边的 show() 都打成 "[object Object]"，看不出差在哪，实测 28 条栽在这）。
+    \\      if (dd && dd.__mainDoc === true && g.document) return g.document;
+    \\      return dd || doc;
+    \\    }
     \\  });
     \\  doc.nodeType = 9;
     \\  doc.nodeName = '#document';
     \\  doc.tagName = '#document';
     \\  doc.ownerDocument = null;
+    \\  doc.__mainDoc = true;
     \\  g.document = doc;
     \\  // 浏览器里 DOM 接口都是全局构造器，库到处拿它们做 instanceof（React 的
     \\  // getActiveElementDeep 就会写 `b instanceof a.HTMLIFrameElement`）。

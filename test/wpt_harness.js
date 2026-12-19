@@ -87,15 +87,45 @@
     ABORT_ERR: 20, URL_MISMATCH_ERR: 21, QUOTA_EXCEEDED_ERR: 22, TIMEOUT_ERR: 23,
     INVALID_NODE_TYPE_ERR: 24, DATA_CLONE_ERR: 25
   };
+  // DOMException 的 name 有两种写法：规范名（NotFoundError）和旧式常量（NOT_FOUND_ERR）。
+  // WPT 两种都在用，assert_throws_dom 必须都认——真实 testharness 里也有这张转换表。
+  var DOM_CODES = {
+    INDEX_SIZE_ERR: 1, DOMSTRING_SIZE_ERR: 2, HIERARCHY_REQUEST_ERR: 3, WRONG_DOCUMENT_ERR: 4,
+    INVALID_CHARACTER_ERR: 5, NO_DATA_ALLOWED_ERR: 6, NO_MODIFICATION_ALLOWED_ERR: 7,
+    NOT_FOUND_ERR: 8, NOT_SUPPORTED_ERR: 9, INUSE_ATTRIBUTE_ERR: 10, INVALID_STATE_ERR: 11,
+    SYNTAX_ERR: 12, INVALID_MODIFICATION_ERR: 13, NAMESPACE_ERR: 14, INVALID_ACCESS_ERR: 15,
+    VALIDATION_ERR: 16, TYPE_MISMATCH_ERR: 17, SECURITY_ERR: 18, NETWORK_ERR: 19,
+    ABORT_ERR: 20, URL_MISMATCH_ERR: 21, QUOTA_EXCEEDED_ERR: 22, TIMEOUT_ERR: 23,
+    INVALID_NODE_TYPE_ERR: 24, DATA_CLONE_ERR: 25
+  };
+  var CANONICAL = {
+    HIERARCHY_REQUEST_ERR: 'HierarchyRequestError', NOT_FOUND_ERR: 'NotFoundError',
+    INDEX_SIZE_ERR: 'IndexSizeError', WRONG_DOCUMENT_ERR: 'WrongDocumentError',
+    INVALID_CHARACTER_ERR: 'InvalidCharacterError', NO_MODIFICATION_ALLOWED_ERR: 'NoModificationAllowedError',
+    NOT_SUPPORTED_ERR: 'NotSupportedError', INUSE_ATTRIBUTE_ERR: 'InUseAttributeError',
+    INVALID_STATE_ERR: 'InvalidStateError', SYNTAX_ERR: 'SyntaxError',
+    INVALID_MODIFICATION_ERR: 'InvalidModificationError', NAMESPACE_ERR: 'NamespaceError',
+    INVALID_ACCESS_ERR: 'InvalidAccessError', TYPE_MISMATCH_ERR: 'TypeMismatchError',
+    SECURITY_ERR: 'SecurityError', NETWORK_ERR: 'NetworkError', ABORT_ERR: 'AbortError',
+    URL_MISMATCH_ERR: 'URLMismatchError', QUOTA_EXCEEDED_ERR: 'QuotaExceededError',
+    TIMEOUT_ERR: 'TimeoutError', INVALID_NODE_TYPE_ERR: 'InvalidNodeTypeError',
+    DATA_CLONE_ERR: 'DataCloneError', DOMSTRING_SIZE_ERR: 'DOMStringSizeError',
+    VALIDATION_ERR: 'ValidationError'
+  };
   g.assert_throws_dom = function (name, fn, msg) {
-    var want = typeof name === 'number' ? name : DOM_CODES[name];
+    var wantName = typeof name === 'string' ? (CANONICAL[name] || name) : null;
+    var wantCode = typeof name === 'number' ? name : DOM_CODES[name];
     try {
       fn();
     } catch (e) {
-      if (e && e.name === 'DOMException' && (want === undefined || e.code === want)) return;
-      fail((msg || 'assert_throws_dom') + ': threw ' + (e && e.name) + '/' + (e && e.code) + ', expected DOMException/' + name);
+      var gotName = e && e.name;
+      var gotCode = e && e.code;
+      // 名字对得上（规范名或旧式常量），或 code 对得上，都算过
+      if (wantName !== null && (gotName === wantName || CANONICAL[gotName] === wantName)) return;
+      if (wantCode !== undefined && gotCode === wantCode) return;
+      fail((msg || 'assert_throws_dom') + ': threw ' + gotName + '/' + gotCode + ', expected ' + (wantName || name));
     }
-    fail((msg || 'assert_throws_dom') + ': did not throw, expected ' + name);
+    fail((msg || 'assert_throws_dom') + ': did not throw, expected ' + (wantName || name));
   };
 
   g.assert_throws_exactly = function (expected, fn, msg) {

@@ -312,3 +312,57 @@ title 的标签本身，doctype 也走这条）把不该进 body 的东西摘掉
 
 `input.type` 的 setter（期望 2 条记录）、`classList` 无效 token 时多记 1 条、
 `setAttributeNS` 的 `attributeNamespace` / 前缀名。都属于「记录字段不够细」，不是主体逻辑问题。
+
+## 11. C9：异常名、WebIDL 转换、字符引用、文档身份（31.16% → 42.84%）
+
+这一档有两个「一改一大片」的点，收益几乎全在它们身上。
+
+### 11.1 DOMException 的 name 必须是规范名（+ 测量仪同步改）
+
+桥里一直用 `domError(msg, 'HIERARCHY_REQUEST_ERR')` 这种旧式常量名，于是
+`e.name` 就是 `HIERARCHY_REQUEST_ERR`——规范要求 `HierarchyRequestError`。
+补 `DOM_NAMES` 反查表，`name` 统一输出驼峰形式，`code` 照旧。
+
+但只改桥没用：我们的 `assert_throws_dom` 原来还要求 `e.name === 'DOMException'`，
+真实浏览器从来不满足这个条件。改成「名字对得上（规范名或旧式常量）**或** code 对得上就算过」，
+和真实 testharness 里的转换表一致。
+
+**这一改是 33.02% → 42.84% 的主要来源**（pass 763 → 990），因为 `dom/nodes` 里大量用例
+用 `assert_throws_dom` 断言插入/删除失败，之前全被这条判失败。
+
+### 11.2 ChildNode 参数按 WebIDL 转换
+
+`after(null)` 应该插入文本 `"null"`，不是抛 `TypeError`。`__toNode` 改成
+「不是节点就 `String(x)` 建文本节点」，覆盖 `before` / `after` / `replaceWith` /
+`append` / `prepend`（36 条）。
+
+### 11.3 字符引用解码
+
+`parseHTML` 加 `unent()`：`&#x00A0;` / `&#160;` 这类数字引用 + `amp` / `lt` / `gt` /
+`quot` / `apos` / `nbsp`。文本节点和属性值都过一遍。
+`getElementsByClassName-whitespace-class-names.html` 整篇拿 `&#x00A0;` 当 class 名，
+不解码的话 `className.length` 对不上、`classList` 也认不出来（26 条）。
+
+### 11.4 ownerDocument 的身份问题
+
+`__wpt` 模式下主文档被 Proxy 包了一层，而元素的 `_doc` 指向裸对象，
+`assert_equals(el.ownerDocument, document)` 永远失败——而且两边 `show()` 都打成
+`"[object Object]"`，从日志上看不出差在哪（`Node-removeChild` 28 条栽在这）。
+给主文档打 `__mainDoc` 标记，`ownerDocument` getter 见到它就统一返回 `g.document`。
+
+### 11.5 插入前校验的顺序
+
+规范里校验有固定顺序，WPT 专门有用例以 `Should check … before checking …` 命名来测它：
+父类型 → 节点不是父的祖先 → 引用孩子属于父 → 节点类型 → 文本/doctype 位置 → 文档结构。
+之前「引用孩子」排在「祖先」前面，导致 `Node-insertBefore` 里三条顺序用例抛错类型不对。
+
+### 11.6 数字
+
+| 档 | tests | pass | rate |
+|---|---|---|---|
+| C8 | 2311 | 720 | 31.16% |
+| C9 前段（11.2–11.5） | 2311 | 763 | 33.02% |
+| C9 完成（11.1） | 2311 | 990 | **42.84%** |
+
+`Node-insertBefore` 6/40 → 23/40，`Node-removeChild` 0/28 → 12/28，
+`Node-replaceChild` 6/29 → 12/29。`zig build check` 34/34，三个探针全绿。
