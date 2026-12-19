@@ -28,6 +28,17 @@
 
   function fail(msg) { throw new AssertionError(msg); }
 
+  // WPT 的「可选项」断言：条件不成立时整个用例记为 SKIP，不算通过也不算失败。
+  // 真实 testharness 也是这个语义；不区分的话，没实现的 optional 特性会被算成失败，
+  // 通过率就没法看了（touch 事件那几条就是这种情况）。
+  function SkipError(msg) { this.name = 'SkipError'; this.message = msg || ''; }
+  SkipError.prototype = Object.create(Error.prototype);
+  SkipError.prototype.constructor = SkipError;
+  g.assert_implements_optional = function (cond, msg) {
+    if (!cond) throw new SkipError('optional not implemented: ' + (msg || ''));
+  };
+  g.assert_optional = g.assert_implements_optional;
+
   function show(v) {
     if (typeof v === 'string') return '"' + v + '"';
     if (v === null) return 'null';
@@ -173,6 +184,11 @@
       if (finished) return;
       finished = true;
       runCleanups();
+      // assert_implements_optional 抛的 SkipError 不记 FAIL，记 SKIP（不计入通过率）
+      if (status === 'FAIL' && typeof msg === 'string' && msg.indexOf('SkipError:') === 0) {
+        status = 'SKIP';
+        msg = '';
+      }
       rec(name, status, msg);
     }
 

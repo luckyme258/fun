@@ -366,3 +366,56 @@ title 的标签本身，doctype 也走这条）把不该进 body 的东西摘掉
 
 `Node-insertBefore` 6/40 → 23/40，`Node-removeChild` 0/28 → 12/28，
 `Node-replaceChild` 6/29 → 12/29。`zig build check` 34/34，三个探针全绿。
+
+## 12. C10：createEvent 与事件接口分层（42.84% → 47.16%）
+
+`Document-createEvent.https.html` 是剩下单块最大的文件（252 条失败），处理完变 273/273。
+
+### 12.1 每个事件接口必须是独立构造函数
+
+WPT 直接断言 `Object.getPrototypeOf(document.createEvent('MouseEvent')) === window.MouseEvent.prototype`。
+早先 `g.Event = g.MouseEvent = g.UIEvent = g.CustomEvent = FunEvent`，全都指同一个 prototype，
+这条断言永远不可能过。改成 `defEventIface(name, parent)` 按规范建链：
+
+    Event ← UIEvent ← MouseEvent ← DragEvent
+    Event ← KeyboardEvent / FocusEvent / CompositionEvent / TextEvent
+    Event ← CustomEvent / BeforeUnloadEvent / HashChangeEvent / MessageEvent /
+            StorageEvent / DeviceMotionEvent / DeviceOrientationEvent / AnimationEvent / TransitionEvent
+    MouseEvent ← WheelEvent / PointerEvent
+
+### 12.2 createEvent 只认 legacy 别名表
+
+按规范，`createEvent` 只支持 legacy 别名（`Events` / `HTMLEvents` / `SVGEvents` / `MouseEvents` /
+`UIEvents` 这些复数形式也只认表里列出的）。`WheelEvent` / `PointerEvent` / `AnimationEvent` /
+`TransitionEvent` 虽然是全局构造函数，但**不在**表里，传进去必须抛 `NotSupportedError`
+（一开始把它们也加进表里，反而多错 4 条）。
+
+大小写不敏感：`testAlias` 会把每个别名分别按原样、全小写、全大写各测一遍。
+
+### 12.3 新建事件的初始态
+
+`Object.create(iface.prototype)` 之后不走构造函数初始化，直接压规范初值：
+`type = ''`、`target` / `currentTarget` 为 `null`、`eventPhase = 0`、
+`bubbles` / `cancelable` / `defaultPrevented` / `isTrusted` 全 `false`。
+
+顺带修了 `FunEvent` 里一个早就该修的默认值：`bubbles = init.bubbles !== false` 让缺省变成"可冒泡"，
+而 `EventInit` 里两个默认都是 `false`。
+
+### 12.4 测量仪：optional 断言记 SKIP
+
+TouchEvent 那几条用 `assert_implements_optional('ontouchstart' in document, …)`。
+补了 `assert_implements_optional`，条件不成立时抛 `SkipError`，harness 把它记成 `SKIP`；
+跑测器的计数改成 `PASS / FAIL / SKIP` 三路，`SUMMARY` 的 `tests` 只算前两者。
+6 条 touch 用例因此从"失败"变成"跳过"，`tests` 从 2311 降到 2305——这是口径变准，不是退步。
+
+### 12.5 数字
+
+| 档 | tests | pass | rate |
+|---|---|---|---|
+| C9 | 2311 | 990 | 42.84% |
+| C10 | 2305 | 1087 | **47.16%** |
+
+`Document-createEvent.https.html`：C8 时 27/279 → C9 后 176/273（异常名一修就过了一大片）
+→ C10 **273/273**（另 6 条 touch 记 SKIP）。
+逐文件对比 C9/C10 的 pass，只有这一个文件变化，没有别的文件被这次改动带坏。
+`zig build check` 34/34，三个探针全绿。

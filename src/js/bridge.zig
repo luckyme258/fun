@@ -1218,8 +1218,11 @@ pub const Prelude =
     \\  function FunEvent(type, init){
     \\    init = init || {};
     \\    this.type = String(type);
-    \\    this.bubbles = init.bubbles !== false;
-    \\    this.cancelable = init.cancelable !== false;
+    \\    // 规范里 EventInit 的 bubbles / cancelable 默认都是 false。
+    \\    // 这里早先是 `init.bubbles !== false`（缺省为真），createEvent 出来的事件
+    \\    // 一开始就是冒泡的，WPT 的 "bubbles should be initialized to false" 直接挂。
+    \\    this.bubbles = !!init.bubbles;
+    \\    this.cancelable = !!init.cancelable;
     \\    this.defaultPrevented = false;
     \\    this.target = null;
     \\    this.currentTarget = null;
@@ -1260,9 +1263,36 @@ pub const Prelude =
     \\    this.detail = detail;
     \\  };
     \\  g.Event = FunEvent;
-    \\  g.MouseEvent = FunEvent;
-    \\  g.UIEvent = FunEvent;
-    \\  g.CustomEvent = FunEvent;
+    \\  // 各事件接口必须是**不同的**构造函数，且各有自己的 prototype：
+    \\  // WPT 直接断言 Object.getPrototypeOf(document.createEvent('MouseEvent')) === window.MouseEvent.prototype，
+    \\  // 全都指向同一个 FunEvent.prototype 就永远过不去（Document-createEvent 一个文件 252 条）。
+    \\  // 继承链照规范：Event ← UIEvent ← MouseEvent ← DragEvent，其余直接继承 Event。
+    \\  function defEventIface(name, parent){
+    \\    var C = function(type, init){ FunEvent.call(this, type === undefined ? '' : type, init); };
+    \\    C.prototype = Object.create((parent || FunEvent).prototype);
+    \\    C.prototype.constructor = C;
+    \\    g[name] = C;
+    \\    return C;
+    \\  }
+    \\  var EvUI = defEventIface('UIEvent', FunEvent);
+    \\  var EvMouse = defEventIface('MouseEvent', EvUI);
+    \\  defEventIface('DragEvent', EvMouse);
+    \\  defEventIface('KeyboardEvent', EvUI);
+    \\  defEventIface('FocusEvent', EvUI);
+    \\  defEventIface('CompositionEvent', EvUI);
+    \\  defEventIface('TextEvent', EvUI);
+    \\  defEventIface('CustomEvent', FunEvent);
+    \\  defEventIface('BeforeUnloadEvent', FunEvent);
+    \\  defEventIface('HashChangeEvent', FunEvent);
+    \\  defEventIface('MessageEvent', FunEvent);
+    \\  defEventIface('StorageEvent', FunEvent);
+    \\  defEventIface('DeviceMotionEvent', FunEvent);
+    \\  defEventIface('DeviceOrientationEvent', FunEvent);
+    \\  defEventIface('AnimationEvent', FunEvent);
+    \\  defEventIface('TransitionEvent', FunEvent);
+    \\  defEventIface('WheelEvent', EvMouse);
+    \\  defEventIface('PointerEvent', EvMouse);
+    \\  defEventIface('TouchEvent', EvUI);
     \\  function fireAll(target, ev, capture){
     \\    var arr = target && target._ls && target._ls[ev.type];
     \\    if (!arr) return;
@@ -1491,14 +1521,40 @@ pub const Prelude =
     \\    d.createCDATASection = function(data){ var n = new Node('#cdata-section', false, data === undefined ? '' : String(data), 4); n._doc = d; return n; };
     \\    d.adoptNode = function(node){ if (node) node._doc = d; return node; };
     \\    d.importNode = function(node, deep){ return node; };
-    \\    d.createEvent = function(name){
-    \\      var n = String(name).toLowerCase();
-    \\      var known = { event: 1, events: 1, htmlevents: 1, svgevents: 1, customevent: 1, mouseevent: 1, mouseevents: 1,
-    \\                    uievent: 1, uievents: 1, keyboardevent: 1, keyboardevents: 1, focusevent: 1,
-    \\                    compositionevent: 1, wheelevent: 1, dragevent: 1, animationevent: 1, transitionevent: 1 };
-    \\      if (!known[n]) domError('createEvent: unsupported interface ' + name, 'NOT_SUPPORTED_ERR');
-    \\      return new FunEvent('');
-    \\    };
+    \\  // createEvent 的别名表（键一律小写，查表前把入参 toLowerCase）：
+    \\  // 值是该别名对应的接口名。复数形式只认表里写明的（Events / MouseEvents / HTMLEvents / SVGEvents / UIEvents），
+    \\  // 其余复数一律 NOT_SUPPORTED_ERR —— WPT 专门拿 MouseEventss 这类做反例。
+    \\  var CREATE_EVENT_ALIASES = {
+    \\    event: 'Event', events: 'Event', htmlevents: 'Event', svgevents: 'Event',
+    \\    uievent: 'UIEvent', uievents: 'UIEvent',
+    \\    mouseevent: 'MouseEvent', mouseevents: 'MouseEvent',
+    \\    keyboardevent: 'KeyboardEvent', focusevent: 'FocusEvent',
+    \\    compositionevent: 'CompositionEvent', textevent: 'TextEvent',
+    \\    customevent: 'CustomEvent',
+    \\    beforeunloadevent: 'BeforeUnloadEvent', hashchangeevent: 'HashChangeEvent',
+    \\    messageevent: 'MessageEvent', storageevent: 'StorageEvent',
+    \\    devicemotionevent: 'DeviceMotionEvent', deviceorientationevent: 'DeviceOrientationEvent',
+    \\    dragevent: 'DragEvent', touchevent: 'TouchEvent'
+    \\  };
+    \\  // 注意：WheelEvent / PointerEvent / AnimationEvent / TransitionEvent 虽然也是全局构造函数，
+    \\  // 但**不在** createEvent 的 legacy 别名表里，传进去必须抛 NOT_SUPPORTED_ERR
+    \\  // （WPT 有 4 条专门测这个，加了反而错）。
+    \\  d.createEvent = function(name){
+    \\    var n = String(name).toLowerCase();
+    \\    var iface = CREATE_EVENT_ALIASES[n];
+    \\    if (!iface) domError('createEvent: unsupported interface ' + name, 'NOT_SUPPORTED_ERR');
+    \\    // 直接拿接口 prototype 造对象（不走构造函数），再把初始态压成规范值：
+    \\    // type ''、target/currentTarget null、eventPhase 0、bubbles/cancelable/defaultPrevented/isTrusted 全 false。
+    \\    var ev = Object.create(g[iface].prototype);
+    \\    FunEvent.call(ev, '', { bubbles: false, cancelable: false });
+    \\    ev.type = '';
+    \\    ev.target = null;
+    \\    ev.currentTarget = null;
+    \\    ev.eventPhase = 0;
+    \\    ev.defaultPrevented = false;
+    \\    ev.isTrusted = false;
+    \\    return ev;
+    \\  };
     \\    d.querySelector = function(s){ return Node.prototype.querySelector.call(d, s); };
     \\    d.querySelectorAll = function(s){ return Node.prototype.querySelectorAll.call(d, s); };
     \\    d.contentType = 'text/html';

@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器 + C7 校验 + C8 MutationObserver + C9 异常名/转换/字符引用（2026-12-19，WPT dom/nodes 42.84%）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器 + C7 校验 + C8 MutationObserver + C9 异常名/转换/字符引用 + C10 createEvent（2026-12-19，WPT dom/nodes 47.16%）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -412,6 +412,24 @@ C5 三档 + C6 选择器 + C7-1/C7-2 已落地（1.82% → 25.79%）。剩下的
    `fetch` 和 `DOMParser`（29 条 DOMParser 缺失），属于「要真 XML 解析器」的一块，往后排。
 6. 伪类补齐：`:invalid`、`:has()`、`:checked` 等（`Element-closest` 剩 6 条）。
 7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+
+### 已完成：T7-E C10 createEvent 与事件接口分层（42.84% → 47.16%）
+
+- 每个事件接口改成独立构造函数 + 各自的 prototype，继承链照规范
+  （Event ← UIEvent ← MouseEvent ← DragEvent，其余直接继承 Event）。
+  早先全指向同一个 `FunEvent.prototype`，`getPrototypeOf(createEvent('MouseEvent')) === MouseEvent.prototype`
+  这条断言永远不可能过。
+- `createEvent` 只认 legacy 别名表；`WheelEvent` / `PointerEvent` / `AnimationEvent` / `TransitionEvent`
+  虽是全局构造函数但**不在**表里，必须抛 `NotSupportedError`（加进去反而多错 4 条）。
+- 新建事件初始态压规范值：`type=''`、`target/currentTarget=null`、`eventPhase=0`、
+  `bubbles/cancelable/defaultPrevented/isTrusted` 全 false。
+- 顺带修 `FunEvent` 的老毛病：`bubbles = init.bubbles !== false` 让缺省变成"可冒泡"，
+  规范里 `EventInit` 两个默认都是 false。
+- 测量仪：补 `assert_implements_optional`，条件不成立记 `SKIP`；跑测器计数分
+  PASS / FAIL / SKIP 三路，`tests` 只算前两者（6 条 touch 用例因此从失败变跳过）。
+
+数字：tests 2305 / pass 1087 / **47.16%**。`Document-createEvent.https.html` 273/273。
+逐文件对比 C9/C10 只有这一个文件变化，没有别的文件被带坏。
 
 ### 已完成：T7-E C9 异常名 / WebIDL 转换 / 字符引用 / 文档身份（31.16% → 42.84%）
 

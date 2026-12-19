@@ -634,15 +634,23 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
 
     drainJobs(rt, 256);
 
+    // SKIP 单独数，不计进 tests/pass/fail（assert_implements_optional 用）
     var counts: [64]u8 = undefined;
     const cnt = evalString(ctx,
-        "(function(){var p=0,f=0;for(var i=0;i<__results.length;i++){if(__results[i].status==='PASS')p++;else f++;}return p+','+f;})()",
+        "(function(){var p=0,f=0,s=0;for(var i=0;i<__results.length;i++){var st=__results[i].status;if(st==='PASS')p++;else if(st==='SKIP')s++;else f++;}return p+','+f+','+s;})()",
         &counts);
     var pass_n: usize = 0;
     var fail_n: usize = 0;
+    var skip_n: usize = 0;
     if (std.mem.indexOfScalar(u8, cnt, ',')) |comma| {
         pass_n = std.fmt.parseInt(usize, cnt[0..comma], 10) catch 0;
-        fail_n = std.fmt.parseInt(usize, cnt[comma + 1 ..], 10) catch 0;
+        const rest = cnt[comma + 1 ..];
+        if (std.mem.indexOfScalar(u8, rest, ',')) |comma2| {
+            fail_n = std.fmt.parseInt(usize, rest[0..comma2], 10) catch 0;
+            skip_n = std.fmt.parseInt(usize, rest[comma2 + 1 ..], 10) catch 0;
+        } else {
+            fail_n = std.fmt.parseInt(usize, rest, 10) catch 0;
+        }
     }
 
     stat.tests += pass_n + fail_n;
@@ -650,8 +658,8 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
     stat.fail += fail_n;
     stat.errors += script_errors;
 
-    std.debug.print("F {s} tests={d} pass={d} fail={d} script_err={d}\n", .{
-        baseName(path), pass_n + fail_n, pass_n, fail_n, script_errors,
+    std.debug.print("F {s} tests={d} pass={d} fail={d} skip={d} script_err={d}\n", .{
+        baseName(path), pass_n + fail_n, pass_n, fail_n, skip_n, script_errors,
     });
 
     // 缺成员明细：__missing 是原型/document 上的记录器攒下来的
@@ -661,8 +669,8 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
         &miss_buf);
     if (miss.len > 0) std.debug.print("X {s} MISS {s}\n", .{ baseName(path), miss });
 
-    // 失败明细：逐条取（数量本就有限）
-    const total = pass_n + fail_n;
+    // 失败明细：逐条取（数量本就有限）。索引要覆盖 SKIP，否则会漏掉排在后半的 FAIL
+    const total = pass_n + fail_n + skip_n;
     if (total > 0) {
         var shown: usize = 0;
         var k: usize = 0;
