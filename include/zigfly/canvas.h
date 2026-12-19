@@ -267,6 +267,26 @@ zigfly_node zigfly_node_append_child_html(void* doc, zigfly_node node, const cha
 // 用来证伪「测到的是缓存命中的旧布局」。
 uint64_t zigfly_doc_layout_generation(void* doc);
 
+// ---------------------------------------------------------------------------
+// 命中测试（T7-E C2 事件系统用）
+//
+// 坐标是**文档坐标**（左上角为原点，未减滚动）；
+// 内部走 render_item::get_element_by_point，不碰 m_over_element、不改 cursor、
+// 不触发 on_mouse_event —— 纯粹问「这一点下面是哪个元素」，可以随便调。
+//
+// 必须在 render 之后调用。返回最深的命中元素；0 表示没命中。
+// ---------------------------------------------------------------------------
+zigfly_node zigfly_doc_hit_test(void* doc, int32_t x, int32_t y);
+
+// 第 index 个**元素**子节点（跳过 el_text 之类的文本节点），没有返回 0。
+// 用途：JS 侧改写某个祖先的 innerHTML 之后，litehtml 的元素全部重建，
+// 需要按顺序把新指针重新贴回 JS 节点（文本在 litehtml 里是匿名文本段，不占元素序位）。
+zigfly_node zigfly_node_element_child_at(void* doc, zigfly_node node, int32_t index);
+
+// 节点的排版矩形（文档坐标），写进 out[0..3] = x, y, w, h。返回 1 成功。
+// 未 render 或节点不可见时返回 0（out 不写）。
+int32_t zigfly_node_placement(void* doc, zigfly_node node, int32_t* out_xywh);
+
 #ifdef __cplusplus
 }
 #endif

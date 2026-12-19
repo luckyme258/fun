@@ -11,6 +11,8 @@
 #include "zigfly/canvas.h"
 
 #include <litehtml.h>
+// 命中测试要调 render_item::get_element_by_point，litehtml.h 里只有前置声明
+#include <litehtml/render_item.h>
 
 #include <cmath>
 #include <cstring>
@@ -653,6 +655,53 @@ uint64_t zigfly_doc_layout_generation(void* doc)
     if (!doc) return 0;
     auto& d = *static_cast<litehtml::document::ptr*>(doc);
     return d->layout_generation();
+}
+
+// 命中测试：只问「这点下面是谁」，不产生任何副作用。
+//
+// 走 root_render()->get_element_by_point(...)，这是 document::on_mouse_over 内部
+// 用的同一个函数；不走 on_mouse_over 是因为那条路会改 m_over_element、设置光标、
+// 触发 on_mouse_event 回调，探针里连调几十个点会把状态搅乱。
+// client_x/client_y 与 x/y 取同一个值：不滚动时文档坐标 == 视口坐标。
+zigfly_node zigfly_doc_hit_test(void* doc, int32_t x, int32_t y)
+{
+    if (!doc) return 0;
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    auto  rr = d->root_render();
+    if (!rr) return 0;
+    auto el = rr->get_element_by_point(pixel_t(x), pixel_t(y), pixel_t(x), pixel_t(y),
+                                       pixel_t(x), pixel_t(y), nullptr);
+    return as_node(el.get());
+}
+
+zigfly_node zigfly_node_element_child_at(void* doc, zigfly_node node, int32_t index)
+{
+    (void)doc;
+    element* e = as_el(node);
+    if (!e || index < 0) return 0;
+    int32_t seen = 0;
+    for (const auto& ch : e->children())
+    {
+        if (!ch || ch->is_text()) continue;
+        if (seen == index) return as_node(ch.get());
+        ++seen;
+    }
+    return 0;
+}
+
+int32_t zigfly_node_placement(void* doc, zigfly_node node, int32_t* out_xywh)
+{
+    (void)doc;
+    element* e = as_el(node);
+    if (!e || !out_xywh) return 0;
+    const position p = e->get_placement();
+    // position 没有 is_visible()：用「有没有面积」判断（不可见/未布局的元素宽高为 0）
+    if (p.width <= 0_px || p.height <= 0_px) return 0;
+    out_xywh[0] = to_i(p.x);
+    out_xywh[1] = to_i(p.y);
+    out_xywh[2] = to_i(p.width);
+    out_xywh[3] = to_i(p.height);
+    return 1;
 }
 
 } // extern "C"

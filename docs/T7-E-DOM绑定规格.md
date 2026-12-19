@@ -280,9 +280,92 @@ C 级的验收口径从「点击 +1」下修为「**真 React 18.2 生产版能�
 
 ### 还没做的（C 级剩下的）
 
-- **事件系统**：`addEventListener` 目前是空函数，React 的根委托收不到任何事件，`useState` 点了不会变。
+- **事件系统**：C2 已完成，见 §13。
 - **`value` tracker**：`Object.defineProperty(node, 'value', …)` 挂在节点自身这条路径未实测。
-- **后代指针**：`appendChild` 只让被 append 的那个节点拿到 `__p`，其子树拿不到，
-  深层节点的样式改动落不下去（需要 `zigfly_node_create_element` 或 `__zf_find_child`）。
+- **后代指针**：§13 里用 `__syncUp` 绕过了，真正 1:1 的指针要等 `create_element` 进 ABI。
 - `document.documentElement` 与真实 `html` 节点还没接上（现在是空壳节点）。
+
+---
+
+## 13. C2 实测：事件系统跑通（2026-12-19）
+
+验收：真 React 18.2 的 `<button onClick>` 点一下 → `useState` +1 → 页面上的字真的变成 `1`。
+`zig build t7e-event`，探针 `test/probe_t7e_event.zig`。
+
+### 13.1 命中测试：新增两个 ABI
+
+| ABI | 实现 | 说明 |
+|---|---|---|
+| `zigfly_doc_hit_test(doc, x, y)` | `root_render()->get_element_by_point(x, y, x, y, x, y, nullptr)` | 文档坐标；**不碰 `m_over_element`、不设 cursor、不触发 `on_mouse_event`**，可以随便调 |
+| `zigfly_node_element_child_at(doc, node, i)` | 遍历 `children()`，跳过 `is_text()` | 重写后按元素序位重贴指针用（文本段在 litehtml 里是 `el_text`，不占元素序位） |
+
+两个坑：
+
+1. `document::get_over_element()` **只是一个成员读取**（返回上次 hover 缓存的 `m_over_element`），
+   不是命中测试函数。真要算必须走 `render_item::get_element_by_point`。
+2. 调它得 `#include <litehtml/render_item.h>`——`litehtml.h` 里 `render_item` 只有前置声明，
+   否则报 `member access into incomplete type`。
+
+探针实测：纵向扫 0/4/8/…/56，返回 `0:#ptr… 8:#ptr… 52:#none`，命中点随内容位置变化，
+页高 50px 之外正确返回 none。
+
+### 13.2 事件派发：够 React 用就行
+
+React 18 走**根委托**：只在容器上 `addEventListener('click', fn, true/false)` 两套，
+然后按 `nativeEvent.target` 自己建合成事件。所以桥里要的不是完整 DOM 事件，只要四件事：
+
+- 监听表：`addEventListener(type, fn, opts)`，`capture` 支持布尔与 `{capture:true}`；
+- 派发顺序：捕获（document → target 的父）→ target（先捕获后冒泡）→ 冒泡（父 → document）；
+- `target` / `currentTarget` / `eventPhase` / `bubbles` / `defaultPrevented` 字段正确；
+- `stopPropagation` / `stopImmediatePropagation` / `preventDefault` / `persist` / `composedPath` 五个方法。
+
+事件对象是**单一对象塞字段**（按 §11 的拍板），`Event` / `MouseEvent` / `UIEvent` / `CustomEvent`
+全部指向同一个构造器。监听器里抛的异常一律 `catch` 进 `g.__logs`——不 catch 会顺着派发链把整帧打断。
+
+### 13.3 最硬的一关：React 先建子树、最后挂根
+
+实测 `__ops` 记录（调试期临时插桩，已删）：
+
+```
+append<DIV>to<BODY>  textContent<BUTTON>=inc  textContent<SPAN>=Count: 0
+append<BUTTON>to<DIV>  append<SPAN>to<DIV>  textContent<DIV>=
+append<DIV>to<DIV>          <-- 根 div 最后才进树
+textContent<SPAN>=Count: 1
+```
+
+也就是**子节点全是在父节点还没有指针的时候挂上去的**，`span.__p`/`button.__p` 一律是 0。
+之前 A/B 级能过，是因为手写用例都是「先挂父、再填子」；React 正好相反。
+
+修法（`__syncUp` + 重连）：
+
+1. 任何结构/属性/文本改动先走 `__syncUp()`：自己没指针就沿 `parentNode` 找到**最近的有指针的祖先**；
+2. `__rewrite()`：先 `forgetTree()` 把子树里所有旧指针从 `__byPtr` 摘掉（否则留着悬空指针），
+   再 `__zf_replace(ancestor.__p, ancestor.__innerHTML())`；
+3. `relinkChildren()`：用 `__zf_child_at` 按元素序位把新指针贴回每个 `nodeType === 1` 的子节点，递归下去。
+
+代价：一次文本更新 = 最近祖先的整段重写（6 ms 级固定税，和 B 级结论一致）。
+要降到「只改一个节点」，只有 `create_element` 进 ABI、让 JS 树与 litehtml 树 1:1 对应一条路。
+
+### 13.4 一个和预判相反的事实
+
+我们原以为 React 更新文本走 `textInstance.nodeValue = newText`，实测**不是**：
+`__ops` 里只有 `textContent<SPAN>=Count: 1`，`nodeValue` 的计数器一次都没进。
+所以 C2 真正依赖的是 `textContent` setter，`nodeValue` / `data` 只是补上以防别的库用
+（两者都已实现，走同一条 `__syncUp`）。
+
+### 13.5 结果
+
+- `[click] BUTTON`，`pending jobs executed = 1`（一次 port 消息推完 setState 与重渲染）
+- `document.body.textContent` = `incCount: 1`
+- 页高 50px，`draw_text` 4 条：`"inc"` / `"Count:"` / `" "` / **`"1"`**
+- 回归：`t7e-dom`（A）、`t7e-style`（B）、`t7e-react`（C）同轮全 PASS
+
+### 13.6 已知边界
+
+- **命中指针 ≠ JS 节点**：`get_element_by_point` 返回的可能是 `el_text` 或没登记进 `__byPtr` 的元素，
+  探针做了一次「按 tag 找节点再派发」的替代路径。要真正「点哪儿打哪儿」，
+  需要把命中结果沿 `parent()` 往上找到第一个已登记节点，这一步还没写。
+- `document` / `window` 上的监听只在本对象上生效，没有把 body 的冒泡链接到 window。
+- 事件对象的 `timestamp` 用 `Date.now()`，没有 `performance.now()` 的单调性。
+
 

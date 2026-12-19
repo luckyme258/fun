@@ -23,6 +23,7 @@ pub const Prelude =
     \\(function(){
     \\  var g = globalThis;
     \\  if (!g.__logs) g.__logs = [];
+    \\  if (!g.__byPtr) g.__byPtr = {};   // element* -> JS 节点，命中测试反查用
     \\  function esc(s){
     \\    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     \\  }
@@ -44,7 +45,7 @@ pub const Prelude =
     \\    var s = '';
     \\    for (var k in this._styleStore) s += this.__cssName(k) + ':' + this._styleStore[k] + ';';
     \\    this._attrs['style'] = s;
-    \\    if (this.__p) __zf_setattr(this.__p, 'style', s);
+    \\    if (this.__p) __zf_setattr(this.__p, 'style', s); else this.__syncUp();
     \\  };
     \\  Node.prototype.__serialize = function(){
     \\    if (this.nodeType === 3) return esc(this._text);
@@ -60,20 +61,75 @@ pub const Prelude =
     \\    if (n.parentNode) n.parentNode.removeChild(n);
     \\    n.parentNode = this;
     \\    this.children.push(n);
-    \\    if (this.__p) n.__p = __zf_append_child(this.__p, n.__serialize());
+    \\    if (this.__p) {
+    \\      n.__p = __zf_append_child(this.__p, n.__serialize());
+    \\      if (n.__p) g.__byPtr[n.__p] = n;   // 命中测试要能把指针还原成节点对象
+    \\    }
     \\    return n;
     \\  };
     \\  Node.prototype.removeChild = function(n){
     \\    var i = this.children.indexOf(n);
     \\    if (i >= 0) this.children.splice(i, 1);
     \\    n.parentNode = null;
+    \\    this.__syncUp();
     \\    return n;
+    \\  };
+    \\  Node.prototype.insertBefore = function(n, ref){
+    \\    if (!ref) return this.appendChild(n);
+    \\    var i = this.children.indexOf(ref);
+    \\    if (i < 0) return this.appendChild(n);
+    \\    if (n.parentNode) n.parentNode.removeChild(n);
+    \\    n.parentNode = this;
+    \\    this.children.splice(i, 0, n);
+    \\    this.__syncUp();
+    \\    return n;
+    \\  };
+    \\  Node.prototype.__innerHTML = function(){
+    \\    var s = this._text ? esc(this._text) : '';
+    \\    for (var i = 0; i < this.children.length; i++) s += this.children[i].__serialize();
+    \\    return s;
+    \\  };
+    \\  // 重写之后 litehtml 的元素全是新的：旧指针必须作废，新指针按元素顺序贴回来。
+    \\  // 文本在 litehtml 里是匿名文本段（el_text），不占元素序位，所以只重连 nodeType === 1。
+    \\  function forgetTree(n){
+    \\    if (n.__p && g.__byPtr[n.__p] === n) delete g.__byPtr[n.__p];
+    \\    n.__p = 0;
+    \\    for (var i = 0; i < n.children.length; i++) forgetTree(n.children[i]);
+    \\  }
+    \\  function relinkChildren(jsNode){
+    \\    if (!jsNode.__p) return;
+    \\    var idx = 0;
+    \\    for (var i = 0; i < jsNode.children.length; i++) {
+    \\      var ch = jsNode.children[i];
+    \\      if (ch.nodeType !== 1) continue;
+    \\      var cp = __zf_child_at(jsNode.__p, idx++);
+    \\      ch.__p = cp;
+    \\      if (cp) g.__byPtr[cp] = ch;
+    \\      relinkChildren(ch);
+    \\    }
+    \\  }
+    \\  Node.prototype.__rewrite = function(){
+    \\    if (!this.__p) return false;
+    \\    for (var i = 0; i < this.children.length; i++) forgetTree(this.children[i]);
+    \\    __zf_replace(this.__p, this.__innerHTML());
+    \\    relinkChildren(this);
+    \\    return true;
+    \\  };
+    \\  // 结构/属性改动的统一出口：
+    \\  //   自己有指针 -> 就地重写自己的内容；
+    \\  //   没指针（React 先建子树、最后才把根挂上树，所以子节点常常拿不到指针）
+    \\  //   -> 找最近的有指针的祖先，重写它，再把新指针贴回子树。
+    \\  Node.prototype.__syncUp = function(){
+    \\    var n = this;
+    \\    while (n && !n.__p) n = n.parentNode;
+    \\    if (!n) return false;
+    \\    return n.__rewrite();
     \\  };
     \\  Node.prototype.setAttribute = function(k, v){
     \\    v = String(v);
     \\    this._attrs[k] = v;
     \\    if (k === 'style') { this._styleStore = {}; }
-    \\    if (this.__p) __zf_setattr(this.__p, k, v);
+    \\    if (this.__p) __zf_setattr(this.__p, k, v); else this.__syncUp();
     \\  };
     \\  Node.prototype.getAttribute = function(k){
     \\    return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
@@ -83,10 +139,108 @@ pub const Prelude =
     \\  };
     \\  Node.prototype.removeAttribute = function(k){
     \\    delete this._attrs[k];
-    \\    if (this.__p) __zf_setattr(this.__p, k, '');
+    \\    if (this.__p) __zf_setattr(this.__p, k, ''); else this.__syncUp();
     \\  };
-    \\  Node.prototype.addEventListener = function(){};
-    \\  Node.prototype.removeEventListener = function(){};
+    \\  // ---- 事件系统（T7-E C2）----
+    \\  // React 18 走根委托：只在容器上 addEventListener('click', fn, true/false)，
+    \\  // 然后自己按 nativeEvent.target 建合成事件。所以这里要的不是完整 DOM 事件，
+    \\  // 而是「能记住监听器 + 能按捕获/冒泡顺序调用 + target/currentTarget 正确」。
+    \\  Node.prototype.addEventListener = function(type, fn, opts){
+    \\    if (typeof fn !== 'function') return;
+    \\    var cap = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
+    \\    if (!this._ls) this._ls = {};
+    \\    if (!this._ls[type]) this._ls[type] = [];
+    \\    this._ls[type].push({ fn: fn, cap: cap });
+    \\  };
+    \\  Node.prototype.removeEventListener = function(type, fn, opts){
+    \\    var cap = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
+    \\    var arr = this._ls && this._ls[type];
+    \\    if (!arr) return;
+    \\    for (var i = 0; i < arr.length; i++) {
+    \\      if (arr[i].fn === fn && arr[i].cap === cap) { arr.splice(i, 1); return; }
+    \\    }
+    \\  };
+    \\  function FunEvent(type, init){
+    \\    init = init || {};
+    \\    this.type = String(type);
+    \\    this.bubbles = init.bubbles !== false;
+    \\    this.cancelable = init.cancelable !== false;
+    \\    this.defaultPrevented = false;
+    \\    this.target = null;
+    \\    this.currentTarget = null;
+    \\    this.eventPhase = 0;
+    \\    this.isTrusted = false;
+    \\    this.timeStamp = Date.now();
+    \\    this.button = 0;
+    \\    this.buttons = 1;
+    \\    this.detail = 1;
+    \\    this.clientX = init.clientX || 0;
+    \\    this.clientY = init.clientY || 0;
+    \\    this.pageX = this.clientX;
+    \\    this.pageY = this.clientY;
+    \\    this.screenX = this.clientX;
+    \\    this.screenY = this.clientY;
+    \\    this.ctrlKey = false; this.shiftKey = false; this.altKey = false; this.metaKey = false;
+    \\    this.relatedTarget = null;
+    \\    this.view = g;
+    \\    this._stop = false;
+    \\    this._stopNow = false;
+    \\    this._path = [];
+    \\  }
+    \\  FunEvent.prototype.preventDefault = function(){ if (this.cancelable) this.defaultPrevented = true; };
+    \\  FunEvent.prototype.stopPropagation = function(){ this._stop = true; };
+    \\  FunEvent.prototype.stopImmediatePropagation = function(){ this._stop = true; this._stopNow = true; };
+    \\  FunEvent.prototype.persist = function(){};
+    \\  FunEvent.prototype.composedPath = function(){ return this._path; };
+    \\  g.Event = FunEvent;
+    \\  g.MouseEvent = FunEvent;
+    \\  g.UIEvent = FunEvent;
+    \\  g.CustomEvent = FunEvent;
+    \\  function fireAll(target, ev, capture){
+    \\    var arr = target && target._ls && target._ls[ev.type];
+    \\    if (!arr) return;
+    \\    for (var i = 0; i < arr.length; i++) {
+    \\      if (ev._stopNow) return;
+    \\      var l = arr[i];
+    \\      if (l.cap !== capture) continue;
+    \\      ev.currentTarget = target;
+    \\      try { l.fn.call(target, ev); }
+    \\      catch (e) { g.__logs.push('listener ' + ev.type + ': ' + e + ' @ ' + (e && e.stack)); }
+    \\    }
+    \\  }
+    \\  function dispatchTo(target, ev){
+    \\    var path = [];
+    \\    var n = target;
+    \\    while (n) {
+    \\      path.push(n);
+    \\      n = n.parentNode || (n === doc.body ? doc : null);
+    \\    }
+    \\    if (path.length === 0 || path[path.length - 1] !== doc) path.push(doc);
+    \\    ev._path = path;
+    \\    ev.target = target;
+    \\    // 捕获：文档 -> target 的父
+    \\    for (var i = path.length - 1; i >= 1 && !ev._stop; i--) {
+    \\      ev.eventPhase = 1;
+    \\      fireAll(path[i], ev, true);
+    \\    }
+    \\    // target：先捕获再冒泡
+    \\    if (!ev._stop) {
+    \\      ev.eventPhase = 2;
+    \\      fireAll(target, ev, true);
+    \\      if (!ev._stop) fireAll(target, ev, false);
+    \\    }
+    \\    // 冒泡：target 的父 -> 文档
+    \\    if (ev.bubbles) {
+    \\      for (var j = 1; j < path.length && !ev._stop; j++) {
+    \\        ev.eventPhase = 3;
+    \\        fireAll(path[j], ev, false);
+    \\      }
+    \\    }
+    \\    ev.currentTarget = null;
+    \\    ev.eventPhase = 0;
+    \\    return !ev.defaultPrevented;
+    \\  }
+    \\  Node.prototype.dispatchEvent = function(ev){ return dispatchTo(this, ev); };
     \\  Object.defineProperty(Node.prototype, 'firstChild', {
     \\    get: function(){ return this.children.length ? this.children[0] : null; }
     \\  });
@@ -165,7 +319,27 @@ pub const Prelude =
     \\    set: function(v){
     \\      this.children = [];
     \\      this._text = String(v);
-    \\      if (this.__p) __zf_replace(this.__p, esc(this._text));
+    \\      this.__syncUp();
+    \\    }
+    \\  });
+    \\  // React 更新文本走的是 textInstance.nodeValue = newText（不是 textContent），
+    \\  // 所以这一条是「点一下数字变一下」的必经之路。litehtml 侧没有按文本节点改字
+    \\  // 的 ABI，只能把父节点的内容整体重写一次。
+    \\  Object.defineProperty(Node.prototype, 'nodeValue', {
+    \\    get: function(){ return this.nodeType === 3 ? this._text : null; },
+    \\    set: function(v){
+    \\      if (this.nodeType !== 3) return;
+    \\      this._text = String(v);
+    \\      var p = this.parentNode;
+    \\      if (p) p.__syncUp();
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'data', {
+    \\    get: function(){ return this.nodeType === 3 ? this._text : null; },
+    \\    set: function(v){
+    \\      if (this.nodeType !== 3) return;
+    \\      this._text = String(v);
+    \\      if (this.parentNode) this.parentNode.__syncUp();
     \\    }
     \\  });
     \\  var doc = {
@@ -177,8 +351,9 @@ pub const Prelude =
     \\    getElementById: function(){ return null; },
     \\    querySelector: function(){ return null; },
     \\    querySelectorAll: function(){ return []; },
-    \\    addEventListener: function(){},
-    \\    removeEventListener: function(){}
+    \\    addEventListener: function(){ return Node.prototype.addEventListener.apply(doc, arguments); },
+    \\    removeEventListener: function(){ return Node.prototype.removeEventListener.apply(doc, arguments); },
+    \\    dispatchEvent: function(ev){ return dispatchTo(doc, ev); }
     \\  };
     \\  doc.body.__p = __zf_body();
     \\  // React 的事件委托会顺着 ownerDocument 去找 document（listenToAllSupportedEvents 里
@@ -218,6 +393,29 @@ pub const Prelude =
     \\  g.Document = g.HTMLDocument;
     \\  g.Text = function Text(){};
     \\  doc.activeElement = doc.body;
+    \\  if (doc.body.__p) g.__byPtr[doc.body.__p] = doc.body;
+    \\
+    \\  // 探针用：这一点下面是哪个元素（返回 'TAG@ptr'，没命中返回 '#none'）
+    \\  g.__fun_hit = function(x, y){
+    \\    var p = __zf_hit(x, y);
+    \\    if (!p) return '#none';
+    \\    var n = g.__byPtr[p];
+    \\    return (n ? n.tagName : '#ptr') + '@' + p;
+    \\  };
+    \\  // 探针用：按标签找到第一个元素，发一个真冒泡的 click
+    \\  g.__fun_click_tag = function(tag){
+    \\    tag = String(tag).toUpperCase();
+    \\    var stack = [doc.body];
+    \\    while (stack.length) {
+    \\      var n = stack.pop();
+    \\      if (n.nodeType === 1 && n.tagName === tag) {
+    \\        n.dispatchEvent(new FunEvent('click', { bubbles: true, cancelable: true }));
+    \\        return n.tagName;
+    \\      }
+    \\      for (var i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]);
+    \\    }
+    \\    return null;
+    \\  };
     \\  g.window = g;
     \\  g.self = g;
     \\  // React 的 scheduler 只要发现 MessageChannel 是函数就走 port 消息，否则退到 setTimeout。
@@ -349,6 +547,30 @@ fn defineFn(ctx: ?*c.JSContext, global: c.JSValue, name: [*c]const u8, f: *const
     return c.JS_DefinePropertyValueStr(ctx, global, name, v, 7) != 0;
 }
 
+// 命中测试：给 JS 世界一个「这一点下面是哪个元素」。
+// 返回 element* 的 float64（x64 地址装不进 int32）；0 表示没命中。
+fn zfHit(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 2 or g_doc == null) return c.JS_NewFloat64(ctx, 0);
+    var x: f64 = 0;
+    var y: f64 = 0;
+    if (c.JS_ToFloat64(ctx, &x, argv[0]) != 0) return c.JS_NewFloat64(ctx, 0);
+    if (c.JS_ToFloat64(ctx, &y, argv[1]) != 0) return c.JS_NewFloat64(ctx, 0);
+    const hit = zf.zigfly_doc_hit_test(g_doc, @intFromFloat(x), @intFromFloat(y));
+    return c.JS_NewFloat64(ctx, @floatFromInt(hit));
+}
+
+// 第 index 个元素子节点（跳过文本段）。rewrite 之后重新贴指针用。
+fn zfChildAt(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 2 or g_doc == null) return c.JS_NewFloat64(ctx, 0);
+    const p = argPtr(ctx, argv[0]) orelse return c.JS_NewFloat64(ctx, 0);
+    var idx: i32 = 0;
+    if (c.JS_ToInt32(ctx, &idx, argv[1]) != 0) return c.JS_NewFloat64(ctx, 0);
+    const child = zf.zigfly_node_element_child_at(g_doc, p, idx);
+    return c.JS_NewFloat64(ctx, @floatFromInt(child));
+}
+
 /// 把原生函数和 DOM 预置脚本装进 context。doc 必须是已经建好的 litehtml 文档。
 pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     g_doc = doc;
@@ -361,6 +583,8 @@ pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     if (!defineFn(ctx, global, "__zf_append_child", &zfAppendChild)) return false;
     if (!defineFn(ctx, global, "__zf_setattr", &zfSetAttr)) return false;
     if (!defineFn(ctx, global, "__zf_body", &zfBody)) return false;
+    if (!defineFn(ctx, global, "__zf_hit", &zfHit)) return false;
+    if (!defineFn(ctx, global, "__zf_child_at", &zfChildAt)) return false;
 
     const r = c.JS_Eval(ctx, Prelude.ptr, Prelude.len, "prelude.js", c.JS_EVAL_TYPE_GLOBAL);
     if (c.JS_IsException(r)) {

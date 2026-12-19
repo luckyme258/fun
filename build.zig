@@ -544,4 +544,37 @@ pub fn build(b: *std.Build) void {
 
     const probe7ereact_run = b.addRunArtifact(probe7ereact);
     b.step("t7e-react", "T7-E 哨兵：真 React 18.2 在桥上的第一个卡点").dependOn(&probe7ereact_run.step);
+
+    // --- T7-E C2：事件系统（命中测试 + 捕获/冒泡 + React onClick）---
+    const probe7eevent_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_event.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe7eevent_mod.link_libc = true;
+    probe7eevent_mod.link_libcpp = true;
+    probe7eevent_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe7eevent_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe7eevent_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7eevent_mod.linkLibrary(litehtml_lib);
+    probe7eevent_mod.linkLibrary(qjs_lib);
+    probe7eevent_mod.addImport("opts", react_opts.createModule());
+
+    const probe7eevent = b.addExecutable(.{
+        .name = "probe_t7e_event",
+        .root_module = probe7eevent_mod,
+    });
+    probe7eevent.stack_size = 16 * 1024 * 1024;
+
+    const probe7eevent_run = b.addRunArtifact(probe7eevent);
+    b.step("t7e-event", "T7-E C2：命中测试 + 事件派发（React onClick + useState）").dependOn(&probe7eevent_run.step);
 }

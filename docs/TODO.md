@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C 三级已过（2026-12-19，C 级含真 React 18.2）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 全部已过（2026-12-19，C 级含真 React 18.2，C2 含 click→useState）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -398,13 +398,27 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
   桥这一轮同步补进：`g.self`、`ownerDocument`、`document.nodeType=9`、11 个 `HTML*Element` 构造器、
   Promise 版 `MessageChannel` + `setTimeout` 兜底、`console` 记录到 `__logs`（否则 Promise 微任务里的异常永远看不见）。
 
-### T7-E 下一步（C2）
+### T7-E 下一步（C3）
 
-1. **事件系统**（最高优先）：`addEventListener` 现在还是空函数，React 根委托收不到任何事件，
-   `useState` 计数器点了不会变。要先有 `zigfly_node_hit_test`（litehtml 的 `get_over_element` 白送）
-   + 捕获/冒泡 + 单一事件对象。
-2. **`create_element` 进 ABI**：现在 `appendChild` 只有被追加的那个节点拿得到 `__p`，
-   它的后代拿不到，深层节点的样式改动落不下去。
-3. **栈配额标定**：4MB 配额只到 65 层（约 64 KB/层），真实引擎要按实测回调，不要按 1MB≈1 万层估。
+1. **命中 → JS 节点**：`get_element_by_point` 返回的可能是 `el_text` 或没登记的节点，
+   现在探针只能「按 tag 找节点再派发」。要沿 `parent()` 往上找第一个 `__byPtr` 里的节点，
+   才能真正做到「点哪儿打哪儿」。
+2. **`create_element` 进 ABI**：当前一次文本更新 = 最近有指针祖先的整段重写（6 ms 固定税），
+   根因是 React 先建子树、最后挂根，子节点拿不到指针。1:1 建元素才能降到只改一个节点。
+3. **`value` tracker**：`Object.defineProperty(node, 'value', …)` 挂节点自身这条路径未实测（表单库常用）。
 4. WPT G1（`dom/nodes` 3,356 条）一条还没跑。
+5. 栈配额按实测回调（现在 4MB 只到 65 层 JS 递归）。
+
+### 已完成：T7-E C2 事件系统
+
+`zig build t7e-event`：真 React 18.2，`<button onClick>` 点一下 → `useState` +1 → 页面字从 `0` 变 `1`。
+
+- 新增 ABI：`zigfly_doc_hit_test`（走 `render_item::get_element_by_point`，无副作用）、
+  `zigfly_node_element_child_at`（跳过文本段取元素子节点）、`zigfly_node_placement`。
+- 桥里补：监听表 + 捕获/冒泡派发 + `Event/MouseEvent/UIEvent` 单一对象、
+  `nodeValue`/`data`、`insertBefore`、真 `removeChild`、
+  **`__syncUp`（无指针时向上找祖先整段重写）+ `relinkChildren`（按元素序位重贴指针）**。
+- 与预判相反的实测事实：**React 18.2 更新文本走的是 `textContent`，不是 `nodeValue`**。
+- 详见 `docs/T7-E-DOM绑定规格.md` §13。
+
 
