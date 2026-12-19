@@ -11,7 +11,7 @@
 //! T4 之后这里只剩「管线 + 提交」两件事；图元都归 drawlist.zig 管。
 
 const std = @import("std");
-const dx = @import("dx.zig");
+pub const dx = @import("dx.zig");
 
 pub const drawlist = @import("drawlist.zig");
 pub const text = @import("text.zig");

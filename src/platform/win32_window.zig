@@ -62,6 +62,13 @@ pub const CS_VREDRAW: u32 = 0x0001;
 pub const SW_SHOW: u32 = 5;
 pub const PM_REMOVE: u32 = 0x0001;
 pub const VK_ESCAPE: usize = 0x1B;
+pub const VK_RETURN: usize = 0x0D;
+pub const VK_BACK: usize = 0x08;
+pub const VK_LEFT: usize = 0x25;
+pub const VK_RIGHT: usize = 0x27;
+pub const VK_HOME: usize = 0x24;
+pub const VK_END: usize = 0x23;
+pub const VK_DELETE: usize = 0x2E;
 pub const CW_USEDEFAULT: i32 = -2147483648;
 
 extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) callconv(.winapi) ?HINSTANCE;

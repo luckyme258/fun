@@ -1,0 +1,622 @@
+//! 真页面宿主：把 litehtml 的 30 个容器回调翻成 DrawList 图元。
+//!
+//! 与探针里那些"只计数不画"的 stub host 的区别：
+//!   - 字体走 DirectWrite 度量 + GDI 灰度字形（`gfx.text.TextSystem`），带**有界字体缓存**；
+//!   - `draw_text` 真的往 DrawList 里落字形，`text_width` 真的量宽度（排版宽度就靠它）；
+//!   - `draw_solid_fill` / `draw_borders` 真的出矩形与边框；
+//!   - 图片、渐变、列表标记这一版**只计数不画**，并在 `stats` 里如实记下来，不假装支持。
+//!
+//! 坐标约定（跟 litehtml 对齐，别再自己推一遍）：
+//!   `document::draw(hdc, x, y, clip)` 里 clip 是 **hdc 坐标**（= 我们的画布/视口坐标），
+//!   回调里给的所有矩形也都已经加上 x/y 偏移。所以宿主拿到什么就直接用，
+//!   垂直滚动只需把 offset_y 传成 -scroll_y，宿主不做二次平移。
+//!
+//! 裁剪：每个回调都带一条 `zigfly_clip` 栈（文档坐标，含 count 层）。宿主逐层压进
+//! DrawList 的裁剪栈，画完再逐层弹掉 —— 保证一个图元不会污染下一个图元的裁剪。
+
+const std = @import("std");
+const gfx = @import("gfx");
+const zf = @import("zf_canvas");
+
+const drawlist = gfx.drawlist;
+const text = gfx.text;
+
+pub const max_fonts: usize = 24;
+pub const max_image_urls: usize = 64;
+
+pub const Stats = struct {
+    fonts_created: u32 = 0,
+    font_evictions: u32 = 0,
+    text_runs: u32 = 0,
+    text_failures: u32 = 0,
+    solid_fills: u32 = 0,
+    borders: u32 = 0,
+    images_seen: u32 = 0,
+    images_drawn: u32 = 0,
+    gradients_skipped: u32 = 0,
+    markers_skipped: u32 = 0,
+    glyphs: u32 = 0,
+    /// 宿主自己分配的字节（字体条目 + 图片 URL + 字符串），不含 litehtml/D3D 内部
+    bytes_live: usize = 0,
+};
+
+const FontKey = struct {
+    family: [40]u8 = @splat(0),
+    family_len: u8 = 0,
+    px2: u16 = 0, // 字号 ×2，半像素精度
+    bold: bool = false,
+    italic: bool = false,
+};
+
+const FontEntry = struct {
+    key: FontKey,
+    ts: text.TextSystem,
+    ascent: f32,
+    line_height: f32,
+    size: f32,
+};
+
+pub const Host = struct {
+    alloc: std.mem.Allocator,
+    r: *gfx.Renderer,
+    atlas: *text.Atlas,
+    list: *drawlist.DrawList,
+
+    fonts: std.ArrayListUnmanaged(*FontEntry) = .empty,
+    image_urls: std.ArrayListUnmanaged([]u8) = .empty,
+
+    stats: Stats = .{},
+    viewport_w: i32 = 800,
+    viewport_h: i32 = 600,
+    /// 内容区顶边（工具栏高度）。新建的页面照这个把内容往下推。
+    /// 内容区顶边（工具栏高度）。新建的页面照这个把内容往下推。
+    content_top: i32 = 0,
+    /// 页面视口裁剪（屏幕坐标），绘制期间临时设上，兜住 litehtml 的 clip 链。
+    page_clip: ?drawlist.Rect = null,
+
+    /// <title> / set_caption 收到的标题
+    caption: [128]u8 = @splat(0),
+    caption_len: usize = 0,
+
+    /// base_url（<base href> 或文档自身 URL），给相对链接用
+    base_url: [512]u8 = @splat(0),
+    base_url_len: usize = 0,
+
+    /// 最近一次点击的链接（on_anchor_click）。导航层每帧取走。
+    pending_nav: [512]u8 = @splat(0),
+    pending_nav_len: usize = 0,
+
+    /// 最近一道 cursor 指示（暂不消费，但别丢：将来做 hover 态要用）
+    cursor: [32]u8 = @splat(0),
+    cursor_len: usize = 0,
+
+    /// C 侧的 host 结构体。**必须固定住**：canvas 存的是这个地址，
+    /// 所以只能在 Host 落到稳定内存之后（`bind`）再填，不能从 init 里返回临时值。
+    abi_storage: zf.zigfly_host = std.mem.zeroes(zf.zigfly_host),
+
+    pub fn init(alloc: std.mem.Allocator, r: *gfx.Renderer, atlas: *text.Atlas, list: *drawlist.DrawList) Host {
+        return .{ .alloc = alloc, .r = r, .atlas = atlas, .list = list };
+    }
+
+    /// 把回调表绑到自己的地址上。`user` 指针 = Host 本身。
+    pub fn bind(self: *Host) void {
+        self.abi_storage = self.buildAbi();
+    }
+
+    pub fn abi(self: *Host) *zf.zigfly_host {
+        return &self.abi_storage;
+    }
+
+    pub fn deinit(self: *Host) void {
+        for (self.fonts.items) |f| {
+            f.ts.deinit();
+            self.alloc.destroy(f);
+        }
+        self.fonts.deinit(self.alloc);
+        for (self.image_urls.items) |u| self.alloc.free(u);
+        self.image_urls.deinit(self.alloc);
+    }
+
+    pub fn setViewport(self: *Host, w: i32, h: i32) void {
+        self.viewport_w = w;
+        self.viewport_h = h;
+    }
+
+    pub fn takePendingNav(self: *Host) ?[]const u8 {
+        if (self.pending_nav_len == 0) return null;
+        const s = self.pending_nav[0..self.pending_nav_len];
+        self.pending_nav_len = 0;
+        return s;
+    }
+
+    pub fn captionText(self: *const Host) []const u8 {
+        return self.caption[0..self.caption_len];
+    }
+
+    pub fn buildAbi(self: *Host) zf.zigfly_host {
+        var h = std.mem.zeroes(zf.zigfly_host);
+        h.user = @ptrCast(self);
+        h.create_font = &cbCreateFont;
+        h.delete_font = &cbDeleteFont;
+        h.text_width = &cbTextWidth;
+        h.draw_text = &cbDrawText;
+        h.draw_solid_fill = &cbSolidFill;
+        h.draw_borders = &cbBorders;
+        h.draw_image = &cbDrawImage;
+        h.load_image = &cbLoadImage;
+        h.get_image_size = &cbImageSize;
+        h.draw_gradient = &cbGradient;
+        h.draw_list_marker = &cbMarker;
+        h.pt_to_px = &cbPtToPx;
+        h.get_default_font_size = &cbDefaultFontSize;
+        h.get_default_font_name = &cbDefaultFontName;
+        h.get_viewport = &cbViewport;
+        h.get_media_features = &cbMedia;
+        h.get_language = &cbLanguage;
+        h.transform_text = &cbTransform;
+        h.import_css = &cbImportCss;
+        h.set_caption = &cbCaption;
+        h.set_base_url = &cbBaseUrl;
+        h.on_anchor_click = &cbAnchor;
+        h.on_mouse_event = &cbMouse;
+        h.set_cursor = &cbCursor;
+        h.create_element = &cbCreateElement;
+        return h;
+    }
+
+    // ---- 字体 ---------------------------------------------------------------
+
+    fn keyFrom(desc: *const zf.zigfly_font_desc) FontKey {
+        var k = FontKey{};
+        if (desc.family != null) {
+            const fam = std.mem.span(desc.family);
+            const n = @min(fam.len, k.family.len);
+            @memcpy(k.family[0..n], fam[0..n]);
+            k.family_len = @intCast(n);
+        }
+        const px: f32 = if (desc.size > 0.5) desc.size else 16.0;
+        k.px2 = @intFromFloat(@round(px * 2.0));
+        k.bold = desc.weight >= 600;
+        k.italic = desc.style == 1;
+        return k;
+    }
+
+    fn sameFamily(a: *const FontKey, b: *const FontKey) bool {
+        if (a.family_len != b.family_len) return false;
+        return std.mem.eql(u8, a.family[0..a.family_len], b.family[0..b.family_len]);
+    }
+
+    /// 字体句柄 = FontEntry 指针。生命周期由缓存管，`delete_font` 不真删。
+    ///
+    /// 缓存有界（`max_fonts`）：满了先按"同字号同粗细"折叠；再不行就复用最相近的一条
+    /// ——**绝不释放**，因为 litehtml 的 style 里还攥着这个句柄，删了就悬空。
+    fn fontFor(self: *Host, desc: *const zf.zigfly_font_desc) ?*FontEntry {
+        const k = keyFrom(desc);
+        for (self.fonts.items) |f| {
+            if (f.key.px2 == k.px2 and f.key.bold == k.bold and f.key.italic == k.italic and sameFamily(&f.key, &k))
+                return f;
+        }
+        if (self.fonts.items.len >= max_fonts) {
+            // 折叠：同字号同粗细，只是字体族不同 → 直接复用
+            for (self.fonts.items) |f| {
+                if (f.key.px2 == k.px2 and f.key.bold == k.bold) {
+                    self.stats.font_evictions += 1;
+                    return f;
+                }
+            }
+            if (self.fonts.items.len > 0) {
+                self.stats.font_evictions += 1;
+                return self.fonts.items[0];
+            }
+        }
+
+        var fam_buf: [64]u16 = undefined;
+        const family: [:0]const u16 = if (k.family_len == 0)
+            std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI")
+        else blk: {
+            const n = std.unicode.utf8ToUtf16Le(fam_buf[0 .. fam_buf.len - 1], k.family[0..k.family_len]) catch
+                break :blk std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI");
+            fam_buf[n] = 0;
+            break :blk fam_buf[0..n :0];
+        };
+        const px: f32 = @as(f32, @floatFromInt(k.px2)) / 2.0;
+
+        var ts = text.TextSystem.init(self.alloc, self.atlas, family, px) catch {
+            // 字体族不存在（网页里常见 "PingFang SC" 这种）：退默认字体，别把整页画崩
+            var ts2 = text.TextSystem.init(self.alloc, self.atlas, std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI"), px) catch return null;
+            const e = self.alloc.create(FontEntry) catch {
+                ts2.deinit();
+                return null;
+            };
+            e.* = .{
+                .key = k,
+                .ts = ts2,
+                .ascent = ts2.face.ascent(),
+                .line_height = ts2.face.lineHeight(),
+                .size = px,
+            };
+            self.fonts.append(self.alloc, e) catch {
+                ts2.deinit();
+                self.alloc.destroy(e);
+                return null;
+            };
+            self.stats.fonts_created += 1;
+            self.stats.bytes_live += @sizeOf(FontEntry);
+            return e;
+        };
+        const e = self.alloc.create(FontEntry) catch {
+            ts.deinit();
+            return null;
+        };
+        e.* = .{
+            .key = k,
+            .ts = ts,
+            .ascent = ts.face.ascent(),
+            .line_height = ts.face.lineHeight(),
+            .size = px,
+        };
+        self.fonts.append(self.alloc, e) catch {
+            ts.deinit();
+            self.alloc.destroy(e);
+            return null;
+        };
+        self.stats.fonts_created += 1;
+        self.stats.bytes_live += @sizeOf(FontEntry);
+        return e;
+    }
+
+
+    // ---- 裁剪 ---------------------------------------------------------------
+    /// 页面自己的视口裁剪（屏幕坐标）。litehtml 传下来的 clip 链不保证含它，
+    /// 所以这里兜底：凡是压裁剪，先把视口算进去，页面永远画不出内容区。
+
+    pub fn setPageClip(self: *Host, clip: ?drawlist.Rect) void {
+        self.page_clip = clip;
+    }
+
+    fn pushClipFn(self: *Host, clip: [*c]const zf.zigfly_clip) usize {
+        var pushed: usize = 0;
+        if (self.page_clip) |pc| {
+            self.list.pushClipRect(pc.x, pc.y, pc.w, pc.h);
+            pushed += 1;
+        }
+        if (clip == null) return pushed;
+        const c = clip[0];
+        if (c.count <= 0) return pushed;
+        const n: usize = @intCast(@min(c.count, @as(i32, @intCast(c.rects.len))));
+        for (c.rects[0..n]) |r| {
+            self.list.pushClipRect(
+                @floatFromInt(r.x),
+                @floatFromInt(r.y),
+                @floatFromInt(r.w),
+                @floatFromInt(r.h),
+            );
+        }
+        return pushed + n;
+    }
+
+    fn popClipFn(self: *Host, n: usize) void {
+        var i: usize = 0;
+        while (i < n) : (i += 1) self.list.popClip();
+    }
+
+    fn colorOf(c: zf.zigfly_color) drawlist.Color {
+        return .{ .r = c.r, .g = c.g, .b = c.b, .a = c.a };
+    }
+
+    fn rectOf(r: zf.zigfly_rect) drawlist.Rect {
+        return .{
+            .x = @floatFromInt(r.x),
+            .y = @floatFromInt(r.y),
+            .w = @floatFromInt(r.w),
+            .h = @floatFromInt(r.h),
+        };
+    }
+};
+
+// ---------------------------------------------------------------------------
+// C 回调（全部走 callconv(.c)，参数是 C ABI 类型）
+// ---------------------------------------------------------------------------
+
+fn cast(user: ?*anyopaque) *Host {
+    return @ptrCast(@alignCast(user.?));
+}
+
+fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.zigfly_font_desc, out: [*c]zf.zigfly_font_metrics) callconv(.c) usize {
+    const self = cast(user);
+    if (desc == null or out == null) return 0;
+    const e = self.fontFor(@ptrCast(desc)) orelse return 0;
+    const d = desc[0];
+    var deco_line: i32 = 0;
+    var deco_color = zf.zigfly_color{ .r = 0, .g = 0, .b = 0, .a = 255 };
+    if (d.decoration_line != 0) {
+        deco_line = d.decoration_line;
+        deco_color = d.decoration_color;
+    }
+    out.* = .{
+        .font_size = e.size,
+        .height = e.line_height,
+        .ascent = e.ascent,
+        .descent = e.line_height - e.ascent,
+        .x_height = e.size * 0.52,
+        .ch_width = e.size * 0.5,
+        .line_height = e.line_height,
+        .sub_shift = e.size * 0.25,
+        .super_shift = -e.size * 0.25,
+        .draw_spaces = 1,
+    };
+    return @intFromPtr(e);
+}
+
+fn cbDeleteFont(user: ?*anyopaque, font: usize) callconv(.c) void {
+    // 缓存自己管生命周期：litehtml 释放顺序不可控，这里真删会悬空
+    _ = user;
+    _ = font;
+}
+
+fn cbTextWidth(user: ?*anyopaque, t: [*c]const u8, font: usize) callconv(.c) f32 {
+    _ = user;
+    if (t == null or font == 0) return 0;
+    const e: *FontEntry = @ptrFromInt(font);
+    const s = std.mem.span(t);
+    if (s.len == 0) return 0;
+    return e.ts.measure(s) catch 0;
+}
+
+fn cbDrawText(user: ?*anyopaque, t: [*c]const u8, font: usize, color: zf.zigfly_color, pos: zf.zigfly_rect, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+    const self = cast(user);
+    self.stats.text_runs += 1;
+    if (t == null or font == 0) {
+        self.stats.text_failures += 1;
+        return;
+    }
+    const e: *FontEntry = @ptrFromInt(font);
+    const s = std.mem.span(t);
+    if (s.len == 0) return;
+
+    const depth = Host.pushClipFn(self, clip);
+    defer Host.popClipFn(self, depth);
+
+    // litehtml 给的 pos.y 是文字盒顶，基线要自己加 ascent
+    const baseline: f32 = @as(f32, @floatFromInt(pos.y)) + e.ascent;
+    const x: f32 = @floatFromInt(pos.x);
+    _ = e.ts.appendRun(self.list, self.r.ctx, s, x, baseline, Host.colorOf(color)) catch {
+        self.stats.text_failures += 1;
+        return;
+    };
+    // 统计真正落到图集里的字形数（appendRun 内部逐字画，这里按码点粗算）
+    var it = (std.unicode.Utf8View.init(s) catch return).iterator();
+    while (it.nextCodepoint()) |cp| {
+        if (cp != ' ' and cp != '\t' and cp != '\r' and cp != '\n') self.stats.glyphs += 1;
+    }
+}
+
+fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, color: zf.zigfly_color, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+    const self = cast(user);
+    self.stats.solid_fills += 1;
+    if (layer == null) return;
+    const r = Host.rectOf(layer[0].border_box);
+    if (!(r.w > 0.0 and r.h > 0.0)) return;
+    const depth = Host.pushClipFn(self, clip);
+    defer Host.popClipFn(self, depth);
+    self.list.fillRect(r.x, r.y, r.w, r.h, Host.colorOf(color)) catch {};
+}
+
+fn cbBorders(user: ?*anyopaque, b: [*c]const zf.zigfly_borders, draw_pos: zf.zigfly_rect, is_root: i32, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+    const self = cast(user);
+    self.stats.borders += 1;
+    if (b == null) return;
+    _ = is_root;
+    const depth = Host.pushClipFn(self, clip);
+    defer Host.popClipFn(self, depth);
+
+    const x: f32 = @floatFromInt(draw_pos.x);
+    const y: f32 = @floatFromInt(draw_pos.y);
+    const w: f32 = @floatFromInt(draw_pos.w);
+    const h: f32 = @floatFromInt(draw_pos.h);
+    if (!(w > 0 and h > 0)) return;
+
+    const edge = [4]zf.zigfly_edge{ b[0].top, b[0].right, b[0].bottom, b[0].left };
+    const radius = @max(b[0].radius_tl_x, b[0].radius_tr_x);
+
+    // 四边同宽同色 → 一笔环带；否则四笔各画一条（先做对，再做圆角）
+    var uniform = edge[0].width > 0 and edge[0].style != 0;
+    for (edge[1..]) |e| {
+        if (e.width != edge[0].width or e.style != edge[0].style) uniform = false;
+        if (e.color.r != edge[0].color.r or e.color.g != edge[0].color.g or
+            e.color.b != edge[0].color.b or e.color.a != edge[0].color.a) uniform = false;
+    }
+    if (uniform) {
+        self.list.strokeRoundRect(x, y, w, h, radius, edge[0].width, Host.colorOf(edge[0].color)) catch {};
+        return;
+    }
+    // top
+    if (edge[0].width > 0 and edge[0].style != 0)
+        self.list.fillRect(x, y, w, edge[0].width, Host.colorOf(edge[0].color)) catch {};
+    // bottom
+    if (edge[2].width > 0 and edge[2].style != 0)
+        self.list.fillRect(x, y + h - edge[2].width, w, edge[2].width, Host.colorOf(edge[2].color)) catch {};
+    // left
+    if (edge[3].width > 0 and edge[3].style != 0)
+        self.list.fillRect(x, y, edge[3].width, h, Host.colorOf(edge[3].color)) catch {};
+    // right
+    if (edge[1].width > 0 and edge[1].style != 0)
+        self.list.fillRect(x + w - edge[1].width, y, edge[1].width, h, Host.colorOf(edge[1].color)) catch {};
+}
+
+fn cbLoadImage(user: ?*anyopaque, src: [*c]const u8, base: [*c]const u8, redraw: i32) callconv(.c) usize {
+    const self = cast(user);
+    self.stats.images_seen += 1;
+    _ = base;
+    _ = redraw;
+    if (src == null) return 0;
+    const s = std.mem.span(src);
+    // 有界登记（同一 URL 不重复存），超限就不再记，直接返回 0（这一版不加载图片）
+    if (self.image_urls.items.len < max_image_urls) {
+        for (self.image_urls.items) |u| {
+            if (std.mem.eql(u8, u, s)) return 0;
+        }
+        const dup = self.alloc.dupe(u8, s) catch return 0;
+        self.image_urls.append(self.alloc, dup) catch {
+            self.alloc.free(dup);
+            return 0;
+        };
+        self.stats.bytes_live += dup.len;
+    }
+    return 0;
+}
+
+fn cbImageSize(user: ?*anyopaque, id: usize, out_w: [*c]i32, out_h: [*c]i32) callconv(.c) void {
+    _ = user;
+    _ = id;
+    if (out_w != null) out_w.* = 0;
+    if (out_h != null) out_h.* = 0;
+}
+
+fn cbDrawImage(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, id: usize, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+    const self = cast(user);
+    _ = layer;
+    _ = id;
+    _ = clip;
+    self.stats.images_drawn += 1;
+}
+
+fn cbGradient(user: ?*anyopaque, layer: [*c]const zf.zigfly_bg_layer, g: [*c]const zf.zigfly_gradient, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+    const self = cast(user);
+    _ = clip;
+    self.stats.gradients_skipped += 1;
+    // 降级：用第一个色标铺底色，至少不是一块洞
+    if (layer == null) return;
+    const stops = g[0].stops;
+    if (stops == null or g[0].stop_count <= 0) return;
+    const r = Host.rectOf(layer[0].border_box);
+    if (!(r.w > 0 and r.h > 0)) return;
+    self.list.fillRect(r.x, r.y, r.w, r.h, Host.colorOf(stops[0].color)) catch {};
+}
+
+fn cbMarker(user: ?*anyopaque, marker: [*c]const zf.zigfly_list_marker, clip: [*c]const zf.zigfly_clip) callconv(.c) void {
+    const self = cast(user);
+    _ = marker;
+    _ = clip;
+    self.stats.markers_skipped += 1;
+}
+
+fn cbPtToPx(user: ?*anyopaque, pt: f32) callconv(.c) f32 {
+    _ = user;
+    return pt * 96.0 / 72.0;
+}
+
+fn cbDefaultFontSize(user: ?*anyopaque) callconv(.c) f32 {
+    _ = user;
+    return 16;
+}
+
+fn cbDefaultFontName(user: ?*anyopaque) callconv(.c) [*c]const u8 {
+    _ = user;
+    return "Segoe UI";
+}
+
+fn cbViewport(user: ?*anyopaque, out_w: [*c]i32, out_h: [*c]i32) callconv(.c) void {
+    const self = cast(user);
+    if (out_w != null) out_w.* = self.viewport_w;
+    if (out_h != null) out_h.* = self.viewport_h;
+}
+
+fn cbMedia(user: ?*anyopaque, w: [*c]i32, h: [*c]i32, bits: [*c]i32, dpi: [*c]i32) callconv(.c) void {
+    const self = cast(user);
+    if (w != null) w.* = self.viewport_w;
+    if (h != null) h.* = self.viewport_h;
+    if (bits != null) bits.* = 24;
+    if (dpi != null) dpi.* = 96;
+}
+
+fn cbLanguage(user: ?*anyopaque, lang: [*c]u8, lang_cap: i32, culture: [*c]u8, culture_cap: i32) callconv(.c) void {
+    _ = user;
+    copyZ(lang, lang_cap, "zh");
+    copyZ(culture, culture_cap, "CN");
+}
+
+fn copyZ(dst: [*c]u8, cap: i32, s: []const u8) void {
+    if (dst == null or cap <= 1) return;
+    const n: usize = @min(s.len, @as(usize, @intCast(cap - 1)));
+    @memcpy(dst[0..n], s[0..n]);
+    dst[n] = 0;
+}
+
+fn cbTransform(user: ?*anyopaque, buf: [*c]u8, cap: i32, kind: i32) callconv(.c) i32 {
+    _ = user;
+    if (buf == null or cap <= 1) return 0;
+    // kind: 见 litehtml text_transform（1 = capitalize, 2 = uppercase, 3 = lowercase）
+    var n: usize = 0;
+    while (n < @as(usize, @intCast(cap - 1)) and buf[n] != 0) : (n += 1) {
+        const c = buf[n];
+        if (kind == 2 and c >= 'a' and c <= 'z') buf[n] = c - 32;
+        if (kind == 3 and c >= 'A' and c <= 'Z') buf[n] = c + 32;
+        if (kind == 1) {
+            // 词首大写：只处理 ASCII，够用且不会把中文弄坏
+            const prev: u8 = if (n == 0) ' ' else buf[n - 1];
+            if ((prev == ' ' or prev == '\t' or prev == '\n') and c >= 'a' and c <= 'z') buf[n] = c - 32;
+        }
+    }
+    return @intCast(n);
+}
+
+fn cbImportCss(user: ?*anyopaque, out: [*c]u8, cap: i32, url: [*c]const u8, base: [*c]const u8) callconv(.c) i32 {
+    _ = user;
+    _ = out;
+    _ = cap;
+    _ = url;
+    _ = base;
+    return 0; // 外部 CSS 还没接网络层
+}
+
+fn cbCaption(user: ?*anyopaque, s: [*c]const u8) callconv(.c) void {
+    const self = cast(user);
+    if (s == null) return;
+    const v = std.mem.span(s);
+    const n = @min(v.len, self.caption.len);
+    @memcpy(self.caption[0..n], v[0..n]);
+    self.caption_len = n;
+}
+
+fn cbBaseUrl(user: ?*anyopaque, s: [*c]const u8) callconv(.c) void {
+    const self = cast(user);
+    if (s == null) return;
+    const v = std.mem.span(s);
+    const n = @min(v.len, self.base_url.len);
+    @memcpy(self.base_url[0..n], v[0..n]);
+    self.base_url_len = n;
+}
+
+fn cbAnchor(user: ?*anyopaque, url: [*c]const u8) callconv(.c) void {
+    const self = cast(user);
+    if (url == null) return;
+    const v = std.mem.span(url);
+    const n = @min(v.len, self.pending_nav.len);
+    @memcpy(self.pending_nav[0..n], v[0..n]);
+    self.pending_nav_len = n;
+}
+
+fn cbMouse(user: ?*anyopaque, el: usize, ev: i32) callconv(.c) void {
+    _ = user;
+    _ = el;
+    _ = ev;
+}
+
+fn cbCursor(user: ?*anyopaque, s: [*c]const u8) callconv(.c) void {
+    const self = cast(user);
+    if (s == null) return;
+    const v = std.mem.span(s);
+    const n = @min(v.len, self.cursor.len);
+    @memcpy(self.cursor[0..n], v[0..n]);
+    self.cursor_len = n;
+}
+
+fn cbCreateElement(user: ?*anyopaque, tag: [*c]const u8, keys: [*c]const [*c]const u8, vals: [*c]const [*c]const u8, n: i32) callconv(.c) i32 {
+    _ = user;
+    _ = tag;
+    _ = keys;
+    _ = vals;
+    _ = n;
+    return 0; // 用 litehtml 默认元素实现
+}

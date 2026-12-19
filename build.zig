@@ -441,6 +441,57 @@ pub fn build(b: *std.Build) void {
     canvas_tc.addIncludePath(b.path("include"));
     const canvas_c_mod = canvas_tc.addModule("zf_canvas");
 
+    // ------------------------------------------------------------------
+    // T7-C：真页面 + 上屏 + 地址栏 + 前进/后退/刷新
+    //
+    // 页面层（src/page）是 litehtml 与 DrawList 之间唯一的一层：
+    //   host.zig    30 个容器回调 → DrawList（字体走 DWrite+GDI 图集，有界缓存）
+    //   page.zig    一份文档的排版高度 / 滚动 / 画
+    //   nav.zig     历史栈 + 已解析文档复用（后退不重新解包）
+    //   address.zig 地址栏模型（可脱 GUI 单测）
+    // 会开窗口，所以不进 check。
+    // ------------------------------------------------------------------
+    const page_mod = b.createModule(.{
+        .root_source_file = b.path("src/page/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "zf_canvas", .module = canvas_c_mod },
+        },
+    });
+
+    const probe7cpage_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7c_page.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "win32", .module = win32_mod },
+            .{ .name = "page", .module = page_mod },
+        },
+    });
+    probe7cpage_mod.link_libc = true;
+    probe7cpage_mod.link_libcpp = true;
+    probe7cpage_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe7cpage_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe7cpage_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7cpage_mod.linkLibrary(litehtml_lib);
+
+    const probe7cpage = b.addExecutable(.{
+        .name = "probe_t7c_page",
+        .root_module = probe7cpage_mod,
+    });
+    b.installArtifact(probe7cpage);
+
+    const probe7cpage_run = b.addRunArtifact(probe7cpage);
+    probe7cpage_run.step.dependOn(b.getInstallStep());
+    b.step("t7c-page", "T7-C：真页面 + 地址栏 + 滚动 + 前进/后退（像素与内存对账）").dependOn(&probe7cpage_run.step);
+
     const bridge_mod = b.createModule(.{
         .root_source_file = b.path("src/js/bridge.zig"),
         .target = target,
