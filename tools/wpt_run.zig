@@ -361,14 +361,84 @@ var g_full_buf: [1024]u8 = undefined;
 var g_err_buf: [2048]u8 = undefined;
 var g_inject_buf: [MAX_JS + 64]u8 = undefined;
 
+// 小工具：raw[i..] 是不是 "<name" 且 name 后面跟的是属性分隔符或 '>'
+fn tagAt(raw: []const u8, i: usize, name: []const u8) bool {
+    if (i >= raw.len or raw[i] != '<') return false;
+    const j = i + 1;
+    if (j >= raw.len or raw[j] == '/') return false;
+    if (j + name.len > raw.len) return false;
+    if (!std.ascii.eqlIgnoreCase(raw[j .. j + name.len], name)) return false;
+    if (j + name.len == raw.len) return true;
+    const nx = raw[j + name.len];
+    return nx == '>' or nx == ' ' or nx == '\t' or nx == '\n' or nx == '\r' or nx == '/';
+}
+
+fn findCloseTag(raw: []const u8, from: usize, name: []const u8) ?usize {
+    var i = from;
+    while (indexOfIgnoreCase(raw, i, "</")) |p| {
+        const j = p + 2;
+        if (j + name.len <= raw.len and std.ascii.eqlIgnoreCase(raw[j .. j + name.len], name)) {
+            if (std.mem.indexOfScalarPos(u8, raw, p, '>')) |e| return e + 1;
+        }
+        i = p + 2;
+    }
+    return null;
+}
+
+// 整块要丢掉的元素（连同内容）：脚本、样式、标题、head 里的东西
+fn stripBlock(raw: []const u8, i: usize) ?usize {
+    const names = [_][]const u8{ "script", "style", "title", "head", "noscript" };
+    for (names) |nm| {
+        if (tagAt(raw, i, nm)) {
+            if (findCloseTag(raw, i + 1, nm)) |e| return e;
+            return raw.len;
+        }
+    }
+    return null;
+}
+
+// 单个标签直接丢掉：meta/link/base/html/body 这些不该进 body
+fn skipToGt(raw: []const u8, i: usize) usize {
+    if (std.mem.indexOfScalarPos(u8, raw, i, '>')) |e| return e + 1;
+    return raw.len;
+}
+
+fn startsWithAtIgnoreCase(s: []const u8, i: usize, p: []const u8) bool {
+    if (i + p.len > s.len) return false;
+    return std.ascii.eqlIgnoreCase(s[i .. i + p.len], p);
+}
+
+fn stripSingleTag(raw: []const u8, i: usize) ?usize {
+    const self_closing = [_][]const u8{ "meta", "link", "base" };
+    const closing = [_][]const u8{ "html", "head", "body", "title" };
+    for (self_closing) |nm| {
+        if (tagAt(raw, i, nm)) return skipToGt(raw, i);
+    }
+    if (startsWithAtIgnoreCase(raw, i, "</")) {
+        for (closing) |nm| {
+            if (startsWithAtIgnoreCase(raw, i + 2, nm)) return skipToGt(raw, i);
+        }
+    }
+    if (startsWithAtIgnoreCase(raw, i, "<!doctype")) return skipToGt(raw, i);
+    return null;
+}
+
 // 把 <body> 里的静态标记送进 document.body.innerHTML。
 // 顺手剥掉 <script>…</script>（那是单独执行的）和 <style>（对 DOM 断言无意义）。
-// 返回送进去的字节数；没有 body 标记返回 null。
+// 很多 WPT 文件根本不写 <body>（HTML 允许省略），这时候把整篇当 body 素材，
+// 靠 strip* 把 doctype / head / meta / title 摘掉 —— 不这么做，那些文件的
+// document.getElementById 全是 null，用例还没开始就空了。
+// 返回送进去的字节数。
 fn injectBody(ctx: ?*c.JSContext, html: []const u8) ?usize {
-    const open = indexOfIgnoreCase(html, 0, "<body") orelse return null;
-    const open_end = std.mem.indexOfScalarPos(u8, html, open, '>') orelse return null;
-    const close = indexOfIgnoreCase(html, open_end, "</body>") orelse html.len;
-    const raw = html[open_end + 1 .. close];
+    var raw: []const u8 = html;
+    var attrs: []const u8 = "";
+    if (indexOfIgnoreCase(html, 0, "<body")) |open| {
+        if (std.mem.indexOfScalarPos(u8, html, open, '>')) |open_end| {
+            const close = indexOfIgnoreCase(html, open_end, "</body>") orelse html.len;
+            raw = html[open_end + 1 .. close];
+            attrs = html[open + 5 .. open_end];
+        }
+    }
 
     var n: usize = 0;
     const cap = g_inject_buf.len - 64;
@@ -378,17 +448,13 @@ fn injectBody(ctx: ?*c.JSContext, html: []const u8) ?usize {
 
     var i: usize = 0;
     while (i < raw.len and n + 8 < cap) {
-        if (indexOfIgnoreCase(raw, i, "<script")) |s| {
-            if (s == i) {
-                const e = indexOfIgnoreCase(raw, i, "</script>") orelse raw.len;
-                i = @min(e + 9, raw.len);
+        if (raw[i] == '<') {
+            if (stripBlock(raw, i)) |next| {
+                i = next;
                 continue;
             }
-        }
-        if (indexOfIgnoreCase(raw, i, "<style")) |s| {
-            if (s == i) {
-                const e = indexOfIgnoreCase(raw, i, "</style>") orelse raw.len;
-                i = @min(e + 8, raw.len);
+            if (stripSingleTag(raw, i)) |next| {
+                i = next;
                 continue;
             }
         }
@@ -432,7 +498,6 @@ fn injectBody(ctx: ?*c.JSContext, html: []const u8) ?usize {
 
     // <body id="body" class=…> 自己的属性也得落到 document.body 上，
     // 否则 `closest('body')` 这类断言比 id 时永远拿到空串。
-    const attrs = html[open + 5 .. open_end];
     var ai: usize = 0;
     while (ai < attrs.len and n + 96 < cap) {
         while (ai < attrs.len and (attrs[ai] == ' ' or attrs[ai] == '\t' or attrs[ai] == '\n' or attrs[ai] == '\r' or attrs[ai] == '/')) ai += 1;

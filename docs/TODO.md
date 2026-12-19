@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器 + C7-1/C7-2（2026-12-19，WPT dom/nodes 25.79%）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器 + C7 校验 + C8 MutationObserver（2026-12-19，WPT dom/nodes 31.16%）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -412,6 +412,28 @@ C5 三档 + C6 选择器 + C7-1/C7-2 已落地（1.82% → 25.79%）。剩下的
    `fetch` 和 `DOMParser`（29 条 DOMParser 缺失），属于「要真 XML 解析器」的一块，往后排。
 6. 伪类补齐：`:invalid`、`:has()`、`:checked` 等（`Element-closest` 剩 6 条）。
 7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+
+### 已完成：T7-E C8 MutationObserver + 注入兜底（25.79% → 31.16%）
+
+**MutationObserver**（`bridge.zig` Prelude）：`observe` / `disconnect` / `takeRecords`，
+记录 `childList` / `attributes` / `characterData` 三类，支持 `subtree` / `attributeFilter` /
+`attributeOldValue` / `characterDataOldValue`；入账同步、回调走 `Promise.then` 微任务
+（跑测器的 `drainJobs` 已经能排空 QuickJS job queue，不另造队列）。
+挂钩点：`appendChild` / `insertBefore` / `removeChild` / `replaceChild` /
+`setAttribute` / `removeAttribute` / `setAttributeNS` / 全部 CharacterData 改字方法 /
+`textContent` setter。
+
+> 为什么先做它而不是 252 条的 `createEvent`：站点脚本里 `observe` 的覆盖面比 `createEvent` 广
+> （懒加载、折叠面板、虚拟列表都在读它），而它需要的微任务投递是基础设施，后面事件系统也要用。
+
+**注入兜底**：大量 WPT 文件根本不写 `<body>`（HTML 允许省略），原来的 `injectBody` 找不到
+`<body` 就直接返回，于是 `document.getElementById('n')` 全是 null —— `MutationObserver-attributes`
+整整 34 条断言就这么空跑了。现在改成「找不到 `<body>` 就把整篇当素材」，靠 `stripBlock` /
+`stripSingleTag` 把 `doctype` / `head` / `meta` / `link` / `title` / `script` / `style` 摘掉。
+
+数字：`MutationObserver-attributes.html` 单文件 0/34 → **32/40**；全量 25.79% → **31.16%**
+（tests 2311 pass 720 script_err 55）。`zig build check` 34/34，三个探针全绿
+（`t7e-hit` 点击派发 1884µs，比 C6 那次 2721µs 回落，说明那次是噪声）。
 
 ### 已完成：T7-E C7-1 / C7-2 修测量仪 + 插入前校验
 

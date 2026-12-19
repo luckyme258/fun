@@ -236,3 +236,79 @@ C6 加了 `injectBody()`：抽 `<body>…</body>` 里的标记（顺手剥掉 `<
 ② 用 `-Dwpt-list=<单文件>` **重编**跑单文件（注意 `-Dwpt-list` 是 **build 选项**，不是运行时参数，
 传给 exe 无效，白跑全量）；③ 单文件秒过 → 说明是某个文件的复杂度问题而不是桥坏了；
 ④ 读该文件的 support js，发现 5e4 × 1e5 量级的循环 → 定位到 NodeList 实现。 
+
+## 9. C7-1 / C7-2：先修测量仪，再修被测物
+
+### 9.1 C7-1 harness 传 t（24.37% → 25.11%）
+
+WPT 每个用例回调都收到 `t`，早先 `promise_test` 是 `fn.call(g)`，压根没传 `t`，
+于是 `t.add_cleanup(...)` 全炸成 `cannot read property 'add_cleanup' of undefined`——
+**98 条断言不是 DOM 的问题，是测量工具的问题**；`t.step_func_done` 另占 32 条。
+
+按 testharness 语义补 `makeT()`：`add_cleanup` / `step_func_done` / `unreached_func` /
+`set_timeout` / `force_timeout`，结束时统一跑 cleanup（cleanup 自己抛错不外溢）。
+`test` / `async_test` / `promise_test` 一律 `fn.call(t, t)`。
+
+> 口径提醒：这一步之后 `tests` 总数从 2249 掉到 2222，是 promise 用例计数变准所致，
+> 不是漏跑。跨档比较通过率时要按同口径看。
+
+### 9.2 C7-2 插入前校验（25.11% → 25.79%）
+
+早先 `appendChild` 只挡了「叶子当父节点」，往 document 插文本、把节点插进自己的后代、
+引用孩子不在父节点下这些情况全被静默接受——正好对应 48 条
+`did not throw, expected HierarchyRequestError`。
+
+`ensurePreInsertionValidity(parent, node, child)` 补齐：
+
+- 可插入类型白名单（Element / Text / CDATA / PI / Comment / DocumentType）
+- document 只能有一个文档元素、一个 doctype，doctype 必须排最前
+- 文本 / CDATA 不能直接当 document 的孩子；doctype 只能当 document 的孩子
+- 引用孩子不属于本父节点 → `NotFoundError`
+- 插自己的祖先 → `HierarchyRequestError`
+- 片段按孩子逐个校验（片段自己永远不进树）
+- `appendChild` / `insertBefore` / `removeChild` / `replaceChild` 全部走同一套
+
+## 10. C8：MutationObserver + 注入兜底（25.79% → 31.16%）
+
+### 10.1 先做 MutationObserver 而不是那个 252 条的 createEvent
+
+理由是覆盖面：站点脚本里 `observe` 用得比 `createEvent` 广（懒加载、折叠面板、虚拟列表都在读它），
+而它需要「真微任务投递」这条基础设施，后面做事件系统也要用。跑测器的 `drainJobs` 已经能把
+QuickJS 的 job queue 排空，所以直接拿 `Promise.then` 当微任务，不另造队列。
+
+实现要点：
+
+- `observe(target, options)`：同一 target 重复 observe 是改选项，不叠加订阅
+- `options` 归一：`attributeOldValue` / `attributeFilter` 隐含 `attributes: true`；
+  三者都没开 → 按规范抛 `TypeError`
+- 记录三类：`childList`（带 `addedNodes` / `removedNodes` / `previousSibling` / `nextSibling`）、
+  `attributes`（`attributeName` + 按需 `oldValue`）、`characterData`（按需 `oldValue`）
+- `subtree` 用祖先链判断；`attributeFilter` 按名字过滤
+- 入账同步、回调异步：变更当场进 records，`takeRecords()` 立刻取得到；回调合并成一次
+- 没被要求留旧值时 `oldValue` 必须是 `null`（WPT 直接拿它比 null）
+
+挂钩点：`appendChild` / `insertBefore` / `removeChild` / `replaceChild` /
+`setAttribute` / `removeAttribute` / `setAttributeNS` / 全部 CharacterData 改字方法 /
+`textContent` setter。
+
+### 10.2 注入兜底：很多 WPT 文件不写 <body>
+
+`MutationObserver-attributes.html` 全 34 条失败，报错是 `observe: target is not a Node`。
+根因不在 MO：这个文件根本没有 `<body>` 标签（HTML 允许省略），`injectBody` 找不到 `<body`
+就直接返回，页面元素一个都没进树，`document.getElementById('n')` 是 null，用例没开始就空跑。
+
+改成「找不到 `<body>` 就把整篇当素材」，靠 `stripBlock`（script / style / title / head /
+noscript，连内容一起丢）和 `stripSingleTag`（meta / link / base / html / head / body /
+title 的标签本身，doctype 也走这条）把不该进 body 的东西摘掉。
+
+### 10.3 数字
+
+- `MutationObserver-attributes.html` 单文件：0/34 → **32/40**
+- 全量：25.79% → **31.16%**（tests 2311 / pass 720 / script_err 55）
+- `zig build check` 34/34；`t7e-react` / `t7e-event` / `t7e-hit` 全绿
+- 点击派发回到 1884µs（C6 记的 2721µs 是噪声，此前怀疑「选择器进了热路径」不成立）
+
+### 10.4 这一档剩下的 8 条
+
+`input.type` 的 setter（期望 2 条记录）、`classList` 无效 token 时多记 1 条、
+`setAttributeNS` 的 `attributeNamespace` / 前缀名。都属于「记录字段不够细」，不是主体逻辑问题。

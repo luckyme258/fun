@@ -101,6 +101,124 @@ pub const Prelude =
     \\  Node.prototype.__canHost = function(){
     \\    return this.nodeType === 1 || this.nodeType === 9 || this.nodeType === 11;
     \\  };
+    \\  // ---- MutationObserver ----
+    \\  // 为什么它排在 createEvent 之前做：站点脚本里 observe 用得比 createEvent 广
+    \\  // （懒加载、折叠面板、虚拟列表都在读它），而它需要的是「真微任务投递」这条基础设施，
+    \\  // 跑测器的 drainJobs 已经能把 QuickJS 的 job queue 排空，所以这里直接用 Promise.then
+    \\  // 当微任务，不另造队列。
+    \\  //
+    \\  // 投递模型照规范：变更发生时同步入账（records 立刻可被 takeRecords 取走），
+    \\  // 回调扔进微任务；同一轮里多个 observer、多条记录合并成一次回调。
+    \\  g.__moSubs = [];
+    \\  g.__moSched = false;
+    \\  function moNormOpts(o){
+    \\    o = o || {};
+    \\    var r = {
+    \\      childList: !!o.childList,
+    \\      attributes: o.attributes === undefined ? false : !!o.attributes,
+    \\      characterData: !!o.characterData,
+    \\      subtree: !!o.subtree,
+    \\      attributeOldValue: !!o.attributeOldValue,
+    \\      characterDataOldValue: !!o.characterDataOldValue,
+    \\      attributeFilter: null
+    \\    };
+    \\    // 规范：带 attributeOldValue / attributeFilter 就意味着开了 attributes
+    \\    if (o.attributeOldValue) r.attributes = true;
+    \\    if (o.characterDataOldValue) r.characterData = true;
+    \\    if (o.attributeFilter) {
+    \\      r.attributes = true;
+    \\      r.attributeFilter = [];
+    \\      for (var i = 0; i < o.attributeFilter.length; i++) r.attributeFilter.push(String(o.attributeFilter[i]));
+    \\    }
+    \\    if (!r.childList && !r.attributes && !r.characterData) {
+    \\      throw new TypeError("One of 'childList', 'attributes' or 'characterData' must be true");
+    \\    }
+    \\    return r;
+    \\  }
+    \\  function moMatches(sub, target){
+    \\    if (sub.target === target) return true;
+    \\    if (!sub.opts.subtree) return false;
+    \\    var p = target.parentNode;
+    \\    while (p) { if (p === sub.target) return true; p = p.parentNode; }
+    \\    return false;
+    \\  }
+    \\  g.__moNotify = function(target, kind, d){
+    \\    var subs = g.__moSubs;
+    \\    if (!subs.length) return;
+    \\    for (var i = 0; i < subs.length; i++) {
+    \\      var sub = subs[i], op = sub.opts;
+    \\      if (kind === 'attributes') {
+    \\        if (!op.attributes) continue;
+    \\        if (op.attributeFilter && op.attributeFilter.indexOf(d.name) < 0) continue;
+    \\      } else if (kind === 'characterData') {
+    \\        if (!op.characterData) continue;
+    \\      } else if (!op.childList) continue;
+    \\      if (!moMatches(sub, target)) continue;
+    \\      sub.records.push({
+    \\        type: kind,
+    \\        target: target,
+    \\        addedNodes: d.added ? d.added.slice() : [],
+    \\        removedNodes: d.removed ? d.removed.slice() : [],
+    \\        previousSibling: d.prev || null,
+    \\        nextSibling: d.next || null,
+    \\        attributeName: kind === 'attributes' ? d.name : null,
+    \\        attributeNamespace: null,
+    \\        // 没被要求留旧值时必须给 null（WPT 直接拿它比 null）
+    \\        oldValue: kind === 'attributes'
+    \\          ? (op.attributeOldValue ? (d.oldValue === undefined ? null : d.oldValue) : null)
+    \\          : kind === 'characterData'
+    \\            ? (op.characterDataOldValue ? (d.oldValue === undefined ? null : d.oldValue) : null)
+    \\            : null
+    \\      });
+    \\      if (!g.__moSched) {
+    \\        g.__moSched = true;
+    \\        Promise.resolve().then(g.__moFlush);
+    \\      }
+    \\    }
+    \\  };
+    \\  g.__moFlush = function(){
+    \\    g.__moSched = false;
+    \\    var subs = g.__moSubs.slice();
+    \\    for (var i = 0; i < subs.length; i++) {
+    \\      var sub = subs[i];
+    \\      if (!sub.records.length) continue;
+    \\      var recs = sub.records;
+    \\      sub.records = [];
+    \\      try { sub.obs._callback.call(sub.obs, recs, sub.obs); } catch (e) { if (!g.__moErr) g.__moErr = e; }
+    \\    }
+    \\  };
+    \\  function MutationObserver(cb){
+    \\    if (typeof cb !== 'function') throw new TypeError('MutationObserver: callback is not a function');
+    \\    this._callback = cb;
+    \\    this._subs = [];
+    \\  }
+    \\  g.MutationObserver = MutationObserver;
+    \\  MutationObserver.prototype.observe = function(target, options){
+    \\    if (!target || target.nodeType === undefined) throw new TypeError('observe: target is not a Node');
+    \\    var opts = moNormOpts(options);
+    \\    for (var i = 0; i < this._subs.length; i++) {
+    \\      if (this._subs[i].target === target) { this._subs[i].opts = opts; return; }
+    \\    }
+    \\    var sub = { obs: this, target: target, opts: opts, records: [] };
+    \\    this._subs.push(sub);
+    \\    g.__moSubs.push(sub);
+    \\  };
+    \\  MutationObserver.prototype.disconnect = function(){
+    \\    for (var i = 0; i < this._subs.length; i++) {
+    \\      var sub = this._subs[i], k = g.__moSubs.indexOf(sub);
+    \\      if (k >= 0) g.__moSubs.splice(k, 1);
+    \\    }
+    \\    this._subs = [];
+    \\  };
+    \\  MutationObserver.prototype.takeRecords = function(){
+    \\    var out = [];
+    \\    for (var i = 0; i < this._subs.length; i++) {
+    \\      var sub = this._subs[i];
+    \\      for (var j = 0; j < sub.records.length; j++) out.push(sub.records[j]);
+    \\      sub.records = [];
+    \\    }
+    \\    return out;
+    \\  };
     \\  // ---- 插入前校验（DOM 标准 ensure pre-insertion validity）----
     \\  // 这一层的意义不只是「WPT 要它抛错」：React / Vue 的 reconciliation 靠这类抛错
     \\  // 判断「这个节点不能放这儿」，框架自己的开发期断言也读 e.name。
@@ -172,6 +290,7 @@ pub const Prelude =
     \\    n.parentNode = this;
     \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
     \\    this.children.push(n);
+    \\    if (g.__moNotify) g.__moNotify(this, 'childList', { added: [n], prev: this.children.length > 1 ? this.children[this.children.length - 2] : null, next: null });
     \\    if (this.__p) {
     \\      n.__p = __zf_append_child(this.__p, n.__serialize());
     \\      if (n.__p) {
@@ -229,26 +348,36 @@ pub const Prelude =
     \\    var p = this.parentNode;
     \\    if (p) p.__syncUp();
     \\  };
-    \\  Node.prototype.appendData = function(s){ if (!this.__isChar()) return; this._text += String(s); this.__touch(); };
+    \\  // 文本/注释改字的统一出口：先给 MutationObserver 记一笔旧值，再往 litehtml 同步
+    \\  Node.prototype.__charNotify = function(oldText){
+    \\    if (g.__moNotify && g.__moSubs.length) g.__moNotify(this, 'characterData', { oldValue: oldText });
+    \\  };
+    \\  Node.prototype.appendData = function(s){ if (!this.__isChar()) return; var o = this._text; this._text += String(s); this.__charNotify(o); this.__touch(); };
     \\  Node.prototype.insertData = function(off, s){
     \\    if (!this.__isChar()) return;
     \\    off = off >>> 0; s = String(s);
     \\    if (off > this._text.length) domError('insertData offset out of range', 'INDEX_SIZE_ERR');
+    \\    var o = this._text;
     \\    this._text = this._text.slice(0, off) + s + this._text.slice(off);
+    \\    this.__charNotify(o);
     \\    this.__touch();
     \\  };
     \\  Node.prototype.deleteData = function(off, cnt){
     \\    if (!this.__isChar()) return;
     \\    off = off >>> 0; cnt = cnt >>> 0;
     \\    if (off > this._text.length) domError('deleteData offset out of range', 'INDEX_SIZE_ERR');
+    \\    var o = this._text;
     \\    this._text = this._text.slice(0, off) + this._text.slice(off + cnt);
+    \\    this.__charNotify(o);
     \\    this.__touch();
     \\  };
     \\  Node.prototype.replaceData = function(off, cnt, s){
     \\    if (!this.__isChar()) return;
     \\    off = off >>> 0; cnt = cnt >>> 0; s = String(s);
     \\    if (off > this._text.length) domError('replaceData offset out of range', 'INDEX_SIZE_ERR');
+    \\    var o = this._text;
     \\    this._text = this._text.slice(0, off) + s + this._text.slice(off + cnt);
+    \\    this.__charNotify(o);
     \\    this.__touch();
     \\  };
     \\  Node.prototype.substringData = function(off, cnt){
@@ -349,7 +478,14 @@ pub const Prelude =
     \\    if (n === null || n === undefined) throw new TypeError('removeChild: node is required');
     \\    if (n.parentNode !== this) domError('the node is not a child of this node', 'NOT_FOUND_ERR');
     \\    var i = this.children.indexOf(n);
-    \\    if (i >= 0) this.children.splice(i, 1);
+    \\    if (i >= 0) {
+    \\      if (g.__moNotify) g.__moNotify(this, 'childList', {
+    \\        removed: [n],
+    \\        prev: i > 0 ? this.children[i - 1] : null,
+    \\        next: i + 1 < this.children.length ? this.children[i + 1] : null
+    \\      });
+    \\      this.children.splice(i, 1);
+    \\    }
     \\    n.parentNode = null;
     \\    this.__syncUp();
     \\    return n;
@@ -371,6 +507,11 @@ pub const Prelude =
     \\    n.parentNode = this;
     \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
     \\    this.children.splice(i, 0, n);
+    \\    if (g.__moNotify) g.__moNotify(this, 'childList', {
+    \\      added: [n],
+    \\      prev: i > 0 ? this.children[i - 1] : null,
+    \\      next: i + 1 < this.children.length ? this.children[i + 1] : null
+    \\    });
     \\    this.__syncUp();
     \\    return n;
     \\  };
@@ -428,7 +569,9 @@ pub const Prelude =
     \\  Node.prototype.setAttribute = function(k, v){
     \\    k = this.__attrKey(k);
     \\    v = String(v);
+    \\    var moOld = Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
     \\    this._attrs[k] = v;
+    \\    if (g.__moNotify) g.__moNotify(this, 'attributes', { name: k, oldValue: moOld });
     \\    if (k === 'style') { this._styleStore = {}; }
     \\    if (this.__p) __zf_setattr(this.__p, k, v); else this.__syncUp();
     \\  };
@@ -442,7 +585,10 @@ pub const Prelude =
     \\  };
     \\  Node.prototype.removeAttribute = function(k){
     \\    k = this.__attrKey(k);
+    \\    var moHad = Object.prototype.hasOwnProperty.call(this._attrs, k);
+    \\    var moOld = moHad ? this._attrs[k] : null;
     \\    delete this._attrs[k];
+    \\    if (moHad && g.__moNotify) g.__moNotify(this, 'attributes', { name: k, oldValue: moOld });
     \\    if (this._attrNodes) delete this._attrNodes[k];
     \\    if (this.__p) __zf_setattr(this.__p, k, ''); else this.__syncUp();
     \\  };
@@ -476,7 +622,9 @@ pub const Prelude =
     \\  };
     \\  Node.prototype.setAttributeNS = function(ns, qname, value){
     \\    var key = this.__attrKey(qname);
+    \\    var moOld = Object.prototype.hasOwnProperty.call(this._attrs, key) ? this._attrs[key] : null;
     \\    this._attrs[key] = String(value);
+    \\    if (g.__moNotify) g.__moNotify(this, 'attributes', { name: key, oldValue: moOld });
     \\    if (!this._attrNodes) this._attrNodes = {};
     \\    var a = makeAttr(this._doc, ns === undefined ? null : ns, key, String(value));
     \\    a.ownerElement = this;
@@ -683,6 +831,11 @@ pub const Prelude =
     \\    this.children[idx] = n;
     \\    n.parentNode = this;
     \\    old.parentNode = null;
+    \\    if (g.__moNotify) g.__moNotify(this, 'childList', {
+    \\      added: [n], removed: [old],
+    \\      prev: idx > 0 ? this.children[idx - 1] : null,
+    \\      next: idx + 1 < this.children.length ? this.children[idx + 1] : null
+    \\    });
     \\    this.__syncUp();
     \\    return old;
     \\  };
@@ -1184,8 +1337,10 @@ pub const Prelude =
     \\      return s;
     \\    },
     \\    set: function(v){
+    \\      var old = this.children.slice();
     \\      this.children = [];
     \\      this._text = String(v);
+    \\      if (g.__moNotify && old.length) g.__moNotify(this, 'childList', { removed: old, prev: null, next: null });
     \\      this.__syncUp();
     \\    }
     \\  });
@@ -1196,7 +1351,9 @@ pub const Prelude =
     \\    get: function(){ return (this.nodeType === 3 || this.nodeType === 8) ? this._text : null; },
     \\    set: function(v){
     \\      if (this.nodeType !== 3 && this.nodeType !== 8) return;
+    \\      var o = this._text;
     \\      this._text = String(v);
+    \\      this.__charNotify(o);
     \\      var p = this.parentNode;
     \\      if (p) p.__syncUp();
     \\    }
@@ -1205,7 +1362,9 @@ pub const Prelude =
     \\    get: function(){ return (this.nodeType === 3 || this.nodeType === 8) ? this._text : null; },
     \\    set: function(v){
     \\      if (this.nodeType !== 3 && this.nodeType !== 8) return;
+    \\      var o = this._text;
     \\      this._text = String(v);
+    \\      this.__charNotify(o);
     \\      if (this.parentNode) this.parentNode.__syncUp();
     \\    }
     \\  });
