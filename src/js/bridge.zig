@@ -497,10 +497,11 @@ pub const Prelude =
     \\    }
     \\  });
     \\  // childNodes 要「活着」：每次读都从 this.children 现算
-    \\  function listProxy(getArr){
+    \\  function listProxy(getArr, kind){
     \\    return new Proxy({}, {
     \\      get: function(t, k){
     \\        var a = getArr();
+    \\        if (k === '__coll') return kind || 'node';
     \\        if (k === 'length') return a.length;
     \\        if (k === 'item') return function(i){ return a[i] || null; };
     \\        if (typeof k === 'string' && k !== '' && /^[0-9]+$/.test(k)) return a[+k];
@@ -527,12 +528,12 @@ pub const Prelude =
     \\    })(root);
     \\    return out;
     \\  }
-    \\  function liveList(root, pred){
-    \\    return listProxy(function(){ return collectBy(root, pred); });
+    \\  function liveList(root, pred, kind){
+    \\    return listProxy(function(){ return collectBy(root, pred); }, kind || 'node');
     \\  }
     \\  Node.prototype.getElementsByTagName = function(name){
     \\    var nm = String(name).toLowerCase();
-    \\    return liveList(this, function(n){ return nm === '*' || n.tagName.toLowerCase() === nm; });
+    \\    return liveList(this, function(n){ return nm === '*' || n.tagName.toLowerCase() === nm; }, 'html');
     \\  };
     \\  Node.prototype.getElementsByClassName = function(name){
     \\    var want = String(name).split(/\s+/).filter(function(x){ return x; });
@@ -916,7 +917,11 @@ pub const Prelude =
     \\    this.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
     \\    var key = this.__findNS(attr.namespaceURI, attr.localName);
     \\    if (key !== null) {
-    \\      this._attrNodes[key].ownerElement = this;
+    \\      // 规范要求元素上留下的就是**传进来的那个 Attr 对象**（getAttributeNode 得回它），
+    \\      // 而且它必须带上 ownerElement——否则 Attr.lookupNamespaceURI 借不到元素的 xmlns。
+    \\      attr.ownerElement = this;
+    \\      attr._doc = this._doc;
+    \\      this._attrNodes[key] = attr;
     \\    }
     \\    return old;
     \\  };
@@ -1107,7 +1112,12 @@ pub const Prelude =
     \\    n._doc = this._doc;
     \\    if (this._ns !== undefined) n._ns = this._ns;
     \\    if (this._prefix !== undefined) n._prefix = this._prefix;
-    \\    if (this._ln !== undefined) n._ln = this._ln;
+    \\    if (this._ln !== undefined) {
+    \\      n._ln = this._ln;
+    \\      // Node 构造会把 tagName 大写化；带命名空间/前缀的元素必须照抄原名，
+    \\      // 否则 clone 的 nodeName 会变成 FOO:DIV（WPT Node-cloneNode 比这个）
+    \\      if (this.nodeType === 1) { n.tagName = this.tagName; n.nodeName = this.nodeName; }
+    \\    }
     \\    if (this.nodeType === 10) { n.name = this.name; n.publicId = this.publicId; n.systemId = this.systemId; n.nodeName = this.name; }
     \\    if (this.nodeType === 7) { n.target = this.target; n.nodeName = this.target; installPIAttrs(n); }
     \\    if (deep) {
@@ -1181,12 +1191,18 @@ pub const Prelude =
     \\    this.insertBefore(n, ref || null);
     \\  };
     \\  Node.prototype.getElementsByTagNameNS = function(ns, local){
-    \\    var wantNs = ns === undefined ? null : ns, wantLocal = String(local).toLowerCase();
+    \\    // 命名空间参数：'' 与 null 都是「无命名空间」，'*' 是通配
+    \\    var any = ns === '*';
+    \\    var wantNs = (ns === undefined || ns === null || ns === '') ? null : String(ns);
+    \\    // localName 必须**精确**比对（createElementNS('test','BODY') 的 localName 是 'BODY'，
+    \\    // 不许小写化——否则 test 命名空间里的 BODY 会和 html 命名空间里的 body 互串）
+    \\    var wantLocal = String(local);
     \\    return liveList(this, function(n){
-    \\      if (wantLocal !== '*' && n.localName.toLowerCase() !== wantLocal) return false;
-    \\      if (ns === '*') return true;
-    \\      return n.namespaceURI === wantNs;
-    \\    });
+    \\      if (wantLocal !== '*' && n.localName !== wantLocal) return false;
+    \\      if (any) return true;
+    \\      var nn = n.namespaceURI;
+    \\      return (nn === undefined ? null : nn) === wantNs;
+    \\    }, 'html');
     \\  };
     \\  // ---- 选择器引擎（C6）----
     \\  // 只有一条要求：够 WPT 的 querySelector/closest/matches 用例，也够真实站点自己用。
@@ -1458,29 +1474,59 @@ pub const Prelude =
     \\    while (n.parentNode) n = n.parentNode;
     \\    return n;
     \\  };
-    \\  // ---- 命名空间查询 ----
+    \\  // ---- 命名空间查询（DOM 规范的 "locate a namespace"）----
+    \\  // 两个坑：
+    \\  // ① xml / xmlns 的兜底**只在元素上下文里生效**——DocumentFragment、doctype、detached 注释
+    \\  //    查 'xml' 必须回 null（WPT Node-lookupNamespaceURI 专测这四条）。
+    \\  // ② xmlns 声明要走**属性节点**（namespace = XMLNS），不能只看 _attrs 里的字符串键，
+    \\  //    否则 setAttributeNS(XMLNS, 'xmlns:bar', …) 查不到。
+    \\  Node.prototype.__locateNs = function(p){
+    \\    var n = this;
+    \\    // Attr 的上下文是它的 ownerElement（没挂上就是 null）
+    \\    if (n.nodeType === 2) { n = n.ownerElement || null; }
+    \\    else if (n.nodeType !== 1 && n.nodeType !== 9) {
+    \\      // 注释/文本/Fragment 只看最近的元素祖先；走到 Document 就停——
+    \\      // 不能借道 documentElement（WPT：挂在 document 上的注释不该继承根元素的 xmlns）
+    \\      while (n && n.nodeType !== 1) {
+    \\        if (n.nodeType === 9) return null;
+    \\        n = n.parentNode || null;
+    \\      }
+    \\    }
+    \\    if (n && n.nodeType === 9) n = n.documentElement || null;
+    \\    if (!n || n.nodeType !== 1) return null;
+    \\    while (n && n.nodeType === 1) {
+    \\      if (p === 'xml') return XML_NS;
+    \\      if (p === 'xmlns') return XMLNS_NS;
+    \\      var ownNs = n.namespaceURI;
+    \\      var ownP = (n._prefix === undefined || n._prefix === '') ? null : n._prefix;
+    \\      if (ownNs && ownP === p) return ownNs;
+    \\      var keys = n._attrs || {};
+    \\      for (var k in keys) {
+    \\        var a = n._attrNodes && n._attrNodes[k];
+    \\        if (!a || a.namespaceURI !== XMLNS_NS) continue;
+    \\        var ln = a.localName === undefined ? k : a.localName;
+    \\        if (p === null ? ln === 'xmlns' : ln === p) return keys[k] || null;
+    \\      }
+    \\      n = n.parentNode;
+    \\    }
+    \\    return null;
+    \\  };
     \\  Node.prototype.lookupNamespaceURI = function(prefix){
-    \\    var p = prefix === undefined || prefix === '' ? null : String(prefix);
+    \\    // null / undefined / '' 都表示「默认命名空间」——注意别把 null 转成字符串 "null"
+    \\    var p = (prefix === undefined || prefix === null || prefix === '') ? null : String(prefix);
+    \\    return this.__locateNs(p);
+    \\  };
+    \\  Node.prototype.isDefaultNamespace = function(ns){
+    \\    var want = (ns === undefined || ns === null || ns === '') ? null : String(ns);
+    \\    return this.lookupNamespaceURI(null) === want;
+    \\  };
+    \\  Node.prototype.lookupPrefix = function(ns){
+    \\    var want = (ns === undefined || ns === null || ns === '') ? null : String(ns);
     \\    var n = this;
     \\    while (n && n.nodeType) {
-    \\      if (n.nodeType === 1) {
-    \\        if (n._prefix === p || (p === null && n._prefix === undefined)) {
-    \\          var ns = n.namespaceURI;
-    \\          if (ns) return ns;
-    \\        }
-    \\        var k = p === null ? 'xmlns' : 'xmlns:' + p;
-    \\        if (Object.prototype.hasOwnProperty.call(n._attrs, k)) return n._attrs[k] || null;
-    \\      }
-    \\      n = n.nodeType === 9 ? null : n.parentNode;
-    \\    }
-    \\    return (p === 'xml') ? 'http://www.w3.org/XML/1998/namespace' : null;
-    \\  };
-    \\  Node.prototype.isDefaultNamespace = function(ns){ return this.lookupNamespaceURI(null) === (ns === undefined ? null : ns); };
-    \\  Node.prototype.lookupPrefix = function(ns){
-    \\    var n = this;
-    \\    while (n && n.nodeType === 1) {
-    \\      if (n.namespaceURI === ns && n._prefix) return n._prefix;
-    \\      n = n.parentNode;
+    \\      if (n.nodeType === 1 && n.namespaceURI === want && n._prefix) return n._prefix;
+    \\      if (n.nodeType === 9) { n = n.documentElement || null; continue; }
+    \\      n = n.parentNode || null;
     \\    }
     \\    return null;
     \\  };
@@ -1772,6 +1818,11 @@ pub const Prelude =
     \\    return c;
     \\  };
     \\  ATTR_PROTO.hasChildNodes = function(){ return false; };
+    \\  // Attr 也是 Node：命名空间查询要跟着走（挂上 ownerElement 后能借到元素的 xmlns）
+    \\  ATTR_PROTO.__locateNs = Node.prototype.__locateNs;
+    \\  ATTR_PROTO.lookupNamespaceURI = Node.prototype.lookupNamespaceURI;
+    \\  ATTR_PROTO.isDefaultNamespace = Node.prototype.isDefaultNamespace;
+    \\  ATTR_PROTO.lookupPrefix = Node.prototype.lookupPrefix;
     \\  Object.defineProperty(ATTR_PROTO, 'baseURI', {
     \\    get: function(){ return (this._doc && this._doc.URL) || 'about:blank'; }
     \\  });
@@ -1834,6 +1885,22 @@ pub const Prelude =
     \\    });
     \\  }
     \\  // ---- 文档工厂 ----
+    \\  // 元素默认落在哪个命名空间，取决于**文档类型**（HTML/XHTML 文档 → XHTML 命名空间；
+    \\  // XML/SVG 文档 → null）。WPT Document-createElement-namespace.html 整篇都在测这条。
+    \\  function __docElemNs(d){
+    \\    var ct = d && d.contentType;
+    \\    if (ct === 'text/html' || ct === 'application/xhtml+xml') return 'http://www.w3.org/1999/xhtml';
+    \\    return null;
+    \\  }
+    \\  function __makeDoctype(d, name, publicId, systemId){
+    \\    var dt = new Node('#doctype', false, '', 10);
+    \\    dt.name = String(name);
+    \\    dt.publicId = publicId === undefined ? '' : String(publicId);
+    \\    dt.systemId = systemId === undefined ? '' : String(systemId);
+    \\    dt.nodeName = dt.name;
+    \\    dt._doc = d;
+    \\    return dt;
+    \\  }
     \\  // WPT 到处用 document.implementation.createHTMLDocument()，拿到的必须是「另一个文档」：
     \\  // 节点要带 _doc，ownerDocument 才能正确回答（adoption 类用例全靠这个）。
     \\  function newDocument(){
@@ -1844,8 +1911,18 @@ pub const Prelude =
     \\    d.head = new Node('head', false, '');
     \\    d.documentElement = new Node('html', false, '');
     \\    d.children = [d.documentElement];
-    \\    d.createElement = function(t){ var n = new Node(t, false, ''); n._doc = d; return n; };
-    \\    d.createElementNS = function(ns, t){ var s = String(t); var n = new Node(s.split(':').pop(), false, ''); n._doc = d; n._ns = ns === null ? null : String(ns); if (s.indexOf(':') >= 0) { n._prefix = s.split(':')[0]; n.tagName = s.toUpperCase(); n.nodeName = n.tagName; } return n; };
+    \\    d.createElement = function(t){ var n = new Node(t, false, ''); n._doc = d; n._ns = __docElemNs(d); return n; };
+    \\    d.createElementNS = function(ns, t){
+    \\      var s = String(t), parts = s.split(':');
+    \\      var local = parts.length > 1 ? parts[1] : s;
+    \\      var n = new Node(local, false, '');
+    \\      n._doc = d;
+    \\      n._ns = (ns === null || ns === undefined || ns === '') ? null : String(ns);
+    \\      // localName 原样保留大小写（WPT：createElementNS('test','BODY') 的 localName 是 'BODY'）
+    \\      n._ln = local;
+    \\      if (parts.length > 1) { n._prefix = parts[0]; n.tagName = s; n.nodeName = s; }
+    \\      return n;
+    \\    };
     \\    d.createTextNode = function(t){ var n = new Node('#text', true, t); n._doc = d; return n; };
     \\    d.createComment = function(t){ var n = new Node('#comment', false, t, 8); n._doc = d; return n; };
     \\    d.createDocumentFragment = function(){ var n = new Node('#document-fragment', false, '', 11); n._doc = d; return n; };
@@ -1933,28 +2010,33 @@ pub const Prelude =
     \\    d.implementation = {
     \\      hasFeature: function(){ return true; },
     \\      createDocumentType: function(name, publicId, systemId){
-    \\        var dt = new Node('#doctype', false, '', 10);
-    \\        dt.name = String(name);
-    \\        dt.publicId = publicId === undefined ? '' : String(publicId);
-    \\        dt.systemId = systemId === undefined ? '' : String(systemId);
-    \\        dt.nodeName = dt.name;
-    \\        dt._doc = d;
-    \\        return dt;
+    \\        return __makeDoctype(d, name, publicId, systemId);
     \\      },
     \\      createDocument: function(ns, qname, doctype){
     \\        var nd = newDocument();
-    \\        // 非 HTML 命名空间造出来的是 XML 文档（WPT 比 contentType）
-    \\        nd.contentType = (ns === 'http://www.w3.org/1999/xhtml') ? 'text/html' : 'application/xml';
+    \\        // contentType 由根元素命名空间定：XHTML → application/xhtml+xml，SVG → image/svg+xml，
+    \\        // 其余一律 application/xml（WPT 逐条比 contentType，也用它推 createElement 的命名空间）
+    \\        var n0 = (ns === null || ns === undefined || ns === '') ? null : String(ns);
+    \\        nd.contentType = n0 === 'http://www.w3.org/1999/xhtml' ? 'application/xhtml+xml'
+    \\          : (n0 === 'http://www.w3.org/2000/svg' ? 'image/svg+xml' : 'application/xml');
     \\        nd.doctype = doctype || null;
     \\        if (qname) {
-    \\          var rootEl = nd.createElementNS(ns, qname);
+    \\          var rootEl = nd.createElementNS(n0, qname);
     \\          nd.replaceChild(rootEl, nd.documentElement);
     \\          nd.documentElement = rootEl;
+    \\        } else {
+    \\          // 空 qualifiedName = 没有根元素（规范就这么写，WPT 拿它测 lookupNamespaceURI）
+    \\          nd.children.length = 0;
+    \\          nd.documentElement = null;
+    \\          nd.body = null;
+    \\          nd.head = null;
     \\        }
     \\        return nd;
     \\      },
     \\      createHTMLDocument: function(title){
     \\        var nd = newDocument();
+    \\        nd.contentType = 'text/html';
+    \\        nd.doctype = __makeDoctype(nd, 'html', '', '');
     \\        if (title !== undefined) {
     \\          var ti = nd.createElement('title');
     \\          var tx = nd.createTextNode(String(title));
@@ -1969,6 +2051,8 @@ pub const Prelude =
     \\    return d;
     \\  }
     \\  var doc = newDocument();
+    \\  // 主文档也要有 doctype：WPT 直接拿 document.doctype 当节点查命名空间（见 Node-lookupNamespaceURI）
+    \\  doc.doctype = __makeDoctype(doc, 'html', '', '');
     \\  doc.body.__p = __zf_body();
     \\  // React 的事件委托会顺着 ownerDocument 去找 document（listenToAllSupportedEvents 里
     \\  // `var b = 9 === a.nodeType ? a : a.ownerDocument;`），节点没这个属性就直接炸。
@@ -2513,9 +2597,22 @@ pub const Prelude =
     \\  g.SVGElement = Node;
     \\  g.HTMLIFrameElement = function HTMLIFrameElement(){ return new Node('iframe', false, ''); };
     \\  g.HTMLIFrameElement.prototype = Node.prototype;
+    \\  // `new Document()` 造的是**空 XML 文档**（没有 documentElement），
+    \\  // 不能指到主文档上，否则 lookupNamespaceURI 会借到页面的 <html>。
+    \\  g.Document = function Document(){
+    \\    var d = newDocument();
+    \\    d.children.length = 0;
+    \\    d.documentElement = null;
+    \\    d.body = null;
+    \\    d.head = null;
+    \\    d.doctype = null;
+    \\    d.contentType = 'application/xml';
+    \\    return d;
+    \\  };
+    \\  g.Document.prototype = Node.prototype;
     \\  g.HTMLDocument = function HTMLDocument(){ return doc; };
     \\  g.HTMLDocument.prototype = Node.prototype;
-    \\  g.Document = g.HTMLDocument;
+    \\  
     \\  g.Text = function Text(d){ return new Node('#text', true, d === undefined ? '' : String(d)); };
     \\  g.Text.prototype = Node.prototype;
     \\  g.DocumentFragment = function DocumentFragment(){ return new Node('#document-fragment', false, '', 11); };
@@ -2527,6 +2624,20 @@ pub const Prelude =
     \\  g.ProcessingInstruction.prototype = Node.prototype;
     \\  g.DocumentType = function DocumentType(){ return new Node('#doctype', false, '', 10); };
     \\  g.DocumentType.prototype = Node.prototype;
+    \\  // 集合的 instanceof：我们的集合是 Proxy（不是数组），
+    \\  // 靠一处 '__coll' 标记区分 NodeList（childNodes / querySelectorAll）与
+    \\  // HTMLCollection（getElementsBy*）——WPT 的 tagNameNS 用例专门断言这个区分。
+    \\  function __makeCollCtor(kind){
+    \\    var f = function(){};
+    \\    try {
+    \\      Object.defineProperty(f, Symbol.hasInstance, {
+    \\        value: function(v){ return !!v && v.__coll === kind; }
+    \\      });
+    \\    } catch (e) {}
+    \\    return f;
+    \\  }
+    \\  g.NodeList = __makeCollCtor('node');
+    \\  g.HTMLCollection = __makeCollCtor('html');
     \\  g.Attr = function Attr(){ return makeAttr(null, null, '', ''); };
     \\  g.Attr.prototype = ATTR_PROTO;
     \\  g.CharacterData = Node;
@@ -2703,7 +2814,10 @@ pub const Prelude =
     \\      for (var hi = 0; hi < nodes.length; hi++) hd.body.appendChild(nodes[hi]);
     \\      return hd;
     \\    }
-    \\    return __xmlParse(str);
+    \\    // contentType 必须原样回传（WPT 拿它推 createElement 的命名空间，也比 MIME 字符串本身）
+    \\    var xd = __xmlParse(str);
+    \\    xd.contentType = type.toLowerCase();
+    \\    return xd;
     \\  };
     \\  g.window = g;
     \\  g.self = g;

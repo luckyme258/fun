@@ -12,7 +12,7 @@
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 待开工 | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
-| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **61.27%**、`dom/ranges` 46.59%，React 18.2 与 Vue 3.5 双哨兵全绿） | T7-D |
+| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.36%**、`dom/ranges` 46.59%，React 18.2 与 Vue 3.5 双哨兵全绿） | T7-D |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**17 文件 337 行，见本节强制重启点**） | P2 | 阻塞（等接口稳定） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 待复验 | — |
 
@@ -398,22 +398,37 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
   桥这一轮同步补进：`g.self`、`ownerDocument`、`document.nodeType=9`、11 个 `HTML*Element` 构造器、
   Promise 版 `MessageChannel` + `setTimeout` 兜底、`console` 记录到 `__logs`（否则 Promise 微任务里的异常永远看不见）。
 
-### T7-E 下一步（C13 起）
+### T7-E 下一步（C14 起）
 
-C5 三档 → C12 Range 已落地（1.82% → **61.27%**）。剩下的缺口按 C12 定稿日志（`.git/wpt_c12b.log`）的实测失败数排：
+C5 三档 → C13 命名空间已落地（1.82% → **64.36%**）。剩下的缺口按 C13 定稿日志（`.git/wpt_c13b.log`）的实测失败数排：
 
-1. **命名空间一族（约 96 条）**：`Document-createElement-namespace` 40 + `Node-lookupNamespaceURI` 34 +
-   `Element-getElementsByTagNameNS` 16 + 非 ASCII 前缀等。要真做 `namespaceURI` / `prefix` / `localName`
-   三元组，不是加几个全局就行；这块同时能把 `ParentNode-querySelector-namespace-*` 一起带走。
-2. **`attributes.html` 26 + `namespaced-attribute-mutations` 20**：NamedNodeMap 的 `setNamedItem` 边界与 Attr 身份。
-3. **选择器转义 `ParentNode-querySelector-escapes` 33**：`CSS.escape` 语义与非法转义的容错。
-4. **活体集合与 form owner**：`form-owner-after-move` 28、`Element-getElementsByTagName` 19、
-   `getElementsByClassName-whitespace-class-names` 20 —— 都是"集合必须活"的同一类问题。
-5. **插入前校验细化**：`Node-replaceChild` 16 + `Node-removeChild` 16 + `Node-insertBefore` 15，
-   主要是 doctype 相关规则与"Document 已有根元素"的取舍（后者同时挡着 `Range-adopt-test` 3 条）。
-6. 伪类补齐：`:invalid`、`:has()`、`:checked` 等（`Element-closest` 剩 6 条）。
+1. **选择器转义 `ParentNode-querySelector-escapes` 33**：`CSS.escape` 语义与非法转义的容错。
+2. **活体集合与 form owner（约 67 条）**：`form-owner-after-move` 28、
+   `getElementsByClassName-whitespace-class-names` 20、`Element-getElementsByTagName` 19
+   —— 都是"集合必须活"的同一类问题。
+3. **`namespaced-attribute-mutations` 20 + `attributes` 剩 5**：NamedNodeMap 的 `setNamedItem` 边界与 Attr 身份。
+4. **插入前校验细化**：`Node-replaceChild` / `Node-removeChild` / `Node-insertBefore` 剩余项
+   （doctype 规则 + "Document 已有根元素"的取舍，后者同时挡着 `Range-adopt-test` 3 条）。
+5. **iframe 子文档加载（40 条起）**：`Document-createElement-namespace` 的 40 条与一批 iframe 用例
+   全靠"真子文档 + load 事件"。这是工程能力，建议单独立项，不要混在 DOM 绑定里刷分。
+6. 伪类补齐：`:invalid`、`:has()` 等（`Element-closest` 剩 6 条）。
 7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定、
    元素版 `getComputedStyle` 与 Range 版真几何（`getBoundingClientRect` 现在恒为 0 矩形）。
+### 已完成：T7-E C13 命名空间 / DOMImplementation / 跑测器口径修正（61.27% → 64.36%）
+
+- **先修跑测器**：自写 harness 的 `setup()` 把回调丢了（真 testharness 是同步 `func()`），
+  `async_test(fn)` 没把 `t` 传进回调（`t.step_func_done` 全炸）；修好后这批等 `iframe.onload`
+  的用例会静默消失，于是加 `__finalize()` 把它们显式记 `timeout`，**不许分母缩水**。
+- **文档类型决定元素命名空间**：`__docElemNs()`（HTML/XHTML → XHTML，XML/SVG/MathML → null），
+  `createDocument` 的 `contentType` 按根命名空间给，空 qualifiedName 无根元素；
+  `new Document()` 造空 XML 文档（原来直接返回主文档）；主文档与 `createHTMLDocument()` 带 `DocumentType`。
+- **命名空间查询按规范重写**：`xml`/`xmlns` 兜底只在元素上下文生效；xmlns 声明走属性节点；
+  非元素节点只找元素祖先、到 Document 就停。顺带修掉 `lookupNamespaceURI(null)` 把 null 转成 `"null"`。
+- **Attr**：查询按 `ownerElement` 走，`setAttributeNode` 保留传入的 Attr 对象（原来存副本、`ownerElement` 没设）。
+- **`createElementNS` / `getElementsByTagNameNS`**：localName 保原样大小写、精确比对；
+  `NodeList`/`HTMLCollection` 的 `instanceof` 用 `__coll` 标记区分。
+- **数字**：`dom/nodes` 2374 / 1528 / **64.36%**（`lookupNamespaceURI` 52→75、`getElementsByTagNameNS` 0→16、
+  `Node-cloneNode` 中途 133 已回补到 135）；`check` 34/34；react / vue / range 探针全绿。详见 `docs/T7-E-WPT基线.md` §16。
 
 ### 已完成：T7-E C12 Range / `document.createRange`（53.43% → 61.27%）
 

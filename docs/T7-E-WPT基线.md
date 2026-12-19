@@ -650,3 +650,66 @@ Range 的错法太隐蔽（范围塌缩、片段重复、多一个孩子都不�
 | `zig build check` | 34/34 |
 | react / vue / event / hit 四探针 | 全绿（C12 改动后重跑） |
 | `zig build t7e-range` | 12 段输出全部符合规范期望 |
+
+## 16. C13　命名空间 / DOMImplementation / 跑测器口径修正（61.27% → 64.36%）
+
+### 16.1 这一档的起点不是 bridge，是跑测器
+
+上一轮 `dom/nodes` 里"命名空间一族"看着有 96 条失败，真动手才发现一大半**不是 bridge 的错**：
+
+| 现象 | 真因 |
+|---|---|
+| `Element-getElementsByTagNameNS.html` 16 条全部 `cannot read property 'getElementsByTagNameNS' of undefined` | 自写 harness 的 `setup()` 只读了 `explicit_done`，**把回调丢了**。真 testharness 的 `Tests.prototype.setup` 是**同步** `func()`，这些文件正是靠 `setup()` 先造树、再在顶层调测试函数 |
+| `Document-createElement-namespace.html` 40 条 `cannot read property 'step_func_done' of undefined` | `async_test(fn)` 没把 `t` 传进回调。签名是 `function(t){ … t.step_func_done() … }` |
+| 修了上一条后，这 40 条**从分母里消失** | 它们等 `iframe.onload`，我们的环境不会触发 load。旧的"记 FAIL"其实是把这批用例当成了断言失败，而修好 `t` 之后它们变成"永久 pending"，静默不计 |
+
+第三条必须挡住：**分母缩水 = 通过率虚高**。所以在 harness 里加了 `__finalize()`，
+跑测器在 drain 之后调用它，把还没结束的 `async_test` 一律记 `timeout: async test never completed`。
+`tests` 从 2316 → 2374 就是这批用例回到分母里（不是新写出来的用例）。
+
+### 16.2 bridge 侧改了什么
+
+| 项 | 内容 |
+|---|---|
+| 文档类型决定元素命名空间 | 新增 `__docElemNs(d)`：`text/html` 与 `application/xhtml+xml` → XHTML 命名空间，其余（XML/SVG/MathML）→ `null`。`createElement` 显式落 `_ns` |
+| `DOMImplementation` | `createDocument` 的 `contentType` 按根命名空间给（XHTML → `application/xhtml+xml`、SVG → `image/svg+xml`、其余 `application/xml`）；空 `qualifiedName` → 没有根元素；`createDocumentType` 走统一的 `__makeDoctype` |
+| `new Document()` | 之前 `g.Document = g.HTMLDocument`（**返回主文档**），于是 `new Document().lookupNamespaceURI('xml')` 借到了页面的 `<html>`。现在造的是空 XML 文档 |
+| `doctype` | 主文档与 `createHTMLDocument()` 都带 `DocumentType` 节点（`nodeType 10`，原型是 `Node`），WPT 直接拿它查命名空间 |
+| `lookupNamespaceURI` / `isDefaultNamespace` / `lookupPrefix` | 按规范的 "locate a namespace" 重写：① `xml`/`xmlns` 的兜底**只在元素上下文生效**（Fragment / doctype / 挂在 document 上的注释一律 `null`）；② xmlns 声明要走**属性节点**（`namespace = XMLNS`）而不是 `_attrs` 的字符串键；③ 非元素节点只向上找**元素**祖先，走到 Document 就停，不许借道 `documentElement` |
+| `Attr` | 命名空间查询按 `ownerElement` 走；`setAttributeNode` 必须把**传进来的那个 Attr 对象**留在元素上（原来存的是另建的一份副本，`ownerElement` 没设上，连通属性查不到 xmlns） |
+| `createElementNS` | `localName` 原样保留大小写（`createElementNS('test','BODY')` 的 localName 是 `BODY`）；带前缀时 `tagName`/`nodeName` 是限定名 |
+| `getElementsByTagNameNS` | 改成 **localName 精确比对**（不再 `toLowerCase()`），`''`/`null` 表"无命名空间"、`'*'` 通配 |
+| `cloneNode` | 带 `_ln` 的元素照抄 `tagName`/`nodeName`，否则 `Node` 构造的大写化会把 `foo:div` 克隆成 `FOO:DIV` |
+| `NodeList` / `HTMLCollection` | 我们的集合是 Proxy，靠 `__coll` 标记（`getElementsBy*` = `html`，`childNodes`/`querySelectorAll` = `node`）实现 `instanceof` 区分 |
+
+`lookupNamespaceURI(null)` 把 `null` 转成了字符串 `"null"`（`prefix === '' ? null : String(prefix)`）——
+这一条让所有"默认命名空间"查询返回 `null`，停下来看才知道是类型转换，不是算法。
+
+### 16.3 数字
+
+| 项 | C12 | C13 |
+|---|---|---|
+| WPT `dom/nodes` | 2316 / 1419 / 61.27% | **2374 / 1528 / 64.36%** |
+| `Node-lookupNamespaceURI` | 52/75 | **75/75** |
+| `Element-getElementsByTagNameNS` | 0/16 | **16/16** |
+| `Document-createElement-namespace` | 11/51 | 11/51（余 40 条要 iframe 子文档真加载） |
+| `Node-cloneNode` | 135/135 | 135/135（中途因 `createElementNS` 改动掉到 133，已回补） |
+| `zig build check` | 34/34 | 34/34 |
+| react / vue / range 探针 | 全绿 | 全绿 |
+
+逐文件对账（C12 → C13）：20 个文件上涨、1 个先跌后回补，**定稿零回归**。
+涨得最多的：`lookupNamespaceURI` 41→75、`attributes` 41→46、`getElementsByTagNameNS` 0→16、
+`Document-createElement-namespace` 3→11、`Node-insertBefore` 25→27。
+
+`tests` 总数涨了 58，全部来自 `__finalize()` 把原本静默消失的 async 用例重新计入分母——
+这批用例现在记为 `timeout`，所以 `fail` 也涨了，但口径是准的。
+
+### 16.4 下一步（按实测失败数）
+
+1. `ParentNode-querySelector-escapes` 33：`CSS.escape` 语义与非法转义容错。
+2. `form-owner-after-move` 28 + `getElementsByClassName-whitespace-class-names` 20 +
+   `Element-getElementsByTagName` 19：全是"集合必须活"的同一类问题。
+3. `attributes` 剩 5 + `namespaced-attribute-mutations` 20：NamedNodeMap 的 `setNamedItem` 与 Attr 身份。
+4. 插入前校验细化：`Node-replaceChild` / `Node-removeChild` / `Node-insertBefore` 剩余项（doctype 规则）。
+5. iframe 子文档加载：40 条 `Document-createElement-namespace` 与一批 iframe 用例全靠它。
+   这是**工程能力**（子文档 + load 事件），不是 DOM 绑定细节，建议单独立项而不是混在这里刷分。

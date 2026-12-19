@@ -633,6 +633,9 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
     }
 
     drainJobs(rt, 256);
+    // 收尾：没结束的 async_test（等 iframe.onload 之类）显式记 FAIL，
+    // 不许静默消失——否则分母会缩水，通过率虚高。
+    _ = evalQuiet(ctx, "if (typeof __finalize === 'function') __finalize();", &g_err_buf);
 
     // SKIP 单独数，不计进 tests/pass/fail（assert_implements_optional 用）
     var counts: [64]u8 = undefined;

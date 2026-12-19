@@ -160,9 +160,26 @@
 
   // ---- 测试注册 ----
   var pending = 0;
+  // 所有活着的 t：跑测器收尾时把没结束的记成 timeout（见 g.__finalize）
+  var __liveTests = [];
 
-  g.setup = function (opts) {
-    if (opts && opts.explicit_done) g.__explicit_done = true;
+  g.setup = function (func_or_props, maybe_props) {
+    // 真 testharness 的语义：setup() 会**同步**执行传进来的函数
+    // （Tests.prototype.setup 里就是直接 func()）。
+    // 早先这里只读 explicit_done、把函数丢掉，导致 Element-getElementsByTagNameNS 这类
+    // 「先 setup 造树、再在顶层调测试函数」的页面全部拿到 undefined。
+    var func = null;
+    var props = null;
+    if (arguments.length === 2) {
+      func = func_or_props;
+      props = maybe_props;
+    } else if (typeof func_or_props === 'function') {
+      func = func_or_props;
+    } else {
+      props = func_or_props;
+    }
+    if (props && props.explicit_done) g.__explicit_done = true;
+    if (func) func();
   };
 
   // ---- t 对象 ----
@@ -183,6 +200,7 @@
     function finish(status, msg) {
       if (finished) return;
       finished = true;
+      t.__done = true;
       runCleanups();
       // assert_implements_optional 抛的 SkipError 不记 FAIL，记 SKIP（不计入通过率）
       if (status === 'FAIL' && typeof msg === 'string' && msg.indexOf('SkipError:') === 0) {
@@ -221,6 +239,7 @@
       force_timeout: function () { finish('FAIL', 'Timeout'); },
       fail: function (msg) { finish('FAIL', msg); }
     };
+    __liveTests.push(t);
     return t;
   }
 
@@ -238,7 +257,11 @@
   g.async_test = function (fnOrName, maybeName) {
     var name = typeof fnOrName === 'string' ? fnOrName : maybeName;
     var t = makeT(name);
-    if (typeof fnOrName === 'function') t.step(fnOrName);
+    if (typeof fnOrName === 'function') {
+      // 必须把 t 传进去：WPT 的 async_test 回调签名是 function(t){ … t.step_func_done() … }，
+      // 早先直接 t.step(fn) 会让回调拿到 undefined，报 "cannot read property 'step_func_done' of undefined"。
+      t.step(function () { return fnOrName.call(t, t); });
+    }
     return t;
   };
 
@@ -267,5 +290,14 @@
 
   g.add_completion_callback = function () {};
   g.done = function () {};
+  // 跑测器在脚本跑完后调用：把还没结束的 async_test 显式记成 FAIL。
+  // 不能静默丢弃——否则「等 iframe.onload 才 step_func_done」的用例会整条从分母里消失，
+  // 汇总看着变好，实际是口径缩水（Document-createElement-namespace 51 → 11 就是这么来的）。
+  g.__finalize = function () {
+    for (var i = 0; i < __liveTests.length; i++) {
+      var t = __liveTests[i];
+      if (!t.__done) t.fail('timeout: async test never completed');
+    }
+  };
   g.step_timeout = function (fn) { Promise.resolve().then(fn); return 1; };
 })(this);
