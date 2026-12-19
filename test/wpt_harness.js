@@ -124,67 +124,99 @@
     if (opts && opts.explicit_done) g.__explicit_done = true;
   };
 
-  g.test = function (fn, name) {
-    try {
-      fn.call(g);
-      rec(name, 'PASS');
-    } catch (e) {
-      rec(name, 'FAIL', (e && e.name) + ': ' + (e && e.message));
-    }
-  };
-
-  g.async_test = function (fnOrName, maybeName) {
-    var name = typeof fnOrName === 'string' ? fnOrName : maybeName;
+  // ---- t 对象 ----
+  // WPT 的用例回调都会收到一个 t，清理、异步步进、超时都挂在它上面。
+  // 早先 promise_test 是 fn.call(g)、压根没传 t，于是 t.add_cleanup / t.step_func_done
+  // 全炸成 "cannot read property 'add_cleanup' of undefined"（实测 98 + 32 + 8 条断言）。
+  // 这里按 testharness 的语义补齐：add_cleanup / step_func_done / unreached_func /
+  // set_timeout / force_timeout，并在结束前统一跑 cleanup。
+  function makeT(name) {
     var finished = false;
+    var cleanups = [];
+
+    function runCleanups() {
+      while (cleanups.length) {
+        try { cleanups.shift().call(t); } catch (e) {}
+      }
+    }
+    function finish(status, msg) {
+      if (finished) return;
+      finished = true;
+      runCleanups();
+      rec(name, status, msg);
+    }
+
     var t = {
       name: name,
-      step: function (fn) {
+      step: function (fn, thisObj) {
         if (finished) return;
         try {
-          fn.call(t);
+          fn.call(thisObj === undefined ? t : thisObj);
         } catch (e) {
-          finished = true;
-          rec(name, 'FAIL', (e && e.name) + ': ' + (e && e.message));
+          finish('FAIL', (e && e.name) + ': ' + (e && e.message));
         }
       },
-      step_func: function (fn) { return function () { t.step(fn); }; },
+      step_func: function (fn) { return function () { t.step(fn, this); }; },
+      step_func_done: function (fn) {
+        return function () {
+          t.step(function () { if (fn) fn.apply(this, arguments); t.done(); }, this);
+        };
+      },
+      unreached_func: function (msg) {
+        return function () { t.step(function () { fail(msg || 'unreached'); }); };
+      },
+      add_cleanup: function (fn) { if (!finished) cleanups.push(fn); },
       step_timeout: function (fn) {
         Promise.resolve().then(function () { t.step(fn); });
         return 1;
       },
-      done: function () {
-        if (finished) return;
-        finished = true;
-        rec(name, 'PASS');
-      },
-      set_timeout: function () {},
-      force_timeout: function () {
-        if (finished) return;
-        finished = true;
-        rec(name, 'FAIL', 'Timeout');
-      }
+      set_timeout: function () { return 1; },
+      done: function () { finish('PASS'); },
+      force_timeout: function () { finish('FAIL', 'Timeout'); },
+      fail: function (msg) { finish('FAIL', msg); }
     };
+    return t;
+  }
+
+  g.test = function (fn, name) {
+    var t = makeT(name);
+    try {
+      fn.call(t, t);
+    } catch (e) {
+      t.fail((e && e.name) + ': ' + (e && e.message));
+      return;
+    }
+    t.done();
+  };
+
+  g.async_test = function (fnOrName, maybeName) {
+    var name = typeof fnOrName === 'string' ? fnOrName : maybeName;
+    var t = makeT(name);
     if (typeof fnOrName === 'function') t.step(fnOrName);
     return t;
   };
 
   g.promise_test = function (fn, name) {
+    var t = makeT(name);
+    pending++;
     var p;
     try {
-      p = fn.call(g);
+      p = fn.call(t, t);
     } catch (e) {
-      rec(name, 'FAIL', (e && e.name) + ': ' + (e && e.message));
-      return;
+      pending--;
+      t.fail((e && e.name) + ': ' + (e && e.message));
+      return t;
     }
     if (!p || typeof p.then !== 'function') {
-      rec(name, 'FAIL', 'promise_test: did not return a promise');
-      return;
+      pending--;
+      t.fail('promise_test: did not return a promise');
+      return t;
     }
-    pending++;
     p.then(
-      function () { pending--; rec(name, 'PASS'); },
-      function (e) { pending--; rec(name, 'FAIL', (e && e.name) + ': ' + (e && e.message)); }
+      function () { pending--; t.done(); },
+      function (e) { pending--; t.fail((e && e.name) + ': ' + (e && e.message)); }
     );
+    return t;
   };
 
   g.add_completion_callback = function () {};

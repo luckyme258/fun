@@ -193,7 +193,7 @@ litehtml 真页面上屏；地址栏输入 + 前进/后退 + 刷新；页面滚�
 
 ## T7-E　QuickJS 接入 + 最小 DOM 绑定
 
-**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器（2026-12-19，WPT dom/nodes 24.37%）　**优先级**：P0　**前置**：T7-D
+**状态**：A / B / C / C2 / C3 已过 + C4 基线 + C5 三档 + C6 选择器 + C7-1/C7-2（2026-12-19，WPT dom/nodes 25.79%）　**优先级**：P0　**前置**：T7-D
 **目标**：让页面里的 `<script>` 真的能改页面。这是「支持执行 JavaScript」这句话的第一块实地。
 
 ### A 级结果（2026-12-19，`zig build t7e-dom`）
@@ -398,18 +398,46 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
   桥这一轮同步补进：`g.self`、`ownerDocument`、`document.nodeType=9`、11 个 `HTML*Element` 构造器、
   Promise 版 `MessageChannel` + `setTimeout` 兜底、`console` 记录到 `__logs`（否则 Promise 微任务里的异常永远看不见）。
 
-### T7-E 下一步（C7 及以后）
+### T7-E 下一步（C8 及以后）
 
-C5 三档 + C6 选择器已落地（1.82% → 24.37%）。剩下的缺口按实测失败数排：
+C5 三档 + C6 选择器 + C7-1/C7-2 已落地（1.82% → 25.79%）。剩下的缺口按实测失败数排：
 
-1. **`Node-cloneNode` 细节**（68 条）：属性节点身份、`_attrs` 顺序、克隆后 `ownerDocument`。
-2. **`Document-createElement-namespace`（49 条）+ `lookupNamespaceURI`（35 条）**：命名空间继承语义。
-3. **`attributes.html`（48 条）**：NamedNodeMap 的 `setNamedItem` 边界与 Attr 身份。
-4. **`insertBefore` / `removeChild` 规范校验**（34 + 28 条）。
-5. **`createEvent` 家族**（252 条，单文件）：`initEvent` 后重派发、各接口 `instanceof`。
-6. **`MutationObserver`**（34 条）：需要真微任务队列，排在语义类之后。
-7. 伪类补齐：`:invalid`、`:has()`、`:checked` 等（`Element-closest` 剩 6 条）。
-8. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+1. **`Document-createEvent` 一个文件 252 条**：`createEvent` + 各事件接口的 `init*`、`instanceof`、默认 `bubbles`。
+   当前单块最大，且站点脚本（老 jQuery 尤其）真的用 `createEvent`。
+2. **`MutationObserver`（73 条）**：`MutationObserver-attributes` 34 + `sanity` 16 + 其它；需要真微任务投递，
+   跑测器的 `drainJobs` 已能排空 job queue。
+3. **`Node-cloneNode` 细节**（68 条）：属性节点身份、`_attrs` 顺序、克隆后 `ownerDocument`。
+4. **`attributes.html`（48 条）**：NamedNodeMap 的 `setNamedItem` 边界与 Attr 身份。
+5. **命名空间**（`Document-createElement-namespace` 49 + `lookupNamespaceURI` 35）：注意该文件还需要
+   `fetch` 和 `DOMParser`（29 条 DOMParser 缺失），属于「要真 XML 解析器」的一块，往后排。
+6. 伪类补齐：`:invalid`、`:has()`、`:checked` 等（`Element-closest` 剩 6 条）。
+7. 其它既有待办不变：`create_element` 进 ABI、`value` tracker、inline 元素矩形、栈配额标定。
+
+### 已完成：T7-E C7-1 / C7-2 修测量仪 + 插入前校验
+
+**C7-1 修 harness 本身**（`test/wpt_harness.js`）
+
+WPT 每个用例回调都收到 `t`，之前 `promise_test` 是 `fn.call(g)`，根本没传 `t`，
+于是 `t.add_cleanup` 全炸成 `cannot read property 'add_cleanup' of undefined`——
+**98 条断言不是 DOM 的问题，是测量工具的问题**，`t.step_func_done` 另占 32 条。
+按 testharness 语义补齐 `add_cleanup` / `step_func_done` / `unreached_func` /
+`set_timeout` / `force_timeout`，结束时统一跑 cleanup（cleanup 自己抛错不外溢）。
+
+**C7-2 插入前校验**（`bridge.zig`，`ensurePreInsertionValidity`）
+
+早先 `appendChild` 只挡了「叶子当父节点」，于是往 document 插文本、把节点插进自己的后代、
+引用节点不在父节点下这些情况全被静默接受，正好对应 48 条
+`did not throw, expected HierarchyRequestError`。现在按 DOM 标准补齐：
+
+- 可插入类型白名单（Element / Text / CDATA / PI / Comment / DocumentType）
+- document 只能有一个文档元素、一个 doctype，doctype 必须排最前
+- 文本 / CDATA 不能直接当 document 的孩子；doctype 只能当 document 的孩子
+- 引用孩子不属于本父节点 → `NotFoundError`
+- 插入自己的祖先 → `HierarchyRequestError`
+- 片段按它的孩子逐个校验（片段自己永远不进树）
+- `appendChild` / `insertBefore` / `removeChild` / `replaceChild` 全部走同一套
+
+数字：C7-1 25.11%（tests 2222 pass 558），C7-2 **25.79%**（pass 573，script_err 63）。
 
 ### 已完成：T7-E C6 选择器引擎 + 跑测器喂页面标记
 

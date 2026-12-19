@@ -101,10 +101,63 @@ pub const Prelude =
     \\  Node.prototype.__canHost = function(){
     \\    return this.nodeType === 1 || this.nodeType === 9 || this.nodeType === 11;
     \\  };
+    \\  // ---- 插入前校验（DOM 标准 ensure pre-insertion validity）----
+    \\  // 这一层的意义不只是「WPT 要它抛错」：React / Vue 的 reconciliation 靠这类抛错
+    \\  // 判断「这个节点不能放这儿」，框架自己的开发期断言也读 e.name。
+    \\  // 早先 appendChild 只挡了「叶子当父节点」，所以插入 document、把节点插进自己、
+    \\  // 引用节点不在父节点下这些情况全被静默接受了（实测 48 条 HierarchyRequestError 空过）。
+    \\  function isInclusiveAncestor(maybeAnc, n){
+    \\    while (n) { if (n === maybeAnc) return true; n = n.parentNode; }
+    \\    return false;
+    \\  }
+    \\  function checkOneInsertable(parent, node, child){
+    \\    var t = node.nodeType;
+    \\    // 能进树的节点类型：Element / Text / CDATA / ProcessingInstruction / Comment / DocumentType
+    \\    if (t !== 1 && t !== 3 && t !== 4 && t !== 7 && t !== 8 && t !== 10) {
+    \\      domError('the node type cannot be inserted', 'HIERARCHY_REQUEST_ERR');
+    \\    }
+    \\    // 文档不能直接挂文本
+    \\    if ((t === 3 || t === 4) && parent.nodeType === 9) {
+    \\      domError('text is not allowed as a child of a document', 'HIERARCHY_REQUEST_ERR');
+    \\    }
+    \\    // 文档类型只能是文档的孩子
+    \\    if (t === 10 && parent.nodeType !== 9) {
+    \\      domError('a doctype can only be a child of a document', 'HIERARCHY_REQUEST_ERR');
+    \\    }
+    \\    if (parent.nodeType !== 9) return;
+    \\    var kids = parent.children, i, k;
+    \\    if (t === 1) {
+    \\      for (i = 0; i < kids.length; i++) {
+    \\        k = kids[i];
+    \\        if (k.nodeType === 1 && k !== node) domError('document already has a document element', 'HIERARCHY_REQUEST_ERR');
+    \\      }
+    \\      if (child && child.nodeType === 10) domError('an element cannot precede a doctype', 'HIERARCHY_REQUEST_ERR');
+    \\    }
+    \\    if (t === 10) {
+    \\      for (i = 0; i < kids.length; i++) {
+    \\        k = kids[i];
+    \\        if (k.nodeType === 10 && k !== node) domError('document already has a doctype', 'HIERARCHY_REQUEST_ERR');
+    \\      }
+    \\      if (child && child.nodeType !== 10) domError('a doctype must precede other children', 'HIERARCHY_REQUEST_ERR');
+    \\    }
+    \\  }
+    \\  function ensurePreInsertionValidity(parent, node, child){
+    \\    if (node === null || node === undefined) throw new TypeError('node is required');
+    \\    if (typeof node !== 'object' || node.nodeType === undefined) throw new TypeError('node is not a Node');
+    \\    if (!parent.__canHost()) domError('parent is not an Element, Document or DocumentFragment', 'HIERARCHY_REQUEST_ERR');
+    \\    if (child !== null && child !== undefined && child.parentNode !== parent) {
+    \\      domError('the reference child is not a child of this node', 'NOT_FOUND_ERR');
+    \\    }
+    \\    if (isInclusiveAncestor(node, parent)) domError('the node is an ancestor of the parent', 'HIERARCHY_REQUEST_ERR');
+    \\    if (node.nodeType === 11) {
+    \\      // 片段：按它的孩子逐个校验（片段自己永远不进树）
+    \\      for (var i = 0; i < node.children.length; i++) checkOneInsertable(parent, node.children[i], child);
+    \\    } else {
+    \\      checkOneInsertable(parent, node, child);
+    \\    }
+    \\  }
     \\  Node.prototype.appendChild = function(n){
-    \\    if (n === null || n === undefined) throw new TypeError('appendChild: node is required');
-    \\    if (typeof n !== 'object' || n.nodeType === undefined) throw new TypeError('appendChild: not a Node');
-    \\    if (!this.__canHost()) domError('appendChild on a leaf node', 'HIERARCHY_REQUEST_ERR');
+    \\    ensurePreInsertionValidity(this, n, null);
     \\    // 片段：按规范把它的孩子搬过来，片段自己永远不进树
     \\    if (n.nodeType === 11) {
     \\      var kids = n.children.slice();
@@ -293,6 +346,8 @@ pub const Prelude =
     \\    return hits.length ? hits[0] : null;
     \\  };
     \\  Node.prototype.removeChild = function(n){
+    \\    if (n === null || n === undefined) throw new TypeError('removeChild: node is required');
+    \\    if (n.parentNode !== this) domError('the node is not a child of this node', 'NOT_FOUND_ERR');
     \\    var i = this.children.indexOf(n);
     \\    if (i >= 0) this.children.splice(i, 1);
     \\    n.parentNode = null;
@@ -300,11 +355,21 @@ pub const Prelude =
     \\    return n;
     \\  };
     \\  Node.prototype.insertBefore = function(n, ref){
-    \\    if (!ref) return this.appendChild(n);
-    \\    var i = this.children.indexOf(ref);
-    \\    if (i < 0) return this.appendChild(n);
+    \\    if (ref === undefined) ref = null;
+    \\    ensurePreInsertionValidity(this, n, ref);
+    \\    if (ref === null) return this.appendChild(n);
+    \\    if (n.nodeType === 11) {
+    \\      var fk = n.children.slice();
+    \\      n.children.length = 0;
+    \\      for (var fi = 0; fi < fk.length; fi++) { fk[fi].parentNode = null; this.insertBefore(fk[fi], ref); }
+    \\      return n;
+    \\    }
+    \\    if (n === ref) return n;
     \\    if (n.parentNode) n.parentNode.removeChild(n);
+    \\    var i = this.children.indexOf(ref);
+    \\    if (i < 0) i = this.children.length;
     \\    n.parentNode = this;
+    \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
     \\    this.children.splice(i, 0, n);
     \\    this.__syncUp();
     \\    return n;
@@ -602,7 +667,8 @@ pub const Prelude =
     \\  };
     \\  Node.prototype.replaceChild = function(n, old){
     \\    if (n === null || n === undefined || old === null || old === undefined) throw new TypeError('replaceChild: node is required');
-    \\    if (old.parentNode !== this) domError('replaceChild: old child not in this parent', 'NOT_FOUND_ERR');
+    \\    if (old.parentNode !== this) domError('the node to replace is not a child of this node', 'NOT_FOUND_ERR');
+    \\    ensurePreInsertionValidity(this, n, old);
     \\    if (n === old) return old;
     \\    if (n.nodeType === 11) {
     \\      var kids = n.children.slice();
