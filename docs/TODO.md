@@ -16,8 +16,8 @@
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；**iframe 的 `load` 派发 JS 侧已有（T7-F-A）**，缺的是 harness 侧把 iframe 文档接进来；仍缺真实定时器、超时机制） | T7-E |
 | T7-F | iframe / 子文档加载（多文档模型 + 上屏） | P1 | **T7-F-A / T7-F-B 都已完成（2026-12-20）**：DOM/事件（`contentDocument`/`contentWindow`/`load`）+ 真上屏（同一 canvas 第二份文档、画在父文档之后、裁到 iframe 盒子）；`t7e-iframe` A1–A22、`frames` B1–B9 全过，check exit=0。未做：层叠顺序、点击穿透、嵌套、网络内容来源 | T7-E |
 | T7-F-C | iframe 跨文档对账 + 点击穿透 + 嵌套 | P2 | 待开工（父改子/子改父出字对账、shell 命中接 `Frames.hitTest`、嵌套一层） | T7-F |
-| T7-W-B | `__missing` 记录器判定修正（沿原型链判 + 排除 `_`/`__` 内部名） | **P1** | 待开工。现在 Top6 全是噪音（`Node.parentNode` 6,298 次），不修则 111 条 `TypeError: not a function` 无法归因。判据：`parentNode` / `_attrNodes` 命中归零，`attachShadow` 等真缺项留在名单里 | T7-E |
-| T7-W-C | 跑测器接 `Host.setFrameSource`（iframe `src` 按文档目录解析） | **P1** | 待开工。`Document-createElement-namespace.html` 的 40 条全卡在 `iframe.onload` 永不派发。判据：该文件 40 条从 `timeout` 变成真跑（通过或真失败），总通过率 +≥3 个百分点 | T7-W |
+| T7-W-B | `__missing` 记录器判定修正（已知名集合 + `_`/`__` 黑名单） | **P1** | 待开工。**注意：不是「改 `k in t` 沿链判」——`t` 本来就是 `Node.prototype`，`in` 已沿链；真因是 `parentNode` 等成员是**实例自有属性**、从不在原型上，加上 `_attrNodes`/`_ln` 等内部字段被当成「缺 API」记。**11,005 次命中里 10,741 次（97.6%）是噪音，真缺只有 37 个名字 264 次。** 判据：`parentNode`/`_attrNodes`/`_ln`/`toJSON` 命中归零，`attachShadow`(45)/`focus`(16)/`firstElementChild`(15) 等真缺项仍在榜 | T7-E |
+| T7-W-C | 给 C ABI 加帧源符号再接进跑测器（`fun_doc_set_frame_source` + `iframe.src` 按文档目录解析） | **P1** | 待开工。**不是「接现成的 `Host.setFrameSource`」**：跑测器 `wpt_run.zig:712` 走 C ABI（`fun_canvas_create`），而 `canvas.h` 里帧符号 0 个，`setFrameSource` 只在 Zig 侧（`host.zig:202`）。两步：①`canvas.h` 加公开符号（回调里字符串谁分配谁释放要先定）②跑测器用现成的 `dirOf()`/`joinPath()` 解析 `src` 再喂进去。判据：`Document-createElement-namespace.html` 的 40 条从 `timeout` 变真跑（通过或真失败），总通过率 +≥3 个百分点 | T7-W |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**36 文件 595 行；代码 26 文件 517 行 / 41 个符号**，见本节复测） | P2 | 已完成（2026-12-20，两刀） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 已完成（结论：`-Drelease` = ReleaseSmall；新增 `-Dfast` = ReleaseFast，性能口径） | — |
 | T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |

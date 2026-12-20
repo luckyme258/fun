@@ -775,21 +775,31 @@ SUMMARY files=391 skipped=7 tests=2374 pass=1534 fail=840 script_err=52 rate=64.
 设 `src` 指向子资源、`iframe.onload = t.step_func_done(...)`、`appendChild` 后等 `load`。
 
 - `load` 的派发链（`g.__frameLoad`）T7-F-A 已经通了，但它需要**接入方主动喂内容**。
-- `tools/wpt_run.zig` **没有接 `Host.setFrameSource`** → `src` 永远不加载 → `load` 永远不派 → 用例永不结束。
-- 结论：这不是 DOM 缺陷，是跑测器缺接线。**接一次 = 40 条（4.8%）从 timeout 变成真跑。**
-- 接线的部件已经现成：`wpt_run.zig` 里的 `dirOf()` / `joinPath()` 就是按文档目录解析相对 URL 用的。
+- 跑测器 `tools/wpt_run.zig:712` 是**直接走 C ABI**（`zf.fun_canvas_create(&host)`），而
+  `include/fun/canvas.h` 里**帧相关符号 0 个**；`Host.setFrameSource`（`src/page/host.zig:202`）只在
+  Zig 侧存在、没暴露到 C → `src` 永远不加载 → `load` 永远不派 → 用例永不结束。
+- 结论：这不是 DOM 缺陷，是跑测器没有帧源。**但它不是「接现成钩子」，是两步**：①给 C ABI 加帧源符号
+  （回调里字符串谁分配谁释放要先定）②跑测器按文档目录解析 `iframe.src`（`dirOf()` / `joinPath()`
+  已经现成）再喂进去。做完 = 40 条（4.8%）从 timeout 变成真跑。
 
 ### 18-3 `__missing` 记录器失真（前 6 名全是噪音）
 
-`g.__missing` 在 389 个文件里累计 11,005 次命中，但 Top6 是 `Node.parentNode`（6,298）、`Node._attrNodes`（1,631）、
-`Node._ln`（1,002）、`Node._prefix`（645）、`Node.toJSON`（406）、`Node._ns`（307）——全是**有的**东西。
+`g.__missing` 在 389 个文件里累计 11,005 次命中，按「标签.成员」分开共 62 个名字（按成员名合并 49 个）。
+Top6 是 `Node.parentNode`（6,298）、`Node._attrNodes`（1,631）、`Node._ln`（1,002）、`Node._prefix`（645）、
+`Node.toJSON`（406）、`Node._ns`（307）——全是**有的**东西。噪音合计 **10,741 次（97.6%）**，
+真缺只有 **37 个名字、合计 264 次**。
 
-- 原因：记录条件 `v === undefined && !(k in t)` 里的 `t` 是当前对象，不是整条原型链。
-  "沿原型链取到 `undefined`、当前对象没有自有属性"就全被记成缺失。
+- 原因（原先写的「`t` 不是整条原型链」是错的：`t` 就是 `Node.prototype`，`k in t` 本来就走链）：
+  `parentNode` 是**实例自有属性**（`bridge.zig:84` 构造置 null、319/589 行插入时赋值），从没定义在原型上；
+  `_attrNodes` / `_ln` / `_ns` / `_prefix` 是我们自己的内部字段；`toJSON` 是调试用。记录器判据
+  「原型上找不到 + 取回 `undefined`」把「这个对象此刻没有」「实现里根本没有」「内部字段」混成一类。
+- 修法：改成「既不在已知名集合、也不在链上」才记；已知名集合 = 各类型实例自有属性名 ∪ 原型名，
+  再叠 `_`/`__` 前缀黑名单。
 - 影响：**在修好之前，任何"缺哪个 API"的统计都不能用**，包括 18-1 那 111 条 `not a function` 的归因。
-- 真缺的成员（从 Top7 起）：`attachShadow`(45)、`focus`/`form`(16)、`firstElementChild`/`parentElement`/
-  `insertAdjacentElement`(14)、`lastElementChild`/`insertAdjacentText`(12)、`offsetTop`(9)、`isEqualNode`(9)、
-  `isSameNode`(8)、`defaultView`(8)、`content`(5)、`createTreeWalker`(5)、`childElementCount`(5)。
+- 真缺的成员（按成员名合并）：`attachShadow`(45)、`focus`/`form`(16)、`firstElementChild`/`parentElement`(15)、
+  `insertAdjacentElement`(14)、`lastElementChild`(13)、`insertAdjacentText`(12)、`pic`(12)、`defaultView`(11)、
+  `createTreeWalker`(10)、`offsetTop`(9)、`isEqualNode`(9)、`isSameNode`(8)、`close`(7)、
+  `childElementCount`/`fullscreenElement`(6)、`content`/`previousElementSibling`(5)。
 
 ### 18-4 判卷器 / 宿主侧合计约 117 条（13.9%）
 
