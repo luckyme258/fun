@@ -1094,9 +1094,9 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 ---
 
-## T7-W-SHADOW　`attachShadow` / 影子树（2026-12-21 重新量化，等拍板）
+## T7-W-SHADOW　`attachShadow` / 影子树（批 1 已收，批 2/3 待做）
 
-**状态**：未开工，待拍板　**优先级**：P1（单块收益最大）　**前置**：T7-W-D 批 4（`form`/`focus`）
+**状态**：批 1 已收（`b43d680`，29 文件 47→63，全量 +16，DOWN 0）；批 2 = `<slot>` 分配 / flat tree，批 3 = 影子 id / form 关联　**优先级**：P1　**前置**：已无（批 1 已落地）
 
 ### 语料规模（2026-12-21，`wchunks4` 全量实测）
 
@@ -1118,7 +1118,8 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 影子树要把四件事同时改对，缺一件就只涨一两条：
 
 1. **`attachShadow({mode})` + `shadowRoot`**，`closed` 模式下 host 上读不到；
-2. **影子树不进 `children` / `childNodes` / `querySelectorAll`**（现在的遍历全是「顺着 `children` 走」，一挂上就得重写遍历入口）；
+2. **影子树不能污染 `children` / `childNodes` / `querySelectorAll`**——影子内容挂在 ShadowRoot 自己的 `children` 上，
+   现有遍历天然看不到。（原稿写的是「一挂上就得重写遍历入口」，读码后已推翻，见下一节；批 1 实测也证实没动遍历就 DOWN 0。）
 3. **样式作用域**：影子树里的 `<style>` 不外泄、外部 `#id` 规则打不进去（跟 `T7-W-STYLE` 是同一片地基）；
 4. **`<slot>` 分配**：`assignedNodes` / `assignedSlot` / flat tree 顺序，`moveBefore` 一族用例正是按 flat tree 判父子关系。
 
@@ -1181,9 +1182,114 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 ---
 
-## T7-W-STYLE　跑测器不跑样式级联，页内 `<style>` 对计算样式无效（2026-12-21 立单）
+## T7-W-ROAD　下一段路线（2026-12-21，按 `wfull2` 失败分布排序，不按喜好）
 
-**状态**：已定位，未修　**优先级**：P2（只卡 3 条断言，但属口径缺陷）　**前置**：T7-W-C
+**口径**：只统计 `wfull2`（3753/4350 = 86.32%）那一轮 597 条失败的**根因类型**，不按文件数，数字都从日志现算。
+当前基线已到 `wfull4`（3761/4350 = 86.46%），各簇条数按 `wfull2` 统计，做排序用，不当成绩用。
+后续每一批之后的全量数字记在 `docs/T7-E-WPT基线.md` 的 §25-x（最新 §25-9），本节只做**排序**，不当基线用。
+
+| 簇 | 断言数 | 文件数 | 层 | 一句话根因 |
+|---|---|---|---|---|
+| MutationObserver 回调不触发（timeout） | **11** | 4 | 面 | `MutationObserver-childList/textContent/attributes`、`relevant-mutations` 全等回调超时，说明微任务端没派发 |
+| realm 一族：`contentWindow.document` 为 null | **34** | 6 | 环境 | `attr-realm-preserved-across-adoption-cases` 12、`node-creation-realm` 8、`node-realm-preserved-across-adoption` 5 …未连接 iframe 拿不到最小 window |
+| `<slot>` / flat tree / 模态焦点 | **7** | 1 | 面 | `dialog-moveBefore-shadow-root` 7 条全部卡 slotted / no matching slot |
+| 单进程挂死（timeout） | 待测 | — | 环境 | `T7-W-HANG` 至今没跑过 bisect，`ParentNode-querySelector-All.html` 会挂 |
+| 命名访问属性 | 2 | 1 | 环境 | `document.foo` / `window.foo` 按 id/name 取元素 |
+| NodeIterator pre-remove 钩子 | 1 | 1 | 面 | 删除节点时要回退迭代器 reference |
+| `createTreeWalker` | 10 次调用 / 4 文件 | 4 | 点 | TreeWalker 全套遍历接口 |
+| Custom Elements | 11（含 `customElements` 7 处 ReferenceError） | — | 大工程 | 注册表 + 生命周期回调 + upgrade |
+| Selection（`getSelection`） | 6 | — | 点/面 | 选区模型 + `Range` 互操作 |
+
+**排序与理由（前四件）**
+
+1. **`T7-W-MO`：MutationObserver 派发**（11 条，面层）
+   - 收益确定：4 个文件全是「回调没来」超时，修机制一次翻完；
+   - 风险：MO 派发挂在写入路径上（`__moNotify` 已有），属面层 → 必须带开关 `FUN_WPT_NOMO`，先抽样 4 文件；
+   - 顺带把 `ParentNode-replaceChildren` 那 2 条超时一起看（同一机制）。
+2. **`T7-W-HANG`：先把挂死定位掉**（不是收益，是止损）
+   - 单文件挂死会拖垮整块跑测，58 条 timeout 里有相当部分可能是被它带崩的；
+   - `run_bisect.cmd` + 322/161/80 清单早就备好没跑，先跑，`DOWN` 无关，只看「哪一行开始不返回」。
+3. **`T7-W-REALM`：未连接 iframe 的 `contentWindow`**（34 条，环境层）
+   - 单簇最大，但**必须在 HANG 之后**：realm 用例大量异步，若挂死没排除，数字会被污染；
+   - 环境层 → 开关 + 抽样 6 文件。
+4. **`T7-W-SHADOW` 批 2：`<slot>` 分配 + flat tree**（7 条 + 批 1 遗留）
+   - 影子树已经挂上，接着做分配就能一次翻掉 dialog 那 7 条；
+   - 风险已知：`__serialize` / `__syncUp` 的 `__p` 别冲掉（批 1 已踩过一次）。
+
+**第二梯队（AssertionError 大户，合计约 83 条，`wfull2` 现算）**
+
+| 文件 | 失败断言 | 看起来是同一块 |
+|---|---|---|
+| `attributes.html` | 20 | `Attr` 节点身份 / `attributes` 集合的活视图 |
+| `getElementsByClassName-whitespace-class-names.html` | 20 | 类名里的 `\t\n\f\r` 也算分隔符（我们只按 `\s+` 切了空格） |
+| `namespaced-attribute-mutations.html` | 19 | 命名空间属性的 set/remove 触发与重建 |
+| `Document-getElementsByTagName` / `Element-getElementsByTagName` | 12 + 12 | 标签名大小写口径（HTML 不敏感 / XML 敏感）我们一刀切了 |
+
+这一族比 MO 那 11 条多，但它们**分散**：前三个要动「属性存储 + 活集合」这条地基，属面层偏环境，
+一动就是全量通吃。所以排在 MO / HANG / REALM 之后，且必须先抽样 `attributes.html` 一族（这三个文件互为对照）。
+
+**明确不做（理由）**
+
+- Custom Elements（11 条但要注册表 + upgrade + 生命周期，等于再开一个 T7-E 体量）；
+- 命名访问属性、TreeWalker：单独小批，别混进机制批；
+- 任何 `<script type=module>` / import map 相关：跑测器不加载外部模块，做了也测不出来。
+
+## T7-W-PT　点层 API 批 2：template.content / getElementsByName / NodeIterator / dialog（2026-12-21，已收）
+
+**状态**：已收（`wfull4` 全量净 +8，DOWN 0；首轮 `wfull3` 曾 DOWN 1，见下）　**优先级**：P1　**层**：点（新增 API + 两个白名单/判定修正）
+
+### 做了什么
+
+| 项 | 实现要点 |
+|---|---|
+| `<template>.content` | 惰性建 `nodeType 11` 片段，第一次访问把 template 自己的 `children` 整体搬进去（`parentNode` 改指片段），之后 `__content` 复用。片段不挂在 template 下，`__serialize` 看不到，符合「模板内容不上屏」 |
+| `getElementsByName` | `liveList` + `_attrs['name']` 精确匹配，挂在 `Node.prototype` 上，`document` 因为原型同源直接获得 |
+| `NodeFilter` + `createNodeIterator` | SHOW_* 常量齐全；迭代器每次现算前序表（表是活的），`nextNode`/`previousNode`/`detach` |
+| `<dialog>` | `open` 反射属性、`returnValue`、`show()`/`showModal()`（重复打开抛 `InvalidStateError`，打开后焦点给 `[autofocus]` 后代或 dialog 自身）、`close(rv)` 结 `open` 并派发 `close` 事件；不做 `::backdrop`、不做模态阻塞 |
+| `:modal` | 伪类白名单加 `modal`，求值只认 `__modal === true` 的 dialog（`show()` 是非模态，不匹配）——`modal-dialog.html` 靠它从 `querySelector: unknown pseudo-class` 转绿 |
+| `getElementById('')` | 空字符串永远不匹配，直接返回 `null`（WPT「Empty string ID values」） |
+
+### 实测（6 文件抽样，`wpt_pt2.txt`）
+
+| 轮次 | 通过 |
+|---|---|
+| 基线（`wfull2` 里这 6 个文件） | 5 |
+| `pt2a`（API 补齐） | 6 |
+| `pt2b`（`:modal` + `getElementById('')`） | **8** |
+
+**全量三轮**：
+
+| 轮次 | 合计 | 判定 |
+|---|---|---|
+| `wfull3` | 3760/4350 | **DOWN 1**（`namespaced-attribute-mutations` 4→3）→ 不合门槛 |
+| `wfull4`（`open` 改按命名空间判） | **3761/4350 = 86.46%** | DOWN 0 / UP 5 文件 +8 → 收 |
+
+**踩到的坑（已进 `AGENTS.md` §8.9）**：`<dialog>` 的 `open` 反射一开始读 `_attrs['open'] !== undefined`，
+于是 `details.setAttributeNS('foo', 'open', '')` 也让 `details.open` 变 true，
+`namespaced-attribute-mutations` 掉一条。**抽样 6 个目标文件全绿、全量才抓到**——新增访问器天生是面层，
+抽样清单必须带上属性命名空间那一族（`namespaced-attribute-mutations` / `attributes`）。
+
+### 抽样暴露的真卡点（三个都不是「点层」，别硬塞）
+
+1. **`dialog-moveBefore-shadow-root` 0/7**：`show()`/`close()` 已不再是报错点，剩下全部落在 `<slot>` 分配 / flat tree
+   （用例名里全是 slotted / no matching slot）→ 归 `T7-W-SHADOW` 批 2/3。
+2. **`moveBefore-name-map` 1/3**：要的是 **document / window 命名访问属性**（`document.foo` 按 `id`/`name` 取元素、
+   按树序排序）。这是「命名属性对象」特性，牵全局对象代理，属**环境层**，须先开关后抽样，单独立项 `T7-W-NAMED`。
+3. **`moveBefore-nodeiterator` 0/1**：不是迭代器本身错，是缺 **NodeIterator pre-remove steps**——节点被移走时，
+   若它是某个迭代器 `referenceNode` 的包含祖先，reference 要退到「被移除节点的前一个兄弟或父节点」。
+   要挂在 `removeChild` 和 `moveBefore` 两个出口上，是**面层**（所有删除路径都过），单独做 `T7-W-ITER-HOOK`。
+
+### 未做（明确留给后面）
+
+- `createTreeWalker`（10 次调用 / 4 文件，`Document-createTreeWalker`）——TreeWalker 比 NodeIterator 面大，单独一批。
+- 命名访问属性（`T7-W-NAMED`）、迭代器 pre-remove 钩子（`T7-W-ITER-HOOK`）。
+
+---
+
+## T7-W-STYLE　跑测器不跑样式级联，页内 `<style>` 对计算样式无效（2026-12-21 已收）
+
+**状态**：已收（`afec5b6`，样式块收进 `<head>` + 默认开 + `FUN_WPT_NOSTYLE=1` 反向开关；全量 +4、DOWN 0）。
+遗留 2 条 inert-via-style 断言已拆到 `T7-W-RESTYLE`。　**优先级**：P2　**前置**：已完成
 
 ### 实测证据
 

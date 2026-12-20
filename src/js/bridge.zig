@@ -668,6 +668,9 @@ pub const Prelude =
     \\    });
     \\  };
     \\  Node.prototype.getElementById = function(id){
+    \\    // 规范：空字符串不是任何元素的 id（WPT：Even if there is an element with an
+    \\    // empty-string ID attribute, it must not be returned）。
+    \\    if (String(id) === '') return null;
     \\    var hits = collectBy(this, function(n){ return n._attrs['id'] === String(id); });
     \\    return hits.length ? hits[0] : null;
     \\  };
@@ -1740,7 +1743,7 @@ pub const Prelude =
     \\    link:1, anyLink:1, visited:1, hover:1, active:1, focus:1, 'focus-within':1, 'focus-visible':1,
     \\    target:1, checked:1, disabled:1, enabled:1, required:1, optional:1, 'read-only':1, 'read-write':1,
     \\    'placeholder-shown':1, default:1, indeterminate:1, valid:1, invalid:1, 'in-range':1, 'out-of-range':1,
-    \\    'defined':1, 'host':1, 'lang':1, 'dir':1, has:1
+    \\    'defined':1, 'host':1, 'lang':1, 'dir':1, has:1, modal:1
     \\  };
     \\  // CSS 标识符不能以数字开头（`.5cm` 这种必须报错）
     \\  function __selBadIdent(id, esc){
@@ -2084,6 +2087,8 @@ pub const Prelude =
     \\      // 在这里顺手结算，会让「moveBefore 进 inert 子树后的同步断言」当场看到焦点已丢（探针实测 set 从 4 变 2）。
     \\      else if (nm === 'focus') { if (!__isFocused(el)) return false; }
     \\      else if (nm === 'focus-within') { if (!__isFocusWithin(el)) return false; }
+    \\      // :modal 只认「showModal() 打开着的 dialog」；show() 的是非模态，不匹配。
+    \\      else if (nm === 'modal') { if (!(el.__modal === true && __isTag(el, 'dialog'))) return false; }
     \\      else return false;  // :hover/:active/:focus-visible/:valid/:invalid… 脚本侧一律判不匹配
     \\    }
     \\    return true;
@@ -3576,6 +3581,133 @@ pub const Prelude =
     \\  g.HTMLHeadElement = Node;
     \\  g.HTMLBodyElement = Node;
     \\  g.SVGElement = Node;
+    \\  // ---- T7-W-PT 批 2：点层 API（template.content / getElementsByName / NodeIterator / dialog）----
+    \\  function __isTag(n, t){ return !!n && n.nodeType === 1 && String(n.tagName).toLowerCase() === t; }
+    \\  // <template>.content：解析期子节点先挂在 template 自己身上，第一次访问时整体搬进片段。
+    \\  // 片段不挂在 template 下，__serialize 看不到它——模板内容本来不上屏，正合适。
+    \\  Object.defineProperty(Node.prototype, 'content', {
+    \\    get: function(){
+    \\      if (!__isTag(this, 'template')) return undefined;
+    \\      if (!this.__content) {
+    \\        var f = new Node('#document-fragment', false, '', 11);
+    \\        f._doc = this._doc || doc;
+    \\        while (this.children.length > 0) {
+    \\          var c = this.children.shift();
+    \\          c.parentNode = f;
+    \\          f.children.push(c);
+    \\        }
+    \\        this.__content = f;
+    \\      }
+    \\      return this.__content;
+    \\    }
+    \\  });
+    \\  Node.prototype.getElementsByName = function(name){
+    \\    var nm = String(name);
+    \\    return liveList(this, function(n){ return n._attrs['name'] === nm; });
+    \\  };
+    \\  g.NodeFilter = {
+    \\    FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,
+    \\    SHOW_ALL: 4294967295, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4,
+    \\    SHOW_CDATA_SECTION: 8, SHOW_ENTITY_REFERENCE: 16, SHOW_ENTITY: 32,
+    \\    SHOW_PROCESSING_INSTRUCTION: 64, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256,
+    \\    SHOW_DOCUMENT_TYPE: 512, SHOW_DOCUMENT_FRAGMENT: 1024, SHOW_NOTATION: 2048
+    \\  };
+    \\  var __SHOW_BIT = { 1: 1, 2: 2, 3: 4, 4: 8, 7: 64, 8: 128, 9: 256, 10: 512, 11: 1024 };
+    \\  function __iterAcceptor(whatToShow, filter){
+    \\    var w = (whatToShow === undefined || whatToShow === null || whatToShow === 0)
+    \\      ? 4294967295 : (whatToShow >>> 0);
+    \\    return function(n){
+    \\      if (!(w & (__SHOW_BIT[n.nodeType] || 0))) return false;
+    \\      if (typeof filter === 'function') return filter(n) === 1;
+    \\      if (filter && typeof filter.acceptNode === 'function') return filter.acceptNode(n) === 1;
+    \\      return true;
+    \\    };
+    \\  }
+    \\  function __preorder(root){
+    \\    var out = [root];
+    \\    (function walk(n){
+    \\      for (var i = 0; i < n.children.length; i++) { out.push(n.children[i]); walk(n.children[i]); }
+    \\    })(root);
+    \\    return out;
+    \\  }
+    \\  // 迭代器每次现算前序表：表是活的，moveBefore 之后看到的顺序就是真顺序。
+    \\  function makeNodeIterator(root, whatToShow, filter){
+    \\    var acc = __iterAcceptor(whatToShow, filter);
+    \\    return {
+    \\      root: root, referenceNode: root, pointerBeforeReferenceNode: true,
+    \\      whatToShow: whatToShow >>> 0, filter: filter || null,
+    \\      nextNode: function(){
+    \\        var list = __preorder(this.root), i = list.indexOf(this.referenceNode);
+    \\        var start = this.pointerBeforeReferenceNode ? i : i + 1;
+    \\        for (var j = start; j < list.length; j++) {
+    \\          if (acc(list[j])) { this.referenceNode = list[j]; this.pointerBeforeReferenceNode = false; return list[j]; }
+    \\        }
+    \\        return null;
+    \\      },
+    \\      previousNode: function(){
+    \\        var list = __preorder(this.root), i = list.indexOf(this.referenceNode);
+    \\        var start = this.pointerBeforeReferenceNode ? i : i - 1;
+    \\        for (var j = start; j >= 0; j--) {
+    \\          if (acc(list[j])) { this.referenceNode = list[j]; this.pointerBeforeReferenceNode = true; return list[j]; }
+    \\        }
+    \\        return null;
+    \\      },
+    \\      detach: function(){}
+    \\    };
+    \\  }
+    \\  Node.prototype.createNodeIterator = function(root, whatToShow, filter){
+    \\    return makeNodeIterator(root, whatToShow, filter);
+    \\  };
+    \\  // <dialog>：只做 DOM 语义（open / returnValue / close 事件），不上屏、不做 ::backdrop / 模态阻塞。
+    \\  // IDL 反射只认 null 命名空间的那个属性：`setAttributeNS('foo', 'open', ...)` 不该让
+    \\  // `details.open` 变 true（WPT：A namespaced open attribute does not fire a toggle event）。
+    \\  function __nullNsAttr(n, local){
+    \\    if (!n._attrs || n._attrs[local] === undefined) return false;
+    \\    var a = n._attrNodes && n._attrNodes[local];
+    \\    if (!a) return true;
+    \\    var ns = a.namespaceURI;
+    \\    return ns === null || ns === undefined || ns === '';
+    \\  }
+    \\  Object.defineProperty(Node.prototype, 'open', {
+    \\    get: function(){ return __nullNsAttr(this, 'open'); },
+    \\    set: function(v){
+    \\      if (v) { if (this._attrs['open'] === undefined) this.setAttribute('open', ''); }
+    \\      else if (this._attrs['open'] !== undefined) this.removeAttribute('open');
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'returnValue', {
+    \\    get: function(){ return this.__returnValue === undefined ? '' : this.__returnValue; },
+    \\    set: function(v){ this.__returnValue = String(v); }
+    \\  });
+    \\  function __dialogOpen(d, name){
+    \\    if (d._attrs['open'] !== undefined) domError(name + ': the dialog is already open', 'InvalidStateError');
+    \\    d._attrs['open'] = '';
+    \\    d.__syncUp();
+    \\    // 规范：show/showModal 之后焦点落在 autofocus 后代，否则落在 dialog 自己
+    \\    var t = null;
+    \\    (function walk(n){
+    \\      for (var i = 0; i < n.children.length && !t; i++) {
+    \\        if (n.children[i].nodeType === 1 && n.children[i]._attrs['autofocus'] !== undefined) t = n.children[i];
+    \\        walk(n.children[i]);
+    \\      }
+    \\    })(d);
+    \\    var f = t || (typeof d.focus === 'function' ? d : null);
+    \\    if (f && typeof f.focus === 'function') f.focus();
+    \\  }
+    \\  Node.prototype.show = function(){ __dialogOpen(this, 'show'); };
+    \\  Node.prototype.showModal = function(){ this.__modal = true; __dialogOpen(this, 'showModal'); };
+    \\  Node.prototype.close = function(rv){
+    \\    if (rv !== undefined) this.returnValue = rv;
+    \\    this.__modal = false;
+    \\    if (this._attrs['open'] === undefined) return;
+    \\    delete this._attrs['open'];
+    \\    this.__syncUp();
+    \\    try {
+    \\      var ev = new g.Event('close');
+    \\      ev.bubbles = false; ev.cancelable = false;
+    \\      this.dispatchEvent(ev);
+    \\    } catch (e) { /* 事件层没通不影响 open 状态结算 */ }
+    \\  };
     \\  // ---- T7-F-A：iframe 子文档（DOM / 事件层）----
     \\  // 分工（见 docs/TODO.md 的 T7-F 节）：
     \\  //   · 这一层只管 JS 侧骨架与事件：子文档 DOM 由 JS 侧分词器（parseHTML）建，

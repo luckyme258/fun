@@ -1516,3 +1516,44 @@ body 依然由 `injectBody` 重建；head 里的样式活到最后，`append_chi
 
 **结论**：按 §8.4（DOWN 必须 0）成立，批 1 收。剩下的 `TypeError: not a function` 仍是 `<slot>` /
 flat tree 一族（`dialog-moveBefore-shadow-root` 7 条、`form-owner-after-move` 11 条等），进批 2。
+
+### 25-9 点层 API 批 2：`template.content` 一族，净 +8，DOWN 0（2026-12-21）
+
+批 2 全是**点层**：`<template>.content`、`getElementsByName`、`NodeFilter` + `createNodeIterator`、
+`<dialog>` 的 `open`/`returnValue`/`show`/`showModal`/`close`，外加两处判定修正（`:modal` 伪类、
+`getElementById('')` 返回 `null`）。
+
+**抽样（6 文件 `wpt_pt2.txt`）**：基线 5 → `pt2a` 6 → `pt2b` 8。
+
+**全量第一轮（`wfull3`，4350 断言）= 3760/4350，DOWN 1**：
+
+| 文件 | 前 | 后 | 原因 |
+|---|---|---|---|
+| `namespaced-attribute-mutations` | 4 | 3 | 新加的 `open` 反射读 `_attrs['open']`，被 `setAttributeNS('foo','open',...)` 污染 |
+
+按 §8.8 不在破地上继续修、先定位再改：`open` 改成按**命名空间 + 本地名**判（`__nullNsAttr`），
+`returnValue`/`content` 不受影响。这条也写进 `AGENTS.md` §8.9（共享原型上的访问器先查同名属性与命名空间）。
+
+**全量第二轮（`wfull4`）**：
+
+| 块 | 通过/总数 | 变化（对 `wfull2`） |
+|---|---|---|
+| chunk1 | 704/842 | +3 |
+| chunk2 | 165/333 | +1 |
+| chunk3 | 333/509 | +1 |
+| chunk4 | 2559/2666 | +3 |
+| 合计 | **3761/4350 = 86.46%** | **+8** |
+
+对账（`wfull2` -> `wfull4`）：**DOWN 0**，UP 5：
+
+| 文件 | 前 | 后 |
+|---|---|---|
+| `svg-template-querySelector` | 0 | 3 |
+| `DocumentFragment-getElementById` | 4 | 6 |
+| `Document-getElementById` | 15 | 16 |
+| `modal-dialog` | 0 | 1 |
+| `moveBefore-name-map` | 0 | 1 |
+
+**结论**：点层这批收。抽样里另外三个文件（`dialog-moveBefore-shadow-root` 7 条、`moveBefore-name-map` 剩 2 条、
+`moveBefore-nodeiterator` 1 条）暴露的不是点层问题：`<slot>`/flat tree、命名访问属性、NodeIterator pre-remove 钩子，
+已分别拆单（SHADOW 批 2 / `T7-W-NAMED` / `T7-W-ITER-HOOK`），下一段路线见 `docs/TODO.md` 的 `T7-W-ROAD`。

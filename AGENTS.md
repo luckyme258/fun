@@ -206,3 +206,16 @@ Get-Content "$tmp\fun_$name.log" -Tail 15 -ErrorAction SilentlyContinue
 
 - 一旦发现环境层改动导致 DOWN，第一动作是**开关降级回主干**，不是就地继续修。
 - 就地修会把「一个已知回退」变成「一个已知回退 + 一堆新改动」，对账失去基线。
+
+### 8.9 往共享原型上加访问器，先查同名属性与命名空间
+
+我们只有一种节点对象（`Node.prototype` 一家），所以「只属于某个标签的 IDL 属性」一旦挂上去就是全局的。
+2026-12-21 的实例：给 `<dialog>` 加 `open` 反射时按 `_attrs['open'] !== undefined` 判，
+结果 `details.setAttributeNS('foo', 'open', '')` 也让 `details.open` 变 true，
+`namespaced-attribute-mutations` 从 4 掉到 3——**DOWN 1**，全量才抓到。
+
+规矩：
+
+- 反射型 IDL 属性必须按规范查**命名空间与本地名**（`__nullNsAttr(n, 'open')`），不许直接读 `_attrs` 同名字符串；
+- 挂在共享原型上的新访问器，提交前搜一遍同名文本（`_attrs['x']`、`n.x`、`x:` 前缀写入路径），确认没有别的标签/命名空间路径在写它；
+- 新访问器天然是**面层**，抽样要包含「属性命名空间」这一族（`namespaced-attribute-mutations`、`attributes`），别只测新功能自己的文件。
