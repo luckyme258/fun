@@ -935,4 +935,34 @@ files=398  tests=1973  pass=36  fail=1937  script_err=90  rate=1.82%
 - 与预判相反的实测事实：**React 18.2 更新文本走的是 `textContent`，不是 `nodeValue`**。
 - 详见 `docs/T7-E-DOM绑定规格.md` §13。
 
+## T10-B　资源仪表（低端机口径）
 
+**状态**：已完成（2026-12-20）　**优先级**：P0（它决定后面所有优化怎么判）
+
+### 做了什么
+
+- `src/platform/litehtml_adapter.cpp`：全局 `operator new/delete`（含 `[]`/nothrow/sized）计数，
+  编译期开关 `-Dalloc-perf=true`，默认关；符号恒存在，关掉返回 0。
+  统计：次数、累计字节、存活字节、峰值存活。
+- `test/bench_res.zig`：每页冷/热轮采样，读 `GetProcessMemoryInfo`（私有字节/工作集）、
+  `GetProcessTimes`（user+kernel，比墙钟稳）、自身 exe 体积、字体图集常驻；
+  另跑一组「连开 10 页不关」。
+- `build.zig`：`bench-res` step + `-Dalloc-perf` + `-Dbench-res-out`；
+  分配计数只编进 `bench_res.exe`，常规构建与 `bench` 不受影响。
+- `docs/PERF-资源.md`：状态改「已实现」，追加 §11 基线。
+
+### 实测（ReleaseFast，960×600，6 轮中位）
+
+| 页面 | 元素 | rss+MB | 分配/元素 | 存活 KB/元素 | CPU ms |
+|---|---|---|---|---|---|
+| s | 81 | 3.35 | 146.0 | 20.47 | 46.9 |
+| m | 331 | 9.73 | 83.0 | 19.16 | 78.1 |
+| l | 1,224 | 34.23 | 68.0 | 18.78 | 234.4 |
+| script | 124 | 4.64 | 116.6 | 19.73 | 46.9 |
+
+**线性模型**：存活 147 KB/文档 + 18.66 KB/元素；分配 6,765 次/文档 + 62.5 次/元素。
+四个夹具外推误差 <1% —— 成本几乎全挂在「每个元素」上。
+
+### 下一步
+
+P4（字体图集 A8，省 3 MB，纯赚）→ P1（样式共享，目标 18.66 → 6 KB/元素）→ P3（arena，目标 ≤2 次/元素）→ P2（默认样式表复用，上限 147 KB/文档）。

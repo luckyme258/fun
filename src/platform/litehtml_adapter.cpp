@@ -60,6 +60,124 @@ extern "C" void fun_dbg_print_calls()
     std::fprintf(stderr, "[calls] create_font=%ld create_element=%ld\n",
                  g_calls_create_font, g_calls_create_element);
 }
+extern "C" long fun_dbg_create_element_count()
+{
+    return g_calls_create_element;
+}
+
+// ---------------------------------------------------------------------------
+// 资源计数器（docs/PERF-资源.md §3.1）：默认不统计，-Dalloc-perf=true 才生效。
+//
+// 只在全局 C++ new/delete 这一层计数：litehtml 的元素与样式对象全走 new，
+// 覆盖得到；QuickJS 走 malloc，不在这一层（v1 明确不统计，见文档 §8）。
+// 统计量：次数、累计字节、存活字节、峰值存活。
+//
+// 符号始终存在，关掉时返回 0 —— 调用方不需要条件编译，也不会链接失败。
+// ---------------------------------------------------------------------------
+struct fun_alloc_snapshot
+{
+    unsigned long long allocs;
+    unsigned long long frees;
+    unsigned long long bytes;
+    unsigned long long live_bytes;
+    unsigned long long peak_live;
+};
+
+namespace
+{
+#ifdef FUN_ALLOC_PERF
+    // 分配头 16 字节：既存大小，也保证返回指针满足 max_align_t 对齐（x64 = 16）
+    const std::size_t kAllocHeader = 16;
+    unsigned long long g_allocs = 0;
+    unsigned long long g_frees = 0;
+    unsigned long long g_bytes = 0;
+    unsigned long long g_live = 0;
+    unsigned long long g_peak = 0;
+#endif
+}
+
+#ifdef FUN_ALLOC_PERF
+static void* alloc_tracked(std::size_t n)
+{
+    void* raw = std::malloc(n + kAllocHeader);
+    if (!raw)
+        return nullptr;
+    *static_cast<std::size_t*>(raw) = n;
+    g_allocs += 1;
+    g_bytes += n;
+    g_live += n;
+    if (g_live > g_peak)
+        g_peak = g_live;
+    return static_cast<char*>(raw) + kAllocHeader;
+}
+
+void* operator new(std::size_t n)
+{
+    void* p = alloc_tracked(n);
+    if (!p)
+        std::abort();
+    return p;
+}
+
+void* operator new[](std::size_t n)
+{
+    void* p = alloc_tracked(n);
+    if (!p)
+        std::abort();
+    return p;
+}
+
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return alloc_tracked(n); }
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return alloc_tracked(n); }
+
+static void free_tracked(void* p) noexcept
+{
+    if (!p)
+        return;
+    char* raw = static_cast<char*>(p) - kAllocHeader;
+    const std::size_t n = *reinterpret_cast<std::size_t*>(raw);
+    g_frees += 1;
+    g_live -= n;
+    std::free(raw);
+}
+
+void operator delete(void* p) noexcept { free_tracked(p); }
+void operator delete[](void* p) noexcept { free_tracked(p); }
+void operator delete(void* p, std::size_t) noexcept { free_tracked(p); }
+void operator delete[](void* p, std::size_t) noexcept { free_tracked(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { free_tracked(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { free_tracked(p); }
+#endif // FUN_ALLOC_PERF
+
+extern "C" void fun_dbg_alloc_reset()
+{
+#ifdef FUN_ALLOC_PERF
+    g_allocs = 0;
+    g_frees = 0;
+    g_bytes = 0;
+    g_live = 0;
+    g_peak = 0;
+#endif
+}
+
+extern "C" void fun_dbg_alloc_snapshot(fun_alloc_snapshot* out)
+{
+    if (!out)
+        return;
+#ifdef FUN_ALLOC_PERF
+    out->allocs = g_allocs;
+    out->frees = g_frees;
+    out->bytes = g_bytes;
+    out->live_bytes = g_live;
+    out->peak_live = g_peak;
+#else
+    out->allocs = 0;
+    out->frees = 0;
+    out->bytes = 0;
+    out->live_bytes = 0;
+    out->peak_live = 0;
+#endif
+}
 
 namespace
 {

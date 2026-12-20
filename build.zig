@@ -974,6 +974,56 @@ pub fn build(b: *std.Build) void {
     const bench_run = b.addRunArtifact(bench_exe);
     bench_run.step.dependOn(b.getInstallStep());
     b.step("bench", "T10：性能仪表（canvas/parse/layout/script/draw/raster 六段 + JSON）").dependOn(&bench_run.step);
+    // ------------------------------------------------------------------
+    // T10-B：资源仪表（bench-res）——内存 / 分配 / CPU / 体积，口径见 docs/PERF-资源.md
+    // 必须 -Dalloc-perf=true 才有分配与存活数字；不开也能跑，那两列恒 0。
+    // 不进 check：要真开 D3D11、连开 10 页，属于度量工具不是门禁。
+    // ------------------------------------------------------------------
+    const alloc_perf = b.option(bool, "alloc-perf", "统计全局 C++ new/delete（资源仪表用，默认关）") orelse false;
+    const bench_res_out = b.option([]const u8, "bench-res-out", "资源仪表 JSON 输出路径") orelse "zig-out/bench_res.json";
+
+    const res_opts = b.addOptions();
+    res_opts.addOption(usize, "runs", bench_runs);
+    res_opts.addOption([]const u8, "file", bench_file);
+    res_opts.addOption([]const u8, "out", bench_res_out);
+    res_opts.addOption(u32, "width", bench_w);
+    res_opts.addOption(u32, "height", bench_h);
+    res_opts.addOption(bool, "alloc_perf", alloc_perf);
+
+    // 分配计数只编进 bench_res 这一个可执行文件，常规构建与 bench 完全不受影响
+    const adapter_flags: []const []const u8 = if (alloc_perf)
+        &.{ "-std=c++17", "-DFUN_ALLOC_PERF=1" }
+    else
+        &.{ "-std=c++17" };
+
+    const res_mod = b.createModule(.{
+        .root_source_file = b.path("test/bench_res.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "page", .module = page_mod },
+            .{ .name = "fixtures", .module = fixtures_mod },
+        },
+    });
+    res_mod.link_libc = true;
+    res_mod.link_libcpp = true;
+    res_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |ip| res_mod.addSystemIncludePath(lh_root.path(b, ip));
+    res_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = adapter_flags,
+    });
+    res_mod.linkLibrary(qjs_lib);
+    res_mod.linkLibrary(litehtml_lib);
+    res_mod.addImport("res_opts", res_opts.createModule());
+
+    const res_exe = b.addExecutable(.{ .name = "bench_res", .root_module = res_mod });
+    b.installArtifact(res_exe);
+    const res_run = b.addRunArtifact(res_exe);
+    res_run.step.dependOn(b.getInstallStep());
+    b.step("bench-res", "T10-B：资源仪表（rss/分配/存活/CPU/体积 + JSON）").dependOn(&res_run.step);
 
     // ------------------------------------------------------------------
     // 解析阶段对照实验：A=纯 gumbo，B=createFromString，一次性诊断不进 check
