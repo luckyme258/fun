@@ -23,7 +23,7 @@
 | T12 | 地址栏真输入（WM_CHAR 字符通路 + 剪贴板粘贴） | P0 | 已完成（`zig build t7c-page` 21/21，`check` exit=0） | T7-C |
 | T13 | 网络第一刀：WinHTTP 主文档 + 字符集解码 | P0 | 已完成（`zig build net -Dfast` 7/7；example.com 200 / 577 B / 1026 ms / utf-8） | T12 |
 | T14 | 地址栏关键词搜索（不做表单，关键词转搜索引擎） | P0 | 已完成（`zig test src/page/url.zig` 8/8） | T12 |
-| T15 | 外链 CSS（`<link rel=stylesheet>` + `@import`，限量限时） | P0 | 待开工 | T13 |
+| T15 | 外链 CSS（`<link rel=stylesheet>` + `@import`，限量限时） | P0 | 已完成（zig build css 离线 7/7；163.com 真站 2 张 / 84 KB / 173 ms） | T13 |
 | T16 | 图片：抓取 + 解码即缩放 + 缓存上限 | P0 | 待开工 | T15 |
 
 > T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
@@ -694,16 +694,69 @@ MVP 明确不做表单输入，所以百度/谷歌首页的搜索框都用不了
 
 ---
 
-## T15　外链 CSS（下一块）
+## T15　外链 CSS
 
-**状态**：待开工　**优先级**：P0　**前置**：T13
+**状态**：已完成（2026-12-20）　**优先级**：P0　**前置**：T13
 
-现在的真网页全是“裸奔”的：`<link rel=stylesheet>` 一条都没加载。
+真网页此前全是「裸奔」：`<link rel=stylesheet>` 一条都没加载，没有版式可言。
 
-1. 遍历文档里的 `<link>`，取 `href`，按 base URL 拼绝对地址（相对路径 `../`、协议相对 `//`）
-2. 用 `net.http` 抓，按各自 `Content-Type` 的 charset 解码成 UTF-8
-3. 交给 litehtml 的 CSS 容器；`@import` 递归跟（限深度）
-4. 硬限：单页最多 N 个样式表、单个上限 M KB、总超时，防止一个慢站拖死整页
+### 做了什么
+
+- `src/net/url_join.zig`（新）：RFC3986 §5.2 相对地址合并。绝对 / 协议相对 `//host` /
+  根相对 `/x` / 路径相对 `../x` / `?query` 都支持；`.`、`..`、重复斜杠一律规范化；
+  超 64 段或缓冲不够返回 null，**绝不返回半截 URL**
+- `src/net/css.zig`（新）：抓取 + 四道闸。抓取器可注入（探针用假的，产品走 WinHTTP），
+  所以「限额逻辑」有确定性单测，不必联网
+  1. `max_sheets=8`：单页最多 8 张（`@import` 也算一张，递归深度自然被压住）
+  2. `max_sheet_bytes=480 KB`：单张上限（**抓的时候就限**，不是抓完再判）
+  3. `max_total_bytes=1.5 MB`：单页总量
+  4. `budget_ms=12000`：从第一张开始算的总预算，超了一张都不再发请求
+  - 跳过原因分 9 类（`no_base` / `bad_url` / `bad_scheme` / `too_many` / `over_budget` /
+    `sheet_too_big` / `total_too_big` / `fetch_failed` / `decode_failed`），计数给探针读
+- `host.zig`：`cbImportCss` 真接网络；新增 `doc_url` + `baseUrl()`（`<base href>` 优先，
+  否则文档 URL）、`resetCssBudget()`；`stats` 新增 css 五项，语义是**累计增量**
+  （Budget 每页 reset，stats 不 reset，探针拿差值就是「这页抓了几张」）
+- `page.zig`：`openTimed` 在建文档**之前**先 `setDocUrl(url)` + `resetCssBudget()`。
+  litehtml 解析到 `<link>` 时是同步回来要表的，晚一步就取不到基准
+- **C ABI 变更**（`include/fun/canvas.h`）：`import_css` 增加 `base_out` / `base_out_cap`。
+  原签名只有一个只读 `base_url`，适配层还写着 `(void)baseurl` 把它丢掉，于是表内 `url()`
+  与下一层 `@import` 无处相对。现在宿主回填**这张表自己的绝对地址**，litehtml 拿它当本表
+  baseurl；适配层接收缓冲 256 KB → 512 KB；三个 C 探针（`smoke_adapter.c` /
+  `probe_t7c_rebuild.c` / `probe_t7d_mutate.c`）同步跟签
+- 顺带修一处「真站点了没反应」的老账：`cbAnchor` 收到的 href 是**原样相对地址**，
+  现在先按 `baseUrl()` 解成绝对地址再交给导航层（`#frag` 保持原样，页内跳转不该变成整页重载）
+
+### 实测（`zig build css`，视口 900×600）
+
+离线段（假抓取器，确定性，已挂 `check`）**7/7**：
+
+| 用例 | 数字 |
+|---|---|
+| A1 外链表生效 | 无表高 38px → 有表高 316px，抓 1 张 51 B，请求 `https://a.test/sub/a.css` |
+| A2 `@import` 链 | 高 276px，抓 2 张，第二个请求 `https://a.test/sub/sub/imp.css`（按**表**目录而非文档目录解析） |
+| A3 张数闸 | 10 条 `<link>` → 抓 8 张 / 挡 2 次（`too_many`） |
+| A3 单张闸 | 600 KB 表 → 抓 0 张（`sheet_too_big`） |
+| A3 预算闸 | `budget_ms=0` → 抓 0 张、**请求次数 0**（`over_budget`，真的没发请求） |
+| A3 全失败 | 高 54px，页面照开，失败 1 次（`fetch_failed`） |
+| A4 基准 | `baseUrl() == https://a.test/sub/page.html` |
+
+联网段（环境变量 `FUN_CSS_URL` 触发，不进 check）：
+
+| 站点 | 数字 |
+|---|---|
+| `https://cn.bing.com/` | 1 张 · 3381 B · 抓取共 141 ms · 页面高 600px |
+| `https://www.163.com/` | 2 张 · 84051 B · 抓取共 173 ms · 页面高 8323px |
+
+`zig build check` exit=0（`合计：PASS 34 · FAIL 0`；`net` 单测 20 条含 url_join 5 条 + css 5 条）。
+
+### 待定 / 已知限制（不藏）
+
+- **同步抓取**：`import_css` 天生同步，这一版在解析线程上阻塞等网络。163 两张表 173 ms
+  可接受；接异步化时要把这条改成「先给空、到了再重排」
+- 8 张 / 1.5 MB 是 MVP 口味，大站尾部几张会被截掉；数字都收在 `Caps` 里，改一处生效
+- `@import` 的**循环引用**没有单独检测，靠 `max_sheets` 兜住（8 张封顶）
+- 内联 `<style>` 里的 `url()` 仍没有 base（litehtml 给的是空 baseurl），
+  等 T16 在 `load_image` 里用 `baseUrl()` 兜底
 
 ---
 
@@ -726,6 +779,7 @@ MVP 明确不做表单输入，所以百度/谷歌首页的搜索框都用不了
 | 钩子 | 位置 | 开关 | 打出什么 | 用途 / 首次使用 |
 |---|---|---|---|---|
 | `FUN_DBG_CHILDAT` | `src/platform/litehtml_adapter.cpp`（`fun_node_element_child_at`） | 环境变量 `FUN_DBG_CHILDAT=1` | 每次调用一行：`[childat] node=0x<句柄> idx=<N>` | 定位悬垂指针 / 句柄错位。2026-12-20 靠它抓到 WPT 段错误：同一句柄 idx=0、1 成功后第三次崩，进而查出 `removeChild` 摘下的节点 `__p` 未清空 |
+| `FUN_DBG_CSS` | `src/page/host.zig`（`cbImportCss`） | 环境变量 `FUN_DBG_CSS=1` | 每次 `import_css` 一行：`[css] href=<原样> base=<上级 base> → ok <字节>`，或 `→ 跳过（<原因>）`，或 `→ 装不下（<需要> ≥ <缓冲>）` | 分清「litehtml 根本没来要这张表」和「来了但我们没给」。T15 装好但**尚未真正启用**（离线探针用假抓取器的 `lastUrl()` 就能对上请求），留给真站排查用 |
 | `__stats`（脚本侧计数器，不是 env） | `src/js/bridge.zig` prelude（`g.__stats`） | 自动挂载，无需开关 | `replace`（重写次数）、`replaced`（累计重写节点数）、`maxNodes` / `maxTag`（最大一次重写的规模）、`syncUp`（向上找指针次数） | 证伪"一个小改动把整棵树重建了"这类猜测；读法示例 `test/probe_t7e_hit.zig:378` |
 | `fun_dbg_style_stats` / `fun_dbg_sizeof_css_properties` / `fun_dbg_sizeof_element` | `src/platform/litehtml_adapter.cpp` | 无 env 开关，只由 `test/bench_res.zig` 调用 | 每次取样返回：节点数、去重样式对象数、样式字节数；另两个返回 `sizeof(css_properties)=4360`、`sizeof(element)=192` | P1 拆解：量出「每元素 8 KB 样式、1.9 对象/元素、objKB 恒等于 sizeof」，结论见 `docs/P1-样式拆解实测.md` |
 

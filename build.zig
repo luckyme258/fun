@@ -494,6 +494,14 @@ pub fn build(b: *std.Build) void {
     //   address.zig 地址栏模型（可脱 GUI 单测）
     // 会开窗口，所以不进 check。
     // ------------------------------------------------------------------
+    // 网络层要先于 page 层建好：host.zig 要靠 net.css 抓外链样式表
+    const net_mod = b.createModule(.{
+        .root_source_file = b.path("src/net/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    net_mod.link_libc = true;
+
     const page_mod = b.createModule(.{
         .root_source_file = b.path("src/page/root.zig"),
         .target = target,
@@ -502,6 +510,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "gfx", .module = gfx_mod },
             .{ .name = "fun_canvas", .module = canvas_c_mod },
             .{ .name = "script", .module = script_mod },
+            .{ .name = "net", .module = net_mod },
         },
     });
 
@@ -543,12 +552,6 @@ pub fn build(b: *std.Build) void {
     // `net` 要联网，所以不挂进 check；单测（URL 解析 / Content-Type / 字符集）
     // 不碰网络，挂进 check。
     // ------------------------------------------------------------------
-    const net_mod = b.createModule(.{
-        .root_source_file = b.path("src/net/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    net_mod.link_libc = true;
 
     const net_unit = b.addTest(.{ .root_module = net_mod });
     const net_unit_run = b.addRunArtifact(net_unit);
@@ -597,6 +600,40 @@ pub fn build(b: *std.Build) void {
     // 本版 Build 没有 b.args，URL 走环境变量：set FUN_NET_URL=https://... && zig build net
     b.step("net", "T13：WinHTTP 抓真网页 + 字符集转换 + 排版（需要联网）").dependOn(&probe_net_run.step);
 
+    // ------------------------------------------------------------------
+    // T15：外链 CSS（<link> + @import + 四道闸）
+    //
+    // 离线段（假抓取器）可确定性回归，所以挂进 check；
+    // 真站段要联网，靠环境变量 FUN_CSS_URL 触发，没设就跳过。
+    // ------------------------------------------------------------------
+    const probe_css_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_css.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "page", .module = page_mod },
+            .{ .name = "net", .module = net_mod },
+        },
+    });
+    probe_css_mod.link_libc = true;
+    probe_css_mod.link_libcpp = true;
+    probe_css_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe_css_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe_css_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe_css_mod.linkLibrary(qjs_lib);
+    probe_css_mod.linkLibrary(litehtml_lib);
+
+    const probe_css = b.addExecutable(.{ .name = "probe_css", .root_module = probe_css_mod });
+    b.installArtifact(probe_css);
+    const probe_css_run = b.addRunArtifact(probe_css);
+    probe_css_run.step.dependOn(b.getInstallStep());
+    b.step("css", "T15：外链 CSS（link / @import / 四道闸；真站靠 FUN_CSS_URL）").dependOn(&probe_css_run.step);
+    check_step.dependOn(&probe_css_run.step);
     const probe7edom_mod = b.createModule(.{
         .root_source_file = b.path("test/probe_t7e_dom.zig"),
         .target = target,

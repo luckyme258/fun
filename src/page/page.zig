@@ -61,6 +61,10 @@ pub const Page = struct {
         out: *PhaseNs,
     ) !Page {
         const alloc = host.alloc;
+        // 相对 CSS / 相对链接的基准，以及这页的 CSS 预算，都必须在建文档之前定好：
+        // litehtml 在解析到 <link> 时就会同步回来要样式表。
+        host.setDocUrl(url);
+        host.resetCssBudget();
         const t_canvas = gfx.nowNs();
         const canvas = zf.fun_canvas_create(host.abi()) orelse return error.CanvasCreateFailed;
         errdefer zf.fun_canvas_destroy(canvas);

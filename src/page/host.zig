@@ -20,6 +20,7 @@
 const std = @import("std");
 const gfx = @import("gfx");
 const zf = @import("fun_canvas");
+const net = @import("net");
 
 const drawlist = gfx.drawlist;
 const text = gfx.text;
@@ -39,6 +40,14 @@ pub const Stats = struct {
     gradients_skipped: u32 = 0,
     markers_skipped: u32 = 0,
     glyphs: u32 = 0,
+    /// 收下的外链样式表张数 / UTF-8 字节数 / 被闸门挡下的次数 / 抓取失败次数
+    css_sheets: u32 = 0,
+    css_bytes: usize = 0,
+    css_skipped: u32 = 0,
+    css_failed: u32 = 0,
+    /// 抓到了但装不进回调缓冲区（正常不该发生，发生了就得看见）
+    css_dropped: u32 = 0,
+    css_fetch_ms: i64 = 0,
     /// 宿主自己分配的字节（字体条目 + 图片 URL + 字符串），不含 litehtml/D3D 内部
     bytes_live: usize = 0,
 };
@@ -85,6 +94,16 @@ pub const Host = struct {
     base_url: [512]u8 = @splat(0),
     base_url_len: usize = 0,
 
+    /// 文档自身 URL（页面打开时由 page.openTimed 灌进来）。
+    /// 与上面的 `<base href>` 分开存：`<base href>` 是网页自己声明的覆盖值，
+    /// 而相对 CSS / 相对链接的兜底要靠文档地址，不能被空值抹掉。
+    doc_url: [512]u8 = @splat(0),
+    doc_url_len: usize = 0,
+
+    /// 外链 CSS 的预算账本（每页 reset）与抓取器（探针可换成假的）
+    css_budget: net.css.Budget = .{},
+    css_fetcher: net.css.Fetcher = .{},
+
     /// 最近一次点击的链接（on_anchor_click）。导航层每帧取走。
     pending_nav: [512]u8 = @splat(0),
     pending_nav_len: usize = 0,
@@ -130,6 +149,26 @@ pub const Host = struct {
         const s = self.pending_nav[0..self.pending_nav_len];
         self.pending_nav_len = 0;
         return s;
+    }
+
+    /// 记下文档自身 URL（每打开一页一次）。相对 CSS、相对链接都靠它兜底。
+    pub fn setDocUrl(self: *Host, url: []const u8) void {
+        const n = @min(url.len, self.doc_url.len);
+        @memcpy(self.doc_url[0..n], url[0..n]);
+        self.doc_url_len = n;
+        // `<base href>` 只对当前文档有效，换页就作废
+        self.base_url_len = 0;
+    }
+
+    /// 相对地址的基准：网页声明的 `<base href>` 优先，否则文档自身 URL。
+    pub fn baseUrl(self: *const Host) []const u8 {
+        if (self.base_url_len > 0) return self.base_url[0..self.base_url_len];
+        return self.doc_url[0..self.doc_url_len];
+    }
+
+    /// 换页时清 CSS 预算（张数/字节/总时长都是从「这页第一次抓」重新算）。
+    pub fn resetCssBudget(self: *Host) void {
+        self.css_budget.reset();
     }
 
     pub fn captionText(self: *const Host) []const u8 {
@@ -564,13 +603,83 @@ fn cbTransform(user: ?*anyopaque, buf: [*c]u8, cap: i32, kind: i32) callconv(.c)
     return @intCast(n);
 }
 
-fn cbImportCss(user: ?*anyopaque, out: [*c]u8, cap: i32, url: [*c]const u8, base: [*c]const u8) callconv(.c) i32 {
-    _ = user;
-    _ = out;
-    _ = cap;
-    _ = url;
-    _ = base;
-    return 0; // 外部 CSS 还没接网络层
+/// 外链 CSS 入口：`<link rel=stylesheet>` 与 `@import` 都走这里。
+///
+/// litehtml 是**同步**调用它（解析到 `<link>` 当场就要文本），所以这一版是同步抓取。
+/// 硬限额全在 `net.css` 里：张数、单张、总量、总预算。抓不到就返回 0 让它跳过，
+/// 绝不让一张慢表把整页解析卡死。
+extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, size: u32) callconv(.winapi) u32;
+
+/// 调试钩子（长期保留，默认关）：`FUN_DBG_CSS=1` 时每次 import_css 打一行。
+/// 用途：分清「litehtml 根本没来要这张表」和「来了但我们没给」。
+fn cssDbgOn() bool {
+    const S = struct {
+        var cached: i8 = -1;
+    };
+    if (S.cached < 0) {
+        var wbuf: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_DBG_CSS"), &wbuf, wbuf.len);
+        S.cached = if (n > 0 and wbuf[0] == '1') 1 else 0;
+    }
+    return S.cached == 1;
+}
+
+fn cbImportCss(
+    user: ?*anyopaque,
+    out: [*c]u8,
+    cap: i32,
+    url: [*c]const u8,
+    base_in: [*c]const u8,
+    base_out: [*c]u8,
+    base_out_cap: i32,
+) callconv(.c) i32 {
+    const self = cast(user);
+    if (out == null or cap <= 1 or url == null) return 0;
+
+    const href = std.mem.span(url);
+    const in_base = if (base_in == null) "" else std.mem.span(base_in);
+
+    // 账本改成**累计增量**：Budget 每页 reset，stats 不 reset，
+    // 探针拿前后差值就是「这页抓了几张」，不会出现负数
+    const sheets0 = self.css_budget.sheets;
+    const skipped0 = self.css_budget.skipped;
+    const failed0 = self.css_budget.failed;
+    const fetch0 = self.css_budget.fetch_ms_total;
+
+    var res = net.css.load(self.alloc, &self.css_budget, self.css_fetcher, self.doc_url[0..self.doc_url_len], href, in_base) catch {
+        self.stats.css_failed += 1;
+        if (cssDbgOn()) std.debug.print("[css] href={s} → 内部错误\n", .{href});
+        return 0;
+    };
+    defer if (res) |*o| o.deinit();
+
+    self.stats.css_sheets += self.css_budget.sheets - sheets0;
+    self.stats.css_skipped += self.css_budget.skipped - skipped0;
+    self.stats.css_failed += self.css_budget.failed - failed0;
+    const dms = self.css_budget.fetch_ms_total - fetch0;
+    if (dms > 0) self.stats.css_fetch_ms += dms;
+
+    const o = &(res orelse {
+        if (cssDbgOn()) std.debug.print("[css] href={s} base={s} → 跳过（{s}）\n", .{ href, in_base, self.css_budget.last_skip.label() });
+        return 0;
+    });
+    const cap_u: usize = @intCast(cap);
+    if (o.css.len >= cap_u) {
+        self.stats.css_dropped += 1;
+        if (cssDbgOn()) std.debug.print("[css] href={s} → 装不下（{d} ≥ {d}）\n", .{ href, o.css.len, cap_u });
+        return 0;
+    }
+    @memcpy(out[0..o.css.len], o.css);
+    self.stats.css_bytes += o.css.len;
+
+    // 回填这张表自己的绝对地址：litehtml 拿它当本表 baseurl，
+    // 表里的 url(...) 与下一层 @import 才会相对到 CSS 自己的目录
+    if (base_out != null and base_out_cap > 1) {
+        const n = @min(o.base.len, @as(usize, @intCast(base_out_cap - 1)));
+        @memcpy(base_out[0..n], o.base[0..n]);
+        base_out[n] = 0;
+    }
+    return @intCast(o.css.len);
 }
 
 fn cbCaption(user: ?*anyopaque, s: [*c]const u8) callconv(.c) void {
@@ -594,7 +703,13 @@ fn cbBaseUrl(user: ?*anyopaque, s: [*c]const u8) callconv(.c) void {
 fn cbAnchor(user: ?*anyopaque, url: [*c]const u8) callconv(.c) void {
     const self = cast(user);
     if (url == null) return;
-    const v = std.mem.span(url);
+    var v: []const u8 = std.mem.span(url);
+    // litehtml 递过来的 href 是原样的相对地址；导航层要的是绝对地址。
+    // `#frag` 保持原样（那是页内跳转，不该当成同页重载）。
+    if (v.len > 0 and v[0] != '#' and !net.url_join.hasScheme(v)) {
+        var abs_buf: [512]u8 = undefined;
+        if (net.url_join.join(&abs_buf, self.baseUrl(), v)) |abs| v = abs;
+    }
     const n = @min(v.len, self.pending_nav.len);
     @memcpy(self.pending_nav[0..n], v[0..n]);
     self.pending_nav_len = n;

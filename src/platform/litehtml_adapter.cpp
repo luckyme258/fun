@@ -577,14 +577,20 @@ class zig_canvas final : public litehtml::document_container
     void import_css(std::string& text, const std::string& url, std::string& baseurl) override
     {
         if (!m_host.import_css) return;
-        std::vector<char> buf(256 * 1024);
+        // 512 KB 的接收缓冲够一张正常样式表；真正的上限在 Zig 侧（css.Caps.max_sheet_bytes）
+        std::vector<char> buf(512 * 1024);
+        std::vector<char> basebuf(2048);
+        basebuf[0] = 0;
         int32_t n = m_host.import_css(m_host.user, buf.data(), static_cast<int32_t>(buf.size()), url.c_str(),
-                                      baseurl.c_str());
+                                      baseurl.c_str(), basebuf.data(), static_cast<int32_t>(basebuf.size()));
         if (n > 0 && static_cast<size_t>(n) < buf.size())
         {
             text.assign(buf.data(), static_cast<size_t>(n));
         }
-        (void)baseurl;
+        // 宿主把这张表的绝对地址回填进 basebuf
+        // 宿主回填了这张表的绝对地址 → 交给 litehtml 当本表 baseurl；
+        // 没回填就沿用传进来的值（<link> 时是空串，@import 时是父表地址）
+        if (basebuf[0] != 0) baseurl.assign(basebuf.data());
     }
 
     // ---- 壳与事件 ----

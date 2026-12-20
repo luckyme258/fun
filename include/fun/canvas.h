@@ -182,8 +182,11 @@ typedef struct fun_host
     // == 文本处理 ==
     // 就地转换（大写/小写等），text 缓冲区容量 cap，返回写入字节数（不含 '\0'）。
     int32_t (*transform_text)(void* user, char* text, int32_t cap, int32_t text_transform_kind);
-    // 请求外部 CSS。返回新文本长度（写入 out 缓冲区）或 0 表示未处理。
-    int32_t (*import_css)(void* user, char* out, int32_t out_cap, const char* url, const char* base_url);
+    // 请求外部 CSS（<link> 与 @import 都走这里）。返回写入 out 的字节数，0 = 没抓到。
+    // base_in 是 litehtml 递回来的上级 baseurl（<link> 时为空，@import 时是父表的地址）；
+    // base_out 由宿主回填**这张表自己的绝对地址**，litehtml 会拿它当本表的 baseurl，
+    // 表里的 url() 与下一层 @import 才能相对到 CSS 自己的目录。base_out 留空则沿用原值。
+    int32_t (*import_css)(void* user, char* out, int32_t out_cap, const char* url, const char* base_in, char* base_out, int32_t base_out_cap);
 
     // == 壳与事件 ==
     void (*set_caption)(void* user, const char* caption);

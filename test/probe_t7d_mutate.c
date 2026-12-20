@@ -265,8 +265,9 @@ static int32_t host_transform_text(void* user, char* text, int32_t cap, int32_t 
     return n;
 }
 
-static int32_t host_import_css(void* user, char* out, int32_t out_cap, const char* url, const char* base_url)
+static int32_t host_import_css(void* user, char* out, int32_t out_cap, const char* url, const char* base_url, char* base_out, int32_t base_out_cap)
 {
+    (void)base_out; (void)base_out_cap;
     (void)user; (void)out; (void)out_cap; (void)url; (void)base_url;
     return 0;
 }
