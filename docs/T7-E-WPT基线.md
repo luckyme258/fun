@@ -928,3 +928,276 @@ A 族**归零**，符合 T7-W-D 的判据。批 2（`isEqualNode`/`isSameNode`/`
 ### 20-3 一条自己造的噪音，已登记待修
 
 本轮 `Node.src` 出现 56 次（上一轮 56 次，未增加）。抽查 `dom/nodes/attr-identity-preserved-across-gc.html`：第 9 行是 `<iframe></iframe>`（**没有 `src`**），但插入时仍会走 `__frameStart`，而 T7-W-C 的修法把顺序写成"先读 `node.src`、再回退属性"——读 `node.src` 会穿透到 `Node.prototype` 的代理，被记录器记成一次"缺 `src`"。**即：修读取顺序时顺手给缺名表添了噪音。** 改法（记在 T7-W-F）：`__frameStart` 先用 `Object.prototype.hasOwnProperty.call(node, 'src')` 判定，再决定读自有属性还是属性表。
+
+## 21 T7-W-D 批 2 落地对账（2026-12-20，节点比较 / hasAttributes / defaultView）
+
+批 2 四件：`hasAttributes`、`isSameNode`（`===`）、`isEqualNode`（按规范逐层：类型 → 元素三元组 → 属性集合 → 字符数据 → 子节点）、`defaultView`（`nodeType === 9` 才有意义；`__frameWin` → 子文档窗口；`this === g.document` → 返回 `g`；否则 `null`）。
+
+口径：同一 398 行清单 / 391 文件，`bg_wd2.log` 对 `bg_wd1.log` 逐文件做差。
+
+### 21-1 总分
+
+| 指标 | 批 1 后 | 批 2 后 | 差 |
+|---|---|---|---|
+| `files` | 391 | 391 | 0 |
+| `skipped` | 7 | 7 | 0 |
+| `tests` | 4348 | 4348 | **0（分母没动）** |
+| `pass` | 2848 | **2868** | **+20** |
+| `fail` | 1500 | 1480 | −20 |
+| `script_err` | 52 | 52 | 0 |
+| `rate` | 65.50% | **65.96%** | +0.46pp |
+
+### 21-2 逐文件对账：4 个文件有变化，全部上涨，零回退
+
+| 文件 | 旧 → 新（pass/总数） |
+|---|---|
+| `dom/nodes/Node-isEqualNode.html` | 0 → **8**（共 9 条） |
+| `dom/nodes/Node-isSameNode.html` | 0 → **8**（共 9 条） |
+| `dom/nodes/Element-hasAttributes.html` | 0 → **2**（2 条全过） |
+| `dom/nodes/DOMImplementation-createDocument-no-browsing-context.html` | 1 → 3（`defaultView === null` 的两条翻了） |
+
+其余 387 个文件逐条成绩与批 1 完全一致。
+
+### 21-3 缺名表：35 个名字 / 671 次 → 30 个名字 / 178 次
+
+| 名字 | 批 1 后 | 批 2 后 |
+|---|---|---|
+| `Node.defaultView` / `document.defaultView` | 419 + 71 | **0** |
+| `Node.isEqualNode` | 9 | **0** |
+| `Node.isSameNode` | 9 | **0** |
+| `Node.hasAttributes` | 2 | **0** |
+| `Node.src` | 56 | **1**（`hasOwnProperty` 改法生效，见 §20-3） |
+| `Node.attachShadow` | 45 | 47（新跑通的用例里读到的，不是回退） |
+
+剩余 TOP：`attachShadow` 47、`focus` 16、`form` 16、`insertAdjacentElement` 14、`insertAdjacentText` 12、`pic` 12、`offsetTop` 9、`close` 7、`createTreeWalker` 5+5、`content` 5、`setHTMLUnsafe` 4。
+
+### 21-4 判据核对
+
+- ① 批 2 四个 API 的缺名**全部归零**（含 490 次的 `defaultView` 一族）✔
+- ② 全量 `pass` **绝对值 +20**，`tests` 分母不变 ✔
+- ③ 除上述 4 个文件外**没有任何文件变化**（含 0 回退）✔
+## 22 T7-W-E 开篇：`ParentNode-querySelector-All.html` 747 条失败聚类（2026-12-20）
+
+### 22-1 先给打印上限装开关
+
+`tools/wpt_run.zig` 的失败明细打印原来写死 `MAX_FAIL_PRINT = 40`，747 条只出前 40 条，聚不了类。现改为：
+
+- `MAX_FAIL_PRINT_DEFAULT = 40` + 全局 `g_fail_print`；
+- `main()` 首行读环境变量 `FUN_WPT_FAILPRINT`（`GetEnvironmentVariableW`，非法值回退 40）；
+- 用法：`set FUN_WPT_FAILPRINT=2000 & zig build wpt-run -Dwpt-list=<清单>`。
+
+已登记进 `docs/TODO.md` 末尾「调试钩子清单」。实测单文件（`files=1 tests=1975 pass=1228 fail=747`）打出 `R` 行 **747 条**，与 `fail` 完全对上。
+
+### 22-2 聚类（修复前）
+
+| 条数 | 簇 | 含义 |
+|---|---|---|
+| 192 | `TypeError: cannot read property 'DOMException' of null` | `windowFor(root)` 拿到 null（Detached / Fragment / Empty 三类根） |
+| 58 | `TypeError: cannot read property 'defaultView' of null` | `root` 是 Document：`defaultView` null → 回退读 `root.ownerDocument` 也是 null |
+| 8 | `TypeError: cannot read property 'TypeError' of null` | 同上，老式 `assert_throws(null, …)` 分支 |
+| 106 | `TypeError: cannot read property 'id' of undefined` | 期望有匹配，`querySelector` 返回 `undefined`（多为 `#id *` 这类后代组合器） |
+| 123 | `expected number of matches.: expected N got M` | `querySelectorAll` 结果集不对 |
+| 101 + 9 + 7 | 期望 match / first match / 不该匹配 | 匹配语义错 |
+| 16 | `SyntaxError: querySelector: bad attribute selector` | 属性选择器解析（`[*|title]`、未闭合 `[align="center"`） |
+| 58 | `AssertionError: function() {` | `assert_throws` 拿到函数串而非异常对象 |
+
+前 258 条同源。测试里只有一句：
+
+```js
+function windowFor(root) { return root.defaultView || root.ownerDocument.defaultView; }
+```
+
+### 22-3 根因一：`defaultView` 是只读访问器，赋值静默失效
+
+原代码在 `g.__frameStart` 里写：
+
+```js
+sub.defaultView = node.__frameWin;   // ← 静默无效
+```
+
+`defaultView` 定义在 `Node.prototype` 上且**只有 getter**。实例上赋值在非严格模式是**静默失败**（严格模式直接抛 TypeError），子文档的 `defaultView` 永远返回 `null`。改成写它背后的槽位：
+
+```js
+sub.__frameWin = node.__frameWin;
+```
+
+**验证时的坑（已写进 `AGENTS.md` §5 判读表）**：改完复跑，`pass 1228 / fail 747` **一个数都没变**，我第一反应是"没生效"。实际 `Compare-Object` 两轮 `R` 行发现 **568 行全变了**：
+
+```
+cannot read property 'defaultView' of null  →  invalid 'instanceof' right operand
+```
+
+即修复生效了，只是把「窗口为 null」换成了「窗口有但缺接口对象」。
+
+### 22-4 根因二：子窗口是字面量，没有原型链
+
+`__makeFrameWindow` 原来 `var w = { document, frameElement, name, closed, length, addEventListener… }` —— 一个纯字面量对象，只带了 8 个自有属性。于是 `win.NodeList`、`win.DOMException`、`win.setTimeout` 全部 `undefined`，凡是走 `win.XXX` 的判据一起炸。
+
+改成 `var w = Object.create(g)`（原型就是主 window），再把那 8 个自有属性拷上去。接口对象、定时器、window 杂项一律沿原型链解析，以后新增全局名字不用再往这里补一遍。
+### 22-5 三轮复跑（同一文件，1975 条）
+
+| 轮 | 改动 | pass | fail | rate | 说明 |
+|---|---|---|---|---|---|
+| `wqsa` | 基线（钩子刚可用） | 1228 | 747 | 62.18% | 打印出全部 747 条 |
+| `wqsa2` | `sub.__frameWin` 代替 `sub.defaultView = …` | 1228 | 747 | 62.18% | **总数一个没动，但 568 行失败原因全变**（见 22-3） |
+| `wqsa3` | 子窗口改 `Object.create(g)` | 1228 | 747 | 62.18% | 258 条"窗口为 null"簇消失，换成"窗口有但断言不过" |
+| `wqsa4` | harness `assert_throws_dom` 支持 `(type, ctor, fn)` 三参签名 | **1338** | **637** | **67.75%** | +110 |
+
+`wqsa4` 之后剩下的簇已经是**真实缺口**，不再是脚手架问题：
+
+| 条数 | 簇 | 真实缺口 |
+|---|---|---|
+| 230 | `assert_throws_dom: did not throw, expected SyntaxError` | `parseSelectorList` 对非法选择器不抛（空串、非法字符、未闭合方括号、坏命名空间） |
+| 123 | `expected number of matches` | `querySelectorAll` 结果集不对 |
+| 106 | `cannot read property 'id' of undefined` | 期望有匹配但拿到 `undefined`（多为 `#id *` 后代组合器） |
+| 101 + 9 + 7 | 期望 match / first match / 不该匹配 | 匹配语义 |
+| 16 | `querySelector: bad attribute selector` | 反过来：合法写法（`[*|title]`、`[title="TiTlE" i]`）被我们误判成非法 |
+
+### 22-6 harness 签名坑（会污染全仓 WPT）
+
+真实 testharness 有两种签名：`assert_throws_dom(type, fn[, msg])` 与 `assert_throws_dom(type, ctor, fn[, msg])`。`ParentNode-querySelector-All.js` 用的是后者（第二参 `windowFor(root).DOMException`）。我们的 shim 只认前者，于是**把构造函数当回调调用**，失败消息还把回调函数拿去拼字符串，最后打出来是 `AssertionError: function() {`——看起来像断言挂了，其实连断言都没跑对。改法：`typeof b === 'function'` 就按三参解析（`ctor` 不做身份校验）。这一处修完全仓所有 `assert_throws_dom` 用例都受益。
+### 22-7 选择器解析器严格化（2026-12-21）
+
+**问题**：`parseSelectorList` 只做"能认就认"，认不出就 `i++` 跳过，非法选择器一律不抛。WPT 里 34 条非法选择器 × 5 种根 × 2 个 API，共 **230 条**用例全部"did not throw"。
+
+**做法**：先做探针再改代码。`tools/sel_probe.js` 把 prelude 里 `cssUnescape` / `cssIdent` / `parseCompound` / `parseSelectorList` 剥出来在 node 里单跑，拿 WPT 自己的 `dom/nodes/selectors.js` 两份清单（34 条非法 + 207 条合法）对打，1 秒出结果。改一轮跑一轮，避免"编译两分钟只为看一眼"。
+
+**第一轮**（严格化）新增的判定：
+
+| 非法写法 | 现在 |
+|---|---|
+| 空串 / 只有空白 / `div,` 尾逗号 | 抛 `SyntaxError` |
+| `#` `.` `..test` `.5cm` `.bar.`（标识符为空或以数字开头） | 抛 |
+| `]` `(` `)` `{` `}` `<` `>` `^` `$` 等游离字符 | 抛 |
+| `div ++ p` / `div ~~ p`（连续两个组合符） | 抛 |
+| `>*` / `+div`（相对选择器） | 抛 |
+| `[*=test]`（属性名为空） | 抛 |
+| `div:example` / `:example`（不存在的伪类名） | 抛 |
+| `ns|div` / `^|div` / `$|div`（未声明命名空间） | 抛 |
+
+**第二轮**（探针发现的 32 条误抛）：
+
+| 误抛 | 真因 | 修法 |
+|---|---|---|
+| `#a\t\r\n#b` | `parseCompound` 只把空格当空白 | 断点改 `/\s/` |
+| `[lang\|="en"]` | `\|` 后跟 `=` 被当成命名空间前缀 | 只在 `\|` 后不是 `=` 时才判命名空间 |
+| `:nth-last-child(3)` / `:nth-last-of-type` | 白名单没写 | 补进白名单（暂不求值，判不匹配） |
+| `:before` / `::before` / `::slotted(foo` | 我先把伪元素一律判非法 | **伪元素在 `querySelector` 里合法但永不匹配**（CSSOM 规定），单冒号历史写法也认；只有名字不认识才抛；参数括号容错 |
+| `\|*` | `\|` 分支没处理 `*` | 补上（无命名空间任意元素） |
+
+**第三轮**：`:not()` / `:is()` / `:where()` 的参数现在**解析期**就递归解析一遍——` :not(ns|div)` 这种内层非法写法，如果只在匹配时才解析，元素匹配不到就静默返回，永远不报错。
+
+**同时补上的能力**：`[*|attr]`（任意命名空间属性，之前被判非法，就是那 16 条 `bad attribute selector`）、`[attr="v" i]` 大小写不敏感标志（匹配时两边转小写）。
+
+**探针最终结果**：34/34 非法全抛、误抛 **0**（仅剩 WPT 清单里标错位置的 `[align="center"` 未闭合一条，我们抛是对的）。
+
+### 22-8 单文件分数演进（1975 条）
+
+| 轮 | 改动 | pass | fail | rate |
+|---|---|---|---|---|
+| wqsa | 基线 | 1228 | 747 | 62.18% |
+| wqsa4 | harness `assert_throws_dom` 三参签名 | 1338 | 637 | 67.75% |
+| wqsa5 | 解析器严格化第一轮 | 1590 | 385 | 80.51% |
+| **wqsa6** | ＋第二、三轮（空白/`\|=`/伪元素/`\|*`/`:not` 参数校验） | **1592** | **383** | **80.61%** |
+
+剩余 383 条已是匹配语义本身：123 条结果集数量、106 条 `#id *` 后代组合器取到 `undefined`、101 条"应有匹配却 null"、8 条 `querySelector()` 无参应抛 TypeError、8 条 `bad attribute selector`、7 条不该匹配、6 条 first match。
+### 22-9 第五轮：无参 TypeError、`[attr="v" i]`、`_attrs` 兜底（2026-12-21）
+
+**新装钩子 `FUN_WPT_STACK=1`**：失败消息后面附异常栈。它直接把三条"看不出行号"的簇定死：
+
+```
+TypeError: cannot read property 'id' of undefined
+    at matchCompound (prelude.js:1521:27)
+```
+
+根因：`matchCompound` 一进来就读 `el._attrs['id']`，但**不是每个元素都有 `_attrs`**（litehtml 解析出来的节点、iframe 里搬运过来的节点都可能没有），于是属性判断那一步直接 TypeError，整条用例挂掉。修法：函数开头 `var A = el._attrs || {};`，id / class / 属性三处都走 `A`。
+
+同一轮另外两件：
+
+| 改动 | 说明 |
+|---|---|
+| `querySelector/All`、`matches`、`closest` **无参抛 TypeError** | 规范里参数是 required；原来 `querySelector()` 被 `String(undefined)` 当标签名 "undefined" 去查，静默返回 null |
+| `[align="center"` **缺右括号容错** | 跑到串尾算隐式闭合（Chrome 行为，WPT 的 "unclosed bracket" 用例要求能匹配上）；中途遇到别的字符仍判非法 |
+| 子文档 `d.querySelectorAll` 包装改 `apply(d, arguments)` | 原来是 `call(d, s)`，无参也会被塞进一个 `undefined`，参数检查失效 |
+
+**分数**（同一 1975 条）：
+
+| 轮 | 改动 | pass | fail | rate |
+|---|---|---|---|---|
+| wqsa7 | 无参 TypeError + 缺右括号容错 | 1605 | 370 | 81.27% |
+| **wqsa9** | ＋`_attrs` 兜底 | **1718** | **257** | **86.99%** |
+
+**剩余 257 条**（全是匹配语义，脚手架问题已清空）：
+
+| 条数 | 内容 |
+|---|---|
+| 129 | `querySelectorAll` 结果集数量不对 |
+| 101 | 应有匹配却返回 null |
+| 8 + 3 | first match 取错 / 取到 null |
+| 8 | 不该匹配却匹配上 |
+| 4 | 结果不是 NodeList 实例 |
+### 22-10 第六~九轮：伪类补齐、帧文档属性、NodeList 身份、组合器祖先截断（2026-12-21）
+
+四轮把 `ParentNode-querySelector-All.html` 从 **1718/257（86.99%）推到 1975/0（100.00%）**，每一轮都是「先归因再动手」，且都在单文件探针上闭环后才进下一轮。
+
+| 轮 | 分数 | 改了什么 | 归因依据 |
+|---|---|---|---|
+| wps1 | 1946/29（98.53%） | 结构伪类全套（`:first-of-type` / `:last-of-type` / `:only-of-type` / `:nth-of-type` / `:nth-last-child` / `:nth-last-of-type`）、`An+B` 解析、状态伪类（`:link` / `:any-link` / `:visited` / `:enabled` / `:disabled` / `:checked` / `:lang` / `:dir` / `:target` / `:defined`）、`:is()` / `:where()` 多参数 | 257 条按族聚类，全是伪类 |
+| wps2/wps3 | 1955/20（98.99%） | 根元素属性镜像、`staticList` 打 `__coll='node'`、`Document.querySelector` 透传 `arguments`、`[a~="x y"]`（值含空白）不匹配 | 剩余 29 条逐条读 |
+| wps4 | 1967/8（99.59%） | 帧文档搬运时保住 `html` / `head` / `body` 自己的属性；`:target` 的文档从 `scope` 反推 | 探针 pfr1：`docEl.getAttribute('id')` 为 null |
+| wps5 | **1975/0（100.00%）** | 后代组合器不再"走到 scope 就停"；`:link` 不认 `<link>`；`:target` 要求元素真在文档树里 | 探针 pfr2：`matches` 命中而 `scope.querySelectorAll` 返回 0 |
+
+**四个真根因**（都不是选择器语法问题，是别的层把数据喂丢了）：
+
+1. **`<html>` 的属性从来没进过 `_attrs`**：初始树镜像只搬了子节点，根元素自己那一层直接跳过。`documentElement.getAttribute('id')` 恒为 null，于是 `html` / `body` / `:root` / `:lang` 四条一起挂。
+2. **帧文档把 `html` / `head` / `body` 三个元素扔了**：`__adoptFrameTree` 只把它们的子节点倒进 `newDocument()` 造的空壳里，`id` / `lang` / `dir` / `class` 全丢。加 `__copyAttrs` 补水。
+3. **`staticList` 不是 `NodeList`**：`NodeList` 的 `instanceof` 走 `Symbol.hasInstance`，判据是 `__coll === 'node'`，光挂原型没用。
+4. **后代组合器在 `p === scope` 处 break**：祖先侧被截断，"candidate 必须落在 scope 子树里"被误读成"祖先也必须"。规范只约束 candidate，祖先可以落在 scope 之外——这就是 `#root.querySelectorAll('body *')` 返回 0 的原因。
+
+**另外三处小口径**：`[a~="x y"]`（值里带空白）永远不匹配；`:link` / `:any-link` 只认 `a` / `area`，不认 `<link>`；`:target` 要求元素真在文档树里（detached / fragment 永远不匹配），且片段从 `document.URL` 取（帧窗口的 `location.hash` 是空串）。
+
+**方法论补记**（已进 `AGENTS.md`）：改完 prelude 光跑 `node tools/sel_probe.js` 不够——它只 eval 选择器那一段，抓不到别的段落语法错（本轮 `staticList` 里残留的 `forEach: function…` 就是这样漏过去的，zig build 过、跑测报 `bridge-failed: SyntaxError`）。固定动作是 `python C:\Windows\TEMP\ext.py` 剥全文 + `node --check prelude_check.js`。探针要一次性把所有子判据拼进**一条** DEBUG 消息（`assert_true(false, 'DEBUG ' + msg.join(' | '))`），否则第一条断言一挂，后面的信息全丢。
+---
+
+## 23 第十轮补丁验证：转义标识符 + `:is()/:where()` 宽恕 + `insertAdjacent*` 三件（2026-12-21）
+
+第十轮改动三块（同一批 `bridge.zig`，未拆构建）：
+
+1. `cssIdent` 返回值加第三个标记 `escaped`（原始文本首字符是否为 `\`），`__selBadIdent(id, esc)` 改为 `!id || (!esc && /^[0-9]/.test(id))`，六个调用点补传；
+2. `__splitTopComma` + `parseSelectorListForgiving`，`:is()` / `:where()` 解析期与匹配期都走宽恕列表，`:not()` 保持整条抛；
+3. `insertAdjacentElement` / `insertAdjacentText` / `insertAdjacentHTML` 从零实现，共用 `__ADJ_POS` / `__adjPos` / `__adjTarget`。
+
+四文件跑测（`wadj1`，`bg_wadj1.log`，`done=0`）：
+
+```
+F ParentNode-querySelector-escapes.html                          tests=68 pass=35 fail=33
+F ParentNode-querySelector-namespace-tagname-attribute.html      tests=8  pass=5  fail=3
+F Element-insertAdjacentElement.html                             tests=6  pass=6  fail=0
+F Element-insertAdjacentText.html                                tests=6  pass=6  fail=0
+SUMMARY files=4 skipped=0 tests=88 pass=52 fail=36 script_err=0 rate=59.09%
+```
+
+- **两个回退全部补回**：`escapes` 33 → **35**（回到基线 35），`namespace-tagname-attribute` 3 → **5**（比基线 4 还多 1，宽恕列表让一条本应 null 的用例也过了）。
+- **`insertAdjacent*` 从 0 变满分**：两个文件各 6/6，其中 `beforebegin/afterend` + documentElement 的两条 `HierarchyRequestError` 断言都过——做法是**不特判 Document 父节点**，直接交给 `insertBefore` 的 pre-insert 校验抛，与 Chrome 一致。
+- `escapes` 余下 33 条**不是这轮引入的**，是下一类：`\u0000` 与 `#ab\u0000c` 报 `bad id` / `unexpected character`、`\d83d` / `\dd11` 代理对、`\110000` / `\ffffff` 越界码点应当**按替换字符 U+FFFD 处理**、`#eof\` 结尾反斜杠。
+### 23-1 全量 391 文件复跑（`wfull2`）
+
+```
+SUMMARY files=391 skipped=7 tests=4348 pass=3663 fail=685 script_err=52 rate=84.25%
+```
+
+与上一轮 `wfull1`（`tests=4348 pass=3634 fail=714 rate=83.58%`）对比：**分母不变（4348），`pass` 3634 → 3663（+29）**，`fail` 714 → 685，`script_err` 52 不变，通过率 **83.58% → 84.25%**。
+
+逐文件对账（391 对 391，全部命中）：**回退 0 个**，上涨 5 个文件，差值合计正好 +29。
+
+| 文件 | 上轮 | 本轮 | Δ | 触发原因 |
+|---|---|---|---|---|
+| `insert-adjacent.html` | 1 | 14 | **+13** | `insertAdjacentHTML` 落地（老文件里攒着的 13 条一起过） |
+| `Element-insertAdjacentElement.html` | 0 | 6 | **+6** | 三件之一 |
+| `Element-insertAdjacentText.html` | 0 | 6 | **+6** | 三件之一 |
+| `ParentNode-querySelector-namespace-tagname-attribute.html` | 3 | 5 | **+2** | `:is()/:where()` 宽恕列表 |
+| `ParentNode-querySelector-escapes.html` | 33 | 35 | **+2** | 转义开头标识符放行 |
+
+**结论**：上一轮那两个回退（`escapes` −2、`namespace-tagname-attribute` −1）已由第十轮补回，并且没有任何别的文件因此掉分——`DOWN` 集合为空是这次复跑的首要判据。
+
+**当前累计**：相对本轮开工前的基线 `wd2`（`pass 2868 / fail 1480 / 65.96%`），全量 `pass` **2868 → 3663（+795）**，`fail` 1480 → 685，通过率 **65.96% → 84.25%**。

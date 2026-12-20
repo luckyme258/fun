@@ -31,7 +31,29 @@ const opts = @import("opts");
 const MAX_HTML = 512 * 1024;
 const MAX_JS = 512 * 1024;
 const MAX_LIST = 1024 * 1024;
-const MAX_FAIL_PRINT = 40;
+/// 每个文件最多打印多少条失败明细。默认 40 是为了日志别爆；要聚某一批失败时用
+/// 环境变量 FUN_WPT_FAILPRINT 临时放开（例如 2000），不必改代码重编两套。
+const MAX_FAIL_PRINT_DEFAULT: usize = 40;
+var g_fail_print: usize = MAX_FAIL_PRINT_DEFAULT;
+/// FUN_WPT_STACK=1 时让 harness 把异常栈拼进失败消息（定位 `cannot read property 'x' of undefined`）。
+var g_stack: usize = 0;
+
+/// 读环境变量当无符号十进制。本版 std 的 env API 已变（见 probe_net.zig:46 的注释），
+/// 一律直接问内核，写法与本仓库其它探针一致。
+extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, size: u32) callconv(.winapi) u32;
+fn envUsize(name: [*:0]const u16, dflt: usize) usize {
+    var wbuf: [32]u16 = undefined;
+    const got = GetEnvironmentVariableW(name, &wbuf, wbuf.len);
+    if (got == 0 or got > wbuf.len) return dflt;
+    const len = got - 1; // got 含结尾 0
+    if (len == 0) return dflt;
+    var v: usize = 0;
+    for (wbuf[0..len]) |d| {
+        if (d < '0' or d > '9') return dflt;
+        v = v * 10 + (d - '0');
+    }
+    return v;
+}
 
 extern fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
 extern fn fread(ptr: [*]u8, size: usize, n: usize, f: ?*anyopaque) usize;
@@ -614,7 +636,8 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
         return;
     }
 
-    // harness 本体
+    // harness 本体（先把栈开关写进全局，harness 里 __errText 读它）
+    if (g_stack != 0) _ = evalQuiet(ctx, "globalThis.__envStack = 1;", &g_err_buf);
     if (!evalQuiet(ctx, harness_src, &g_err_buf)) {
         const msg = excText(ctx, &g_err_buf);
         std.debug.print("F {s} harness-failed: {s}\n", .{ path, msg });
@@ -724,7 +747,7 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
             ) catch break;
             const txt = evalString(ctx, s, &line);
             if (std.mem.startsWith(u8, txt, "FAIL|")) {
-                if (shown < MAX_FAIL_PRINT) {
+                if (shown < g_fail_print) {
                     std.debug.print("R {s} {s}\n", .{ baseName(path), txt });
                     shown += 1;
                 }
@@ -734,6 +757,9 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
 }
 
 pub fn main() !void {
+    g_fail_print = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_FAILPRINT"), MAX_FAIL_PRINT_DEFAULT);
+    g_stack = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_STACK"), 0);
+    if (g_fail_print == 0) g_fail_print = MAX_FAIL_PRINT_DEFAULT;
     const list_raw = readFile(opts.list, &g_list_buf) orelse {
         std.debug.print("SUMMARY files=0 tests=0 pass=0 fail=0 (list not found: {s})\n", .{opts.list});
         return;

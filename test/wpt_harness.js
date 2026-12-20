@@ -28,6 +28,16 @@
 
   function fail(msg) { throw new AssertionError(msg); }
 
+  // FUN_WPT_STACK=1 时把异常栈拼进失败消息：WPT 的失败消息只有 e.message，
+  // `cannot read property 'id' of undefined` 这种根本看不出是哪一行，栈才定位得到。
+  // 开关由 runner 在装载 harness 前写进 globalThis.__envStack（默认不存在 = 关）。
+  function __errText(e) {
+    var head = (e && e.name) + ': ' + (e && e.message);
+    if (g.__envStack && e && e.stack) head += '\n' + String(e.stack);
+    return head;
+  }
+
+
   // WPT 的「可选项」断言：条件不成立时整个用例记为 SKIP，不算通过也不算失败。
   // 真实 testharness 也是这个语义；不区分的话，没实现的 optional 特性会被算成失败，
   // 通过率就没法看了（touch 事件那几条就是这种情况）。
@@ -123,7 +133,12 @@
     DATA_CLONE_ERR: 'DataCloneError', DOMSTRING_SIZE_ERR: 'DOMStringSizeError',
     VALIDATION_ERR: 'ValidationError'
   };
-  g.assert_throws_dom = function (name, fn, msg) {
+  // 真实 testharness 有两种签名：assert_throws_dom(type, fn[, msg]) 和
+  // assert_throws_dom(type, ctor, fn[, msg])。WPT 里大量用后者，第二参就是 window.DOMException。
+  // 只按前者解析会把构造函数当回调调用，报出来的消息还会变成 "function() {…}"（把 fn 当 msg 拼了）。
+  g.assert_throws_dom = function (name, a, b, c) {
+    var fn = a, msg = b;
+    if (typeof b === 'function') { fn = b; msg = c; }   // (type, ctor, fn[, msg])：ctor 不做身份校验
     var wantName = typeof name === 'string' ? (CANONICAL[name] || name) : null;
     var wantCode = typeof name === 'number' ? name : DOM_CODES[name];
     try {
@@ -248,7 +263,7 @@
     try {
       fn.call(t, t);
     } catch (e) {
-      t.fail((e && e.name) + ': ' + (e && e.message));
+      t.fail(__errText(e));
       return;
     }
     t.done();
@@ -273,7 +288,7 @@
       p = fn.call(t, t);
     } catch (e) {
       pending--;
-      t.fail((e && e.name) + ': ' + (e && e.message));
+      t.fail(__errText(e));
       return t;
     }
     if (!p || typeof p.then !== 'function') {
@@ -283,7 +298,7 @@
     }
     p.then(
       function () { pending--; t.done(); },
-      function (e) { pending--; t.fail((e && e.name) + ': ' + (e && e.message)); }
+      function (e) { pending--; t.fail(__errText(e)); }
     );
     return t;
   };

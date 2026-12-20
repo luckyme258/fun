@@ -32,6 +32,8 @@
 9. **文本文件一律 UTF-8 无 BOM**（`.md` / `.zig` / `.cpp` / `.h` / `.py` / `.js`），换行交给 git（`core.autocrlf=true`，库里存 LF）。例外只有两类，都是有理由的：**含中文的 `.ps1` 必须带 BOM**（PowerShell 5.1 按 ANSI 读无 BOM 文件，中文会乱、引号会被吃掉）；`third_party/` 与 `ref/` 原样保上游字节，方便日后同步对比。写文件时用 `UTF8Encoding($false)` / `encoding="utf-8"`，别用 PS 的 `Out-File` 默认（会加 BOM）。查：`python tools\check_text.py`（干净 exit 0，发现 BOM exit 1 并列出文件）。2026-12-20 一次扫出 13 个带 BOM 的文件（README / build.zig / bridge.zig / host.zig / images.zig / probe_images.zig / probe_t7b_window.zig 等），都是不同工具写进去的。
 10. **等待不等于闲着**：后台任务在跑的时候，每一次汇报都必须带"这一轮我又推进了什么"（写了一段代码、查实了一个根因、跑通一次语法检查都算）。连续两次汇报只有"还在跑"＝违规，用户会当场点出来（2026-12-20 原话：「你不应该什么也不干，去等他」）。
 11. **总数异常先对账，再解释**：全量指标（WPT `tests` / `pass` / `rate`）出现大幅跳动时，第一件事是**逐文件对账**找出差异落在哪几个文件，第二件事才是解释原因。禁止先编一个机制解释再去凑证据——2026-12-20 我看到 `tests 2374→4348` 就顺口说"iframe 共享 realm 导致重复注册"，实测逐文件对账只有 **1 个文件**变了（`ParentNode-querySelector-All.html` 1→1975），跟 realm 一点关系没有。
+12. **改完 prelude 必须做全文语法检查**：`node tools\sel_probe.js` 只 eval 选择器解析那一段，别的段落的语法错它看不见（2026-12-21 的 `staticList` 事故）。固定两步——`python C:\Windows\TEMP\ext.py`（剥 `bridge.zig` 里所有 `\\` 行到 `prelude_check.js`）+ `node --check`，退出码 0 才许起构建。
+13. **探针一次只挂一条消息，但要把所有子判据塞进这条消息里**：写成 `assert_true(false, 'DEBUG ' + msg.join(' | '))`，先算完所有 `msg.push(...)` 再断言。WPT harness 第一条断言失败就中断该 test，分批断言等于把后面的信息扔掉（2026-12-21 探针 pfr1 → pfr2 就是这么返工的）。
 
 ## 3　模板：起一个后台任务
 
@@ -80,8 +82,10 @@ Get-Content "$tmp\fun_$name.log" -Tail 15 -ErrorAction SilentlyContinue
 | 没有 `.done`，进程还在 | 还在跑 | 等；每 10–20 秒看一次 CPU 有没有在涨 |
 | 没有 `.done`，进程没了 | 被打断或崩溃 | 读 `.log` 末尾（可能空），再决定重跑 |
 | 全量总数突然跳变（`tests` / `pass` / `rate`） | 可能是某一个文件整段开始跑或整段停跑 | **先逐文件对账**（拿两轮 `F ` 行做差），看差异集中在哪几个文件；**不许先编机制解释** |
+| 改动后 `pass`/`fail` 总数**一点没变** | 两种可能：改动真的没生效，或者改动生效了但只是把「A 种失败」换成了「B 种失败」 | **必须 `Compare-Object` 两轮的 `R ` 明细行**，不能只看 `SUMMARY`。2026-12-20 改 `defaultView` 后 `pass` 1228 / `fail` 747 一个数都没动，我以为没生效，一 diff 才发现 **568 行失败原因全变了**（`cannot read property 'defaultView' of null` → `invalid 'instanceof' right operand`），修复其实是生效的 |
 | WPT 某文件 `tests` 从个位数涨到上千 | 那个文件以前很早就中断，现在整段跑完了（常见于 iframe 类用例：以前等不到 `load`） | 看该文件是否含 `<iframe>`；若有，说明是帧源接线的功劳，不是"重复注册" |
 | 全量 `rate` 掉了一点但 `pass` 绝对值涨了很多 | 分母变了（新跑起来的整段用例里失败居多） | 报数时要**同时给 pass 绝对值和分母**，只报 rate 会误导 |
+| `zig build` 过了，WPT 却整份 `tests=0` + `F bridge-failed: SyntaxError` | prelude 是 Zig 的 `\\` 原始字符串，**Zig 编译器不校验里面 JS 的语法**，所以能编过 | 跑 `python C:\Windows\TEMP\ext.py` 剥出 `prelude_check.js`，再 `node --check`。2026-12-21 就是这样抓到 `staticList` 里残留的 `forEach: function…`（少写 `o.` 变成标签） |
 
 ## 6　汇报纪律
 
