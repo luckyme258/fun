@@ -1417,3 +1417,51 @@ C2/D1/E1 ae=BUTTON
 净 −2，按 §8.4 不进主干，已降级为开关 `FUN_WPT_FULLDOC`（默认关）。
 留档原因：这是第一次用「分层 + 抽样 + 对账」把一次环境层改动拦住，数据要留作口径。
 `focus-within` 那三条的语义（样式驱动的 inert 与 `:focus-within` 集合更新）单独立项，不再跟跑测器绑一起。
+
+### 25-7 样式进 head 之后：默认开，DOWN 0，净 +4（2026-12-21）
+
+§25-6 那次「整篇塞给 litehtml」的净 −2，根因不是样式机制，而是**样式被自己铲掉**：
+
+- `injectBody` 紧接着用 `document.body.innerHTML=` 重写 body，`__zf_replace` 是 replace 语义；
+- 焦点批那几个用例的 `<style>` 正好写在 **body 里**，于是规则随 body 内容一起被替换掉，
+  `display:none` 从没生效过 —— 而「整篇塞」这个改法恰好让这些文件从「样式不存在」变成「样式存在但被铲」。
+
+**改法（一行级）**：`docHtml()` 只把源文件里的 `<style>` 块收集进 **`<head>`**，body 留空：
+
+```
+<html><head>{所有 <style> 块}</head><body></body></html>
+```
+
+body 依然由 `injectBody` 重建；head 里的样式活到最后，`append_children_from_string`
+会给新插入节点 `apply_stylesheet(m_styles)`，规则对后建 DOM 同样有效。
+
+**全量实测（`wfull1`，391 文件 4348 断言，开关开 + 样式进 head）：**
+
+| 块 | 通过/总数 | 变化 |
+|---|---|---|
+| chunk1 | 700/842 | 0 |
+| chunk2 | 161/333 | **+1** |
+| chunk3 | 323/507 | **+3** |
+| chunk4 | 2553/2666 | 0 |
+| 合计 | **3737/4348 = 85.92%** | **+4** |
+
+对账（`wchunks6` -> `wfull1`）：**DOWN 0**，UP 3：
+
+| 文件 | 前 | 后 |
+|---|---|---|
+| `moveBefore-style-roots` | 1 | 3 |
+| `moveBefore-selector-matching` | 0 | 1 |
+| `moveBefore-child-list-selector-invalidation` | 0 | 1 |
+
+**结论**：按 §8.4（DOWN 必须 0）成立，故默认打开；反向开关 `FUN_WPT_NOSTYLE=1` 一行退回空骨架。
+默认档复验：chunk2 单独跑仍是 161，确认开关翻转生效。
+
+**仍然挂着的 2 条（都是同一块石头）**：
+
+- `focus-within`：`:focus-within should be eventually up to date when moving to a subtree that would become inert via style`（got 4, want 0）
+- `fire-focusin-focusout`：`Don't fire focusin and then correct when moving to a tree that is made inert using style`（got 1, want 2）
+
+`__hiddenByStyle` 已经在读计算样式（`__zf_computed(el.__p,'display')`），所以卡点不在 JS 侧：
+按钮被插进容器后，litehtml 只对**新子节点** `apply_stylesheet`，**不会重新匹配容器自身**的
+`:has(button)`，容器的 computed 仍是 `block` → 焦点没有理由被丢。要修必须让上游在插入后重算祖先选择器，
+属「上游零改动」约定的例外，单独立项。

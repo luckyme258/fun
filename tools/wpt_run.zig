@@ -438,26 +438,44 @@ fn skipToGt(raw: []const u8, i: usize) usize {
 // 开了才把整篇 HTML（含 <style>）交给 litehtml —— 那时计算样式才真的成立，
 // 但它是「所有用例的地基」，必须由抽样/对账证明 DOWN=0 才能进主干。
 fn fullDocEnabled() bool {
-    // Zig 0.17 没有 std.posix.getenv；std.c.getenv 要 NUL 结尾的字面量，直接给。
-    return std.c.getenv("FUN_WPT_FULLDOC") != null;
+    // 2026-12-21 起默认开：391 文件全量实测 DOWN=0、UP=+4（3733 -> 3737），
+    // 证据见 docs/T7-E-WPT基线.md §25-7。留反向开关，一行就能退回空骨架。
+    // 环境变量名沿用 FUN_WPT_FULLDOC（=1 仍然表示「开」），另加 FUN_WPT_NOSTYLE=1 强制关。
+    if (std.c.getenv("FUN_WPT_NOSTYLE") != null) return false;
+    return true;
 }
 
 fn docHtml(raw: []const u8) []const u8 {
+    // 只把「样式」搬进 head，body 留空。
+    //
+    // 为什么不整篇塞进去：body 的内容紧接着就会被 injectBody 那份替换掉
+    // （__zf_replace 是 replace 语义），塞了也白塞；而 <style> 一旦落在 body 里，
+    // 就会被这次替换**连带铲掉** —— 焦点批 focus-within 的样式用例正是这么失效的。
+    // 放进 head 它才活到最后，并且 append_children_from_string 会给新节点 apply m_styles，
+    // 规则对后建的 DOM 一样有效。
+    const head_open = "<html><head>";
     var n: usize = 0;
-    var i: usize = 0;
     const cap = g_docbuf.len;
-    while (i < raw.len and n < cap) {
-        if (raw[i] == '<' and tagAt(raw, i, "script")) {
-            if (findCloseTag(raw, i + 1, "script")) |e| {
-                i = e;
-                continue;
-            }
-            break;
+    @memcpy(g_docbuf[0..head_open.len], head_open);
+    n = head_open.len;
+
+    var i: usize = 0;
+    while (i < raw.len and n + 32 < cap) {
+        if (raw[i] == '<' and tagAt(raw, i, "style")) {
+            const end = findCloseTag(raw, i + 1, "style") orelse break;
+            const block = raw[i..end];
+            if (n + block.len + 16 > cap) break;
+            @memcpy(g_docbuf[n .. n + block.len], block);
+            n += block.len;
+            i = end;
+            continue;
         }
-        g_docbuf[n] = raw[i];
-        n += 1;
         i += 1;
     }
+    const tail = "</head><body></body></html>";
+    if (n + tail.len > cap) return g_docbuf[0..head_open.len];
+    @memcpy(g_docbuf[n .. n + tail.len], tail);
+    n += tail.len;
     return g_docbuf[0..n];
 }
 

@@ -108,6 +108,12 @@ V3 一直是绿的，这条本身就是证据：**计算样式这条路是通的
 - 但焦点批 `focus-within` **4/5 → 2/5**（三条失败全是「样式改了要让 `:focus-within` 集合跟着变」），
   净 −2，按门槛不许进主干。
 
+### 状态：已收（2026-12-21）
+
+- 样式走 `<head>`、默认开、反向开关 `FUN_WPT_NOSTYLE=1`；全量 391 文件 **DOWN 0、+4**（3733 -> 3737，85.92%）。
+- 仍挂 2 条（`focus-within` / `fire-focusin-focusout` 各 1），卡在同一处：插入后 litehtml 不重算**祖先**的
+  `:has()`，容器 computed 一直是 `block`。要修得上游，已从本工单拆出，见 `T7-W-RESTYLE`。
+
 ### 验收
 
 - 一条 `zig build check` 能编通 adapter 并跑过 smoke，不需要手工 bat。
@@ -1268,3 +1274,24 @@ P1（样式共享，目标 18.66 → 6 KB/元素）→ P3（arena，目标 ≤2 
 四条验收线已定稿：rss ≤30 MB/页、分配 ≤2 次/元素、存活 ≤1.5 KB/元素、CPU ≤200 ms/页（详见 `docs/PERF-资源.md` §2/§11）。
 
 **样式拆解已完成（2026-12-20）**：`sizeof(css_properties)=4360 B`、`sizeof(element)=192 B`，样式占 **8.0 KB/元素**（存活 19 KB 的 43%），平均 **1.9 个样式对象/元素**，objKB 恒等于 sizeof。两条路线（共享去重 / 结构瘦身）与收益上界见 **`docs/P1-样式拆解实测.md`**。
+
+## T7-W-RESTYLE（插入后重算祖先样式）
+
+**症状**：两条断言坚持「样式变 inert 后焦点该被丢」，我们丢不掉：
+
+- `dom/nodes/moveBefore/focus-within.html` → `:focus-within ... becomes inert via style`（got 4, want 0）
+- `dom/nodes/moveBefore/fire-focusin-focusout.html` → `Don't fire focusin and then correct ... inert using style`（got 1, want 2）
+
+**已排除**：`__hiddenByStyle` 确实在读计算样式（`__zf_computed(el.__p,'display')`），JS 侧链路是通的；
+`probe_style.html` V1 证明源文件 `<style>` 能进 `m_styles` 并作用于新节点。
+
+**卡点**：`document::append_children_from_string()` 只对**新加入的子树**跑 `apply_stylesheet(m_styles)`，
+容器的 `:has(button)` 匹配不会重跑，容器的 computed `display` 停在 `block`。
+
+**三条可选路（都属环境层，按 §8.2 必须先开关后抽样）**：
+
+1. 给 litehtml 加一个「局部重算祖先选择器」的公开接口（上游补丁，需写进 `SOURCE.txt`）；
+2. 适配层在插入后对整个 body 调一次 `compute_styles(true)`（成本高，但只影响运行期，不动上游）；
+3. 维持现状，把这 2 条记为「依赖祖先重算，暂挂」，写进 DOWN 清单。
+
+**不建议**：在 JS 侧自己解析 `<style>` 做一套迷你层叠——会和 litehtml 的真值打架，属于两套真相。
