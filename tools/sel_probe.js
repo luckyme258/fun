@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // 选择器探针：不编译、不起窗口，直接用 node 跑 prelude 里的选择器解析器。
 //
 // 做法：把 src/js/bridge.zig 里那段 Zig 多行字符串（每行以 `\\` 开头）原样剥出来当 JS，
@@ -42,7 +45,9 @@ function slice(startMark, endMark) {
   return prelude.slice(a, b);
 }
 
-const code = slice('function cssUnescape(s){', 'function matchCompound(');
+// 切片起点要包住 cssUnescape 依赖的两个辅助函数（__cpToStr / __skipEscTerm），
+// 它们放在 cssUnescape 之前，只切到 cssUnescape 会 ReferenceError。
+const code = slice('function __cpToStr(cp){', 'function matchCompound(');
 
 // 解析器只依赖 domError / DOMException 两个外部符号；探针里给个最小替身，
 // name 直接保留调用方写的名字（真实现会把它规范化成 SyntaxError，这一层探针不关心）。

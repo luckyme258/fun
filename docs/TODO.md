@@ -12,7 +12,7 @@
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 已完成（17/17） | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
-| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT 全量清单 391 文件 **84.25%** = 4348 / **3663 过** / 685 失败，2026-12-21 复跑 `wfull2`；相对本轮开工基线（2868 / 1480 / 65.96%）共 **+795**；旧的 `dom/nodes` 单口径 64.62% = 2374 / 1534 过 / 840 失败，2026-12-20 复跑（比 C17 后那次多 1 条）；失败已聚类，判卷器/宿主侧约 **117 条（13.9%）**，见 `docs/T7-E-失败聚类-2026-12-20.md`；`dom/ranges` 46.59% 仍是 C13 时点未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
+| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT 全量清单 391 文件 **85.66%** = 4348 / **3725 过** / 623 失败，2026-12-21 四段拼合复跑（焦点落地后 `wchunks4`，见基线 §24-8）（`wfull5` 单进程挂死，见 §T7-W-HANG）；相对本轮开工基线（2868 / 1480 / 65.96%）共 **+854**；旧的 `dom/nodes` 单口径 64.62% = 2374 / 1534 过 / 840 失败，2026-12-20 复跑（比 C17 后那次多 1 条）；失败已聚类，判卷器/宿主侧约 **117 条（13.9%）**，见 `docs/T7-E-失败聚类-2026-12-20.md`；`dom/ranges` 46.59% 仍是 C13 时点未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；**iframe 的 `load` 派发 JS 侧已有（T7-F-A）**，缺的是 harness 侧把 iframe 文档接进来；仍缺真实定时器、超时机制） | T7-E |
 | T7-F | iframe / 子文档加载（多文档模型 + 上屏） | P1 | **T7-F-A / T7-F-B 都已完成（2026-12-20）**：DOM/事件（`contentDocument`/`contentWindow`/`load`）+ 真上屏（同一 canvas 第二份文档、画在父文档之后、裁到 iframe 盒子）；`t7e-iframe` A1–A22、`frames` B1–B9 全过，check exit=0。未做：层叠顺序、点击穿透、嵌套、网络内容来源 | T7-E |
 | T7-F-C | iframe 跨文档对账 + 点击穿透 + 嵌套 | P2 | 待开工（父改子/子改父出字对账、shell 命中接 `Frames.hitTest`、嵌套一层） | T7-F |
@@ -20,7 +20,7 @@
 | T7-W-C | iframe 帧源接线（DOM 层） | **P1**（设计已出 2026-12-20） | 见 `docs/T7-W-C-帧源接线设计.md`。**结论更正：不动 C ABI** —— 跑测器 `wpt_run.zig:29` 直接 `@import("bridge")`、`runOne:533` 用 `bridge.install(ctx, doc)` 装 JS，所以钩子接在 Zig 层（`bridge.setFrameLoader` + 原生函数 `__zf_frame_fetch`）即可，`canvas.h` 一个符号不加、`fun_host` 一条回调不加。真因是三处缺口：① `g.__frameLoad` 全仓调用方 **0 个**（能力有、没人触发）② `bridge.zig:2864` 把 `sub.contentType` 写死 `text/html`（.xhtml/.xml/.svg 必判错）③ `createElement` 的命名空间没按文档类型走。判据：`Document-createElement-namespace.html` 的 **40 条 timeout 归零**、该文件 pass ≥ 20/51、全量 rate +≥1.6 个百分点（若 rate 不动而 timeout 归零，说明只是 timeout 变 fail，不算修好）。实现 2026-12-20 已落地并**单文件验证 51/51**（40 条 `timeout` 全消），全量复测：目标文件 51/51 ✅、其余 389 文件逐条一致 ✅；**判据③（rate +1.6pp）作废**——分母 2374→4348 是 `ParentNode-querySelector-All.html` 由 1 条变 1975 条造成，跨轮比 rate 会把收益读成退步（64.62 → 64.44），改看 pass 绝对值 1534→2802。详见 `docs/T7-E-WPT基线.md` §19。首次全量复测**静默无效**的根因：用例是 IDL 赋值 `f.src = ...`，桩不做属性反射，只读 `getAttribute('src')` 永远拿到 `null` → 钩子直接 return，连 `FRAME-MISS` 都不打。修法＝先读 `node.src`，空再回退属性 | T7-W |
 | T7-W-E | `querySelector(All)` 选择器覆盖面（帧源通了以后新暴露的一块） | **P2**（2026-12-20 立单） | **单文件已做满：1975/1975（100.00%）**，2026-12-21。路径：1228/747 → 加 `FUN_WPT_FAILPRINT` 可配后全量归因 → 五轮语法严格化（1338→1718）→ 伪类全套 + 帧文档属性 + NodeList 身份 + 组合器祖先截断（1946→1955→1967→1975）。详见 `docs/T7-E-WPT基线.md` §22-7 ~ §22-10。全量 391 文件对账**已完成**（`wfull2`）：**84.25% = 4348 / 3663 过 / 685 失败，回退文件 0 个**，见 §23-1。剩余：`escapes` 余 33 条（NUL / 代理对 / 越界码点应替换成 U+FFFD / 结尾反斜杠） | T7-W-C |
 | T7-W-F | IDL 属性反射缺失（`el.src` / `el.href` 赋值不落属性） | **P1**（2026-12-20 立单） | 我们这层桩只在 `setAttribute` 时写 `_attrs`，`el.src = 'x'` 只落成实例自有属性：① 真站点里 JS 建的 `<img>` 设了 `.src` 不会触发取图（`__serialize` 里没 src，litehtml 也就不会来要图）；② WPT 记录器把这类读取记成缺 API（批 1 那轮全量里 `Node.src` 出现 **31 次**，其中相当一部分是 T7-W-C 自己 `__frameStart` 读 `node.src` 读出来的噪音）。修法：给 URL 类属性（`src`/`href`/`action`/`poster`）建一张反射表，`defineProperty` 成 get/set 对；`__frameStart` 改 `hasOwnProperty` 判断，别让自家读取进噪音统计 | T7-W-C |
-| T7-W-D | DOM 缺 API 补齐（按族分批，元素兄弟族优先） | **P1**（2026-12-20 立单） | **批 1（A 族六件）已完成 2026-12-20**：`firstElementChild`/`lastElementChild`/`childElementCount`/`parentElement`/`previousElementSibling`/`nextElementSibling` 全挂上（走 `nodeType === 1` 过滤），全量 `pass` **2802→2848（+46）**、19 个文件全涨零回退、`tests` 分母不变、A 族名字在缺名表里**归零**（45 个名字→35 个，727 次→671 次）。批 2（`isEqualNode`/`isSameNode`/`defaultView`/`hasAttributes`）2026-12-20 已落地（§21）；**批 3（`insertAdjacent*`）2026-12-21 已落地并测过**：`Element-insertAdjacentElement` 6/6、`Element-insertAdjacentText` 6/6、老文件 `insert-adjacent` 1→14，见 §23。剩批 4（`form`→`focus`）。详见 `docs/T7-E-WPT基线.md` §20 | T7-W-B、T7-W-C |
+| T7-W-D | DOM 缺 API 补齐（按族分批，元素兄弟族优先） | **P1**（2026-12-20 立单） | **批 1（A 族六件）已完成 2026-12-20**：`firstElementChild`/`lastElementChild`/`childElementCount`/`parentElement`/`previousElementSibling`/`nextElementSibling` 全挂上（走 `nodeType === 1` 过滤），全量 `pass` **2802→2848（+46）**、19 个文件全涨零回退、`tests` 分母不变、A 族名字在缺名表里**归零**（45 个名字→35 个，727 次→671 次）。批 2（`isEqualNode`/`isSameNode`/`defaultView`/`hasAttributes`）2026-12-20 已落地（§21）；**批 3（`insertAdjacent*`）2026-12-21 已落地并测过**：`Element-insertAdjacentElement` 6/6、`Element-insertAdjacentText` 6/6、老文件 `insert-adjacent` 1→14，见 §23。剩批 4（`form`→`focus`）：**`form` 已完成**（`form-owner-after-move` 0→12，具名访问 + `Node.form` getter）；**`focus` 首批 11/23**（`fire-focusin-focusout` 4/5、`focus-within` 3/5、两个 fieldset blur 各 1/1、`listed-form-element-reset` 2/6、`focus-preserve` 0/5），余项按三类：① 样式/inert 造成的焦点修复（含 `focus-preserve` 5 条）② `attachShadow`（建议单独立批）③ `getSelection`。详见 `docs/T7-E-WPT基线.md` §20、§24 | T7-W-B、T7-W-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 已完成（结论：`-Drelease` = ReleaseSmall；新增 `-Dfast` = ReleaseFast，性能口径） | — |
 | T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |
 | T10-B | 资源仪表（bench-res）：内存/分配/CPU/体积 + 样式拆解 | P0 | 已完成（`zig build bench-res -Dfast -Dalloc-perf=true`，见 `docs/PERF-资源.md`、`docs/P1-样式拆解实测.md`） | T10 |
@@ -1018,6 +1018,7 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 3. **批 3 ＝ B 族**：先查 `insertAdjacentHTML` 在不在（若在，直接复用它的定位逻辑），四个共用一套。
 4. **批 4 ＝ D 族**：`form` 先做（纯向上找祖先），`focus` 后做（要引入 `document.activeElement` 与 `focus`/`blur` 事件，牵扯面大）。
 5. C（Shadow DOM）与 G（TreeWalker）**不塞本单**，各自另开。
+6. **批 4 的焦点收尾（2026-12-21 记录）**：`__isConnectedJs` 与 `__focusDirty` 目前只有定义、无生效调用点，是**留给下一批（样式/inert 触发的焦点修复）的接口**，不要当垃圾删——`__focusFixup` 已改成走同步的 `__dropFocusIfInside`，等 inert 那批接上 `__focusDirty` 再启用；届时清理与重测必须同一批做（删代码会改二进制，数字必须跟着重跑）。
 
 ### 验收（必须数字自证）
 
@@ -1029,6 +1030,40 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 - 不做 per-tag 接口拆分（`HTMLDivElement` 等仍指 `Node.prototype`，T7-E 遗留）。
 - 不为了归零而返回假值：`offsetTop` / `offsetHeight` 这类必须真去问 litehtml 排版，问不到就宁可继续缺，不做成 `0`。
+
+---
+
+## T7-W-HANG　全量跑测挂死在 `ParentNode-querySelector-All.html`（未定位）
+
+**状态**：**未修**，已用四段分跑临时规避　**优先级**：P1（挡住「全量数字可信」这一条）　**发现**：2026-12-21（`wfull3`、`wfull5` 两次）
+
+### 现象（实测，不是猜）
+
+同一个单进程全量跑测（398 行清单）两次停在同一处：
+
+```
+B ParentNode-querySelector-All.html bytes=105
+（无后续输出，.done = -1）
+```
+
+- `wfull3`（2026-12-21 早）与 `wfull5`（同日）**都停在 `dom/nodes/ParentNode-querySelector-All.html`**；`wfull2`、`wfull4` 同一份清单能跑完，该文件在 `wfull4` 里是 `tests=1975 pass=1975 fail=0`。
+- 不是崩溃而是**挂死**：残留 `wpt_run` 进程存活（pid 7652），CPU 累计 89.6s 后**不再增长**、WS 24.7MB、日志字节数两次采样完全不变（141,998 B）。`CloseMainWindow` 无效，只能 `Stop-Process` 清掉。
+- 单跑该文件 1975/1975 通过（见 §22-5），所以触发条件是**累积状态**（前 322 个文件跑完后的内存/句柄/JS 堆），不是该文件自身内容。
+- 顺带证实一次**包装器陷阱**：`cc.ps1 run -Cmd "a & b & c"` 里 `> log` 只绑到链中最后一条，中间几条的输出会丢；四块分跑改用 `C:\Windows\TEMP\run_chunks.cmd` 逐条调用、每块打 `=== CHUNK n ===` 标记（见 AGENTS.md §3 补充）。
+
+### 临时规避（只保口径，不算修复）
+
+全量改 **4 段分跑**（每段 ≈100 文件，各自独立进程），数字按段拼合；`wfull5` 那种「单进程 391 文件」的数字在修好之前**不再作为基线**。
+
+### 待做（自证钩子，先让程序把数字打出来）
+
+1. **每文件内存**：`FUN_WPT_MEM=1` 时每个文件结束打一行 `M <file> rss_kb=<n> js_kb=<n>`（进程 RSS + `JS_ComputeMemoryUsage`），先用它回答「是不是单调涨」。
+2. **单文件看门狗**：`FUN_WPT_FILEWATCH=<秒>`，超时后打印「当前文件 + 已跑断言数 + rss/js 堆」并自己退出（退出码专用值），把挂死点变成一条可读记录，而不是让整轮挂住。
+3. **前缀复现 + 二分**：用前 322 文件的清单复现，二分到最小触发前缀（先 322 → 161 → …）。二分前不猜根因。
+
+### 判据
+
+能稳定复现、并指出挂在哪一行 JS / 哪个循环（或哪次分配返回 null 后被当成功用），才算修好。分块跑只是口径变更，不算解决。
 
 ---
 

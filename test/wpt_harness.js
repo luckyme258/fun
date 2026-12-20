@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // fun 的 WPT harness 子集（T7-E C4）
 //
 // WPT 官方 testharness.js 有四千多行、依赖大量浏览器 API，直接跑只会测试 harness 自己。
@@ -48,6 +51,34 @@
     if (!cond) throw new SkipError('optional not implemented: ' + (msg || ''));
   };
   g.assert_optional = g.assert_implements_optional;
+
+  // /common/rendering-utils.js 提供的辅助。本机 WPT 是稀疏检出，没有这个文件，
+  // 用例里却直接引用 waitForAtLeastOneFrame —— 在这里给等价实现（等两帧 rAF）。
+  // 每帧末尾结一下焦点修复：真浏览器在渲染更新时做这件事，用例断言的正是「两帧后」。
+  function frameFixup() {
+    try {
+      if (typeof g.__focusFixup === 'function' && g.document) g.__focusFixup(g.document);
+    } catch (e) {}
+  }
+  g.waitForAtLeastOneFrame = function () {
+    return new Promise(function (res) {
+      g.requestAnimationFrame(function () {
+        g.requestAnimationFrame(function () { frameFixup(); res(); });
+      });
+    });
+  };
+  g.waitForAnimationFrames = function (n) {
+    var left = n || 2;
+    return new Promise(function (res) {
+      var tick = function () {
+        left--;
+        frameFixup();
+        if (left <= 0) { res(); return; }
+        g.requestAnimationFrame(tick);
+      };
+      g.requestAnimationFrame(tick);
+    });
+  };
 
   function show(v) {
     if (typeof v === 'string') return '"' + v + '"';
@@ -309,6 +340,8 @@
   // 不能静默丢弃——否则「等 iframe.onload 才 step_func_done」的用例会整条从分母里消失，
   // 汇总看着变好，实际是口径缩水（Document-createElement-namespace 51 → 11 就是这么来的）。
   g.__finalize = function () {
+    // 文档树成型后把带 id 的元素挂到全局（window.new_parent 这类写法要用）
+    if (typeof __namedRescan === 'function') { try { __namedRescan(); } catch (e) {} }
     for (var i = 0; i < __liveTests.length; i++) {
       var t = __liveTests[i];
       if (!t.__done) t.fail('timeout: async test never completed');

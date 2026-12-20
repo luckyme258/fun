@@ -434,3 +434,26 @@ draw_text: "inc" / "Count:" / " " / "2"   page height = 50
 
 
 
+
+## 15. 焦点语义：普通移动丢焦点，`moveBefore` 原子移动保焦点（2026-12-21 实测）
+
+这条是 WPT `fire-focusin-focusout.html` 与 `focus-preserve.html` 一起逼出来的，写清楚免得再绕。
+
+| 操作 | 焦点 | 是否发 blur/focusout |
+|---|---|---|
+| `button.focus()`，已聚焦 | 不变 | **不发**（规范：`focus()` 对当前 activeElement 是 no-op） |
+| `newParent.moveBefore(button, null)`（原子移动） | **保持** | **不发**（这正是「Don't fire focusin/out when reparenting」那 5 条的考点） |
+| `oldParent.append(button)`（普通移动 = 先摘后插） | **丢失 → body** | 发 blur + focusout |
+| 移除含焦点的子树 | 丢失 → body | 发 blur + focusout |
+
+实现要点（`bridge.zig`）：
+
+1. **不能在 `removeChild` 里立刻发事件**——`appendChild` 移动元素内部也是「先 `p.removeChild(n)` 再插」，立刻发会让原子移动的用例挂掉。
+2. 摘节点时只记「被摘走的是哪个焦点元素」：`d.__focusLost = activeEl`（且 `activeEl` 必须在这棵被摘的子树里），置 `d.__focusDirty`。
+3. 结算 `__focusFixup(d)` 的条件**不是「元素此刻是否还在文档里」**——`append` 搬回后元素又连上了，用连通性判据会判成「没丢焦点」，于是下一次 `focus()` 命中 `prev === this` 直接 return，一条事件都不发（探针实测：`step4(focus 再来一次)=` 空）。
+4. 结算时机三处：`focus()` 入口、`:focus`/`:focus-within` 求值入口、harness 每帧（`waitForAtLeastOneFrame` / `waitForAnimationFrames` 之后）。
+
+探针（不入库，`C:\Windows\TEMP\`）：
+
+- `probe_focusin.html`：`focus()` + `moveBefore` 各产生哪些事件（修前 `focusin@button,focusin@button`，修后单条）。
+- `probe_focusseq.html`：`focus → moveBefore → append 搬回 → 再 focus` 四步的事件串，用来区分上面表格的四种情况。

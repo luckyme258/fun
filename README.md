@@ -29,7 +29,7 @@
 | Bidi 双向文本（若需跨平台） | **SheenBidi** | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
 | SVG | **plutosvg / nanosvg** | C/C++ / MIT、Zlib | 起步可暂缓，后续再补 |
 | Canvas 2D | **nanovg / Blend2D** | C / C++ | 起步可直接用 D3D11 画矩形/文字，够用再说 |
-| CPU 软件光栅兜底（二期可选） | **vancluever/z2d**（上游 URL 依赖） | 纯 Zig / MPL-2.0 | 无 GPU/WARP 时的纯 Zig 2D 光栅，可做离屏和 SVG 底；仅作为独立依赖链接，不改其源码（MPL-2.0 文件级 copyleft 不影响本项目 MIT 主体） |
+| CPU 软件光栅兜底（二期可选） | **vancluever/z2d**（上游 URL 依赖） | 纯 Zig / MPL-2.0 | 无 GPU/WARP 时的纯 Zig 2D 光栅，可做离屏和 SVG 底；仅作为独立依赖链接，不改其源码（MPL-2.0 是文件级 copyleft，与 GPLv3 显式兼容，不影响本项目 GPL-3.0-or-later 主体） |
 
 NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、libparserutils、libwapcaplet、libsvgtiny、libnsgif、libnsbmp 等。
 
@@ -201,8 +201,9 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 - **项目自身采用 GPL-3.0-or-later**（全文见根目录 `LICENSE`，Copyright (C) 2026 luckyme258）。本项目不走商业化，取 GPL 的目的是让改动回流：任何人分发修改版都必须一并开源，堵住“闭源套壳”。
 - **为什么是 v3 不是 v2**：gumbo 是 Apache-2.0，它与 GPLv2 不兼容、与 GPLv3 兼容。这一条就把 v2 排除了。
 - **GPL 不禁收费**，只要求随分发提供源码。只自己编译自己用，没有任何义务；一旦把 `fun.exe` 发给别人，就要同时给源码。
+- **没有商业授权渠道**：不接受商业定制、不接商业支持、不卖例外许可（例外条款本身会被 GPL 第 7 条限制，写进协议只会让自己处于灰色地带）。商业公司想用就只有一条路——遵守 GPLv3，随分发给源码、改动继续开源。将来若真要做闭源变体，前提是先取得所有贡献者对该版本的同意（见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §1），不是维护者单方面能决定的事。
 - 第三方组件、版本、许可证与版权人见 [`THIRD-PARTY.md`](THIRD-PARTY.md)；各库 LICENSE 在 `third_party/` 下原样保留，未裁剪。
-- 我方源文件统一带 SPDX 头：`SPDX-License-Identifier: GPL-3.0-or-later`。
+- 我方源文件统一带 SPDX 头：`SPDX-License-Identifier: GPL-3.0-or-later`。实测覆盖 **67/67**（`src`/`tools`/`test` 下 67 个 .zig/.js/.c/.h，不含 `third_party`、`ref`，2026-12-21 核）。
 - **「fun」名称与图标不随代码许可授予**：可以 fork，但不能顶着这个名字/图标发版（见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §2）。
 - **贡献授权**：提交即同意以 GPL-3.0-or-later 分发，并授权维护者另授许可（GPL 不可逆，这一句保住将来双许可的余地）。细则见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §1。
 - `ref/` 下的 lexbor / litehtml / quickjs 参考副本已 gitignore，不入库、不参与构建、不随产物分发。

@@ -1201,3 +1201,125 @@ SUMMARY files=391 skipped=7 tests=4348 pass=3663 fail=685 script_err=52 rate=84.
 **结论**：上一轮那两个回退（`escapes` −2、`namespace-tagname-attribute` −1）已由第十轮补回，并且没有任何别的文件因此掉分——`DOWN` 集合为空是这次复跑的首要判据。
 
 **当前累计**：相对本轮开工前的基线 `wd2`（`pass 2868 / fail 1480 / 65.96%`），全量 `pass` **2868 → 3663（+795）**，`fail` 1480 → 685，通过率 **65.96% → 84.25%**。
+## 24 第十一轮：escapes 收口、focus 首块、具名访问，以及事件双投递（2026-12-21）
+
+### 24-1 本轮做了什么
+
+| 块 | 改动 | 实测 |
+|---|---|---|
+| escapes（CSS 转义） | `cssIdent` 整段搬转义（不再只搬 `\`+一个字符）；新增 `__cpToStr`（0 / 代理区 / >0x10FFFF → U+FFFD，>0xFFFF 输出真代理对）与 `__skipEscTerm`；`cssUnescape` 重写（原始 NUL → U+FFFD、结尾光秃背斜杠 → U+FFFD、CRLF 算一个终止空白） | `ParentNode-querySelector-escapes` **68/68（100%）**，35 → 68 |
+| 窗口具名属性访问 + `form` | `__namedIds`/`__namedSet`/`__namedDrop`/`__namedRescan(root)`；`Node.prototype.form` 走 `Object.defineProperty`（`form` 属性指 id → 找 `<form>`，否则向上找祖先，**无则 null 不是 undefined**）；`setAttribute`/`removeAttribute` 的 `id` 钩子 | `form-owner-after-move` **0 → 12** |
+| focus 族首批 | `__focusBlocked`（disabled 可聚焦元素、inert 祖先）/ `__isFocused` / `__isFocusWithin` / `__fireFocus`；`focus()`/`blur()` 维护 `d.__activeEl` 与 `d.activeElement`，派发 blur/focusout/focus/focusin 并带 `relatedTarget`；伪类分派把 `:focus`/`:focus-within` 拆成真求值 | focus 批 **7/23**（`focus-within` 3/5、两个 fieldset blur 各 1/1、`listed-form-element-reset` 2/6；`fire-focusin-focusout` 0/5、`focus-preserve` 0/5） |
+| harness | `g.waitForAtLeastOneFrame`（双 rAF）、`g.waitForAnimationFrames(n)`；`__finalize` 先跑一次 `__namedRescan()` | — |
+| 事件路径 | `dispatchTo` 的冒泡路径遇到 `nodeType === 9` 终止，并把末端对齐到全局 `document` | 见 24-3 |
+
+### 24-2 一次真回退：`delete g[id]` 删掉了页面的全局变量
+
+`wfull4` 相比 `wfull2` 有 **3 个文件 −6 条**，全是 `MutationObserver-*`，报 `ReferenceError: n1000 is not defined / n1001 / n2001`。
+
+根因（不是猜，是读用例读出来的）：`MutationObserver-attributes.html:59` 是 `<p id='n1000'>`，`:369` 是 `var n1000 = document.getElementById('n1000')`。用例随后把该元素 `id` 改成 `"abc"`，我的 `__namedDrop` 里写了 `delete g[id]`，于是把**页面脚本自己声明的那个全局变量**一起删了，后面的用例再引用 `n1000` 直接 ReferenceError。
+
+修法：`__namedDrop` **只忘登记、不删全局**（`delete __namedIds[id]`）。实测三个文件回到 `32 / 2 / 1`，与基线一致。
+
+这条的教训值得留着：具名访问（named access）**只能往里加，不能从全局上删**——页面脚本的 `var` 和 `window[name]` 在同一个命名空间里，谁也分不清哪个是浏览器给的。
+
+### 24-3 全量口径改成四段拼合（`wfull5` 挂死）
+
+`wfull5`（单进程 391 文件）在 `ParentNode-querySelector-All.html` **挂死**，`done=-1`；`wfull3` 同点。实测是挂死不崩（残留进程 CPU 停在 89.6s、日志字节两次采样不变），单跑该文件 1975/1975 通过，所以触发条件是累积状态。已单独立单 **`TODO.md` §T7-W-HANG**。
+
+临时口径：改 **4 段分跑**（每段约 100 文件、各自独立进程，`C:\Windows\TEMP\run_chunks.cmd` 逐条调用并打 `=== CHUNK n ===`）。
+
+```
+CHUNK 1  files=100 tests=842  pass=700  fail=142 script_err=21 rate=83.14%
+CHUNK 2  files=100 tests=333  pass=151  fail=182 script_err=3  rate=45.35%
+CHUNK 3  files=100 tests=507  pass=320  fail=187 script_err=17 rate=63.12%
+CHUNK 4  files=91  tests=2666 pass=2551 fail=115 script_err=6  rate=95.69%
+合计     files=391 tests=4348 pass=3722 fail=626 script_err=47 rate=85.60%
+```
+
+**分母 4348 与单进程跑测完全一致**，这是分块没丢文件的硬证据（不是"看起来差不多"）。
+
+逐文件对账（391 对 391，全部命中）：**`DOWN` 集合为空**；`UP` 3 个文件，正好是 24-2 修的那 6 条。
+
+| 文件 | `wfull4` | 本轮 | Δ |
+|---|---|---|---|
+| `MutationObserver-attributes.html` | 29 | 32 | +3 |
+| `MutationObserver-disconnect.html` | 0 | 2 | +2 |
+| `MutationObserver-takeRecords.html` | 0 | 1 | +1 |
+
+**当前累计**：`wfull2` 3663 / 84.25% → **3722 / 85.60%**（+59：三个 MutationObserver 文件 +6、`fire-focusin-focusout` +1，其余不动）；相对本轮开工基线 `wd2`（2868 / 65.96%）共 **+854**。
+
+### 24-4 事件双投递：`document` 是 Proxy，裸文档与它共用一份监听器表
+
+`fire-focusin-focusout` 的 5 条全是「事件计数差 1」。原以为是 `moveBefore` 重挂时多发 blur/focusout，**探针否掉了这个猜测**：
+
+```
+probe: afterFocus=focusin@button,focusin@button | afterMove=focusin@button,focusin@button
+probe2: n=2 ls=1 sameDoc=true docParent=null bodyParent=HTML
+        :: focusin|ph=3|ct=#document ; focusin|ph=3|ct=doc
+```
+
+即 **`focus()` 本身就把 focusin 送了两次**，`moveBefore` 一条都没多发。根因在 `g.document = doc = g.__wrapRec(doc, 'document')`：`document` 全局是套在裸文档对象外的 **Proxy**，而裸对象与 Proxy 的 `nodeType` 同为 9、`_ls` 是同一份。`dispatchTo` 原先用**对象同一性**收尾（`path[last] !== doc` 才补 Proxy），元素链走到裸文档后又被补上 Proxy，两个都进路径，监听器因此被调用两次。
+
+修法：路径构造**遇到 `nodeType === 9` 就终止**，并把末端对齐到全局 `document`（这样 `currentTarget === document` 也成立）。验证：同一探针 `n=1`、`afterMove` 不再新增事件。
+
+### 24-5 focus 批剩余缺口（已定位，未做）
+
+1. **渲染后焦点修复（focus fixup）整体缺失**：全 prelude 检索 `__focusDirty` 之类 0 命中，所以 inert 化/隐藏父级后「两帧内把焦点移走」的行为没有实现——`focus-within` 2 条、`focus-preserve` 3 条都是这一类。
+2. **`attachShadow` 未实现**：`listed-form-element-reset` 4 条、`focus-preserve` 1 条挂在这里，建议**单独立批**（影子树不进 `children`、样式作用域、slot 是一整套）。
+3. **`getSelection` 未实现**：`selection-preserve` 1 条。
+
+### 24-6 焦点语义补齐：`fire-focusin-focusout` 从 0/5 → **4/5**
+
+事件双投递修好只拿到 1 条。探针 `probe_focusseq` 把剩下 4 条的真实机制钉出来：它们是**上一条用例残留焦点**导致 `button.focus()` 命中 `prev === this` 直接 return，一条事件都不发（`length 0 vs 1`），不是投递丢失。
+
+关键是区分两种移动（详见 `docs/T7-E-DOM绑定规格.md` §15）：
+
+| 操作 | 焦点 | 事件 |
+|---|---|---|
+| `moveBefore`（原子移动） | 保持 | 不发 |
+| `append` / `remove`（普通移动=先摘后插） | 丢失 → body | **当场** blur + focusout |
+
+落地：`removeChild` 里 `__dropFocusIfInside(n)` 同步结算（被摘子树含 `activeElement` → 回落 body + 派发 blur/focusout）。`moveBefore` 不走 `removeChild`，所以「重挂不该发事件」那几条照样过。
+
+踩到的两个坑（都靠探针推翻）：
+
+1. **判据不能用「结算时元素是否还在文档里」**：`append` 搬回后元素又连上了，连通性判据判成「没丢焦点」，于是 `focus()` 永远 no-op。
+2. **不能把结算拖到「下次读」**：那样 `focusout` 会落进下一条用例的采集窗口，同一批断言从 `length 0 vs 1` 变成 `length 2 vs 1`，一样挂。
+
+余 1 条：`Don't fire focusin and then correct when moving to a tree that is made inert using style` —— 这条要求「样式造成的 inert」参与焦点判定，归下一批（与 `focus-within` 那 2 条、`focus-preserve` 的 5 条同族）。
+
+**focus 批当前：11/23**（`fire-focusin-focusout` 4/5、`focus-within` 3/5、两个 fieldset blur 各 1/1、`listed-form-element-reset` 2/6、`focus-preserve` 0/5）。
+
+### 24-7 下一批的三条线索（都已有实测证据）
+
+1. **`focus-preserve` 的 5 条是对象同一性**：失败信息里 expected 与 got 都是 `[object Object]`，实际是 `document.activeElement` 拿到裸元素、用例里的 `button` 是 `__wrapRec` 包裹后的 Proxy。与 §22-10「NodeList 身份」同一类问题，修法是**写 `activeElement` 时统一写包裹后的对象**（或 `body` 也换成包裹对象），不是在断言侧迁就。
+2. **样式/inert 造成的焦点修复**：`focus-within` 2 条、`fire-focusin-focusout` 余 1 条，要 `__focusBlocked` 参与计算样式（`inert` 属性已支持，缺的是「样式把它变 inert」）。
+3. **`attachShadow` 未实现**：`listed-form-element-reset` 4 条、`focus-preserve` 1 条。建议单独立批，别混进 focus 批。
+
+### 24-8 焦点语义落地后的全量复测（`wchunks4`，2026-12-21）
+
+`wfull4`（3663）之后代码改了四处（具名访问回退、事件双投递、`removeChild` 同步丢焦点、`form` getter），逐批探针验过后再跑一次四段全量，确认改动没有拆掉别的东西：
+
+```
+CHUNK 1  files=100 tests=842  pass=700  fail=142 script_err=21 rate=83.14%
+CHUNK 2  files=100 tests=333  pass=154  fail=179 script_err=3  rate=46.25%
+CHUNK 3  files=100 tests=507  pass=320  fail=187 script_err=17 rate=63.12%
+CHUNK 4  files=91  tests=2666 pass=2551 fail=115 script_err=6  rate=95.69%
+合计     files=391 tests=4348 pass=3725 fail=623 script_err=47 rate=85.66%
+```
+
+四段分母 842 / 333 / 507 / 2666 与 24-3 逐字一致，`tests` 合计仍 4348。
+
+逐文件对账（`wchunks3` → `wchunks4`，391 对 391 全部命中）：
+
+| 集合 | 数量 | 明细 |
+|---|---|---|
+| `DOWN` | **0** | 无 |
+| `UP` | 1 | `fire-focusin-focusout.html` 1 → **4**（+3） |
+
+即：焦点语义这一改只翻一个文件、三处断言，**零回退**。`focus` 批合计从 7/23 走到 **11/23**（`focus-within` 3/5、`fire-focusin-focusout` 4/5、两个 fieldset blur 各 1/1、`listed-form-element-reset` 2/6、`focus-preserve` 0/5）。
+
+**当前累计**：`wd2` 2868 / 65.96% → `wfull2` 3663 / 84.25% → `wchunks3` 3722 / 85.60% → **3725 / 85.66%**，共 **+857**。
+
+> 注：本轮跑完后 `__isConnectedJs` / `__focusDirty` 仍无生效调用点，是留给下一批（样式/inert 焦点修复）的接口，见 `TODO.md` §T7-W-D 第 6 条。删它们要连带重跑全量，不单独清。

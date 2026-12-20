@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E C4：WPT 跑测器
 //
 // 一句话：把 WPT 的 .html 测试文件拆出 <script>，在 fun 的 DOM 桥上跑，
@@ -659,6 +662,8 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
 
     // 扫 <script>
     var i: usize = 0;
+    // 页面脚本执行前把带 id 的元素挂到全局（window.<id> 具名访问），此时树已镜像完
+    _ = evalQuiet(ctx, "if (typeof __namedRescan === 'function') __namedRescan();", &g_err_buf);
     while (i + 7 <= html.len) {
         if (!containsIgnoreCase(html[i .. @min(i + 7, html.len)], "<script")) {
             i += 1;

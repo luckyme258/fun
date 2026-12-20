@@ -685,6 +685,9 @@ pub const Prelude =
     \\      this.children.splice(i, 1);
     \\    }
     \\    n.parentNode = null;
+    \\    // 焦点修复：普通移除让焦点丢失，同步结算（见 __dropFocusIfInside）。
+    \\    // 注意 moveBefore 不走这里（原子移动保焦点），所以「重挂不该发焦点事件」的用例不受影响。
+    \\    __dropFocusIfInside(n);
     \\    // 摘下来的节点不再留在 this.children 里，__rewrite 的 forgetTree 扫不到它，
     \\    // 它的 __p 会变成指向已释放元素的野指针（WPT moveBefore 用例就是这么崩的）。
     \\    // 规范里摘下的节点仍然活着，只是「暂无原生位置」，所以指针清 0，等重新插入时 relink 再贴。
@@ -780,6 +783,7 @@ pub const Prelude =
     \\    v = String(v);
     \\    var moOld = Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
     \\    this._attrs[k] = v;
+    \\    if (k === 'id') { __namedDrop(moOld); __namedSet(this, v); }
     \\    if (g.__moNotify) g.__moNotify(this, 'attributes', { name: k, oldValue: moOld });
     \\    if (k === 'style') { this._styleStore = {}; }
     \\    if (this.__p) __zf_setattr(this.__p, k, v); else this.__syncUp();
@@ -797,6 +801,7 @@ pub const Prelude =
     \\    var moHad = Object.prototype.hasOwnProperty.call(this._attrs, k);
     \\    var moOld = moHad ? this._attrs[k] : null;
     \\    delete this._attrs[k];
+    \\    if (k === 'id') __namedDrop(moOld);
     \\    if (moHad && g.__moNotify) g.__moNotify(this, 'attributes', { name: k, oldValue: moOld });
     \\    if (this._attrNodes) {
     \\      // 属性被移除后必须和元素脱钩（WPT：`Attribute loses its owner when removed`）
@@ -1364,6 +1369,175 @@ pub const Prelude =
     \\    }
     \\    this.insertBefore(n, ref || null);
     \\  };
+    \\  // ---- 窗口具名属性访问：带 id 的元素挂到全局（WPT 大量直接写 window.new_parent）----
+    \\  var __namedIds = {};
+    \\  function __namedSet(el, id){
+    \\    id = String(id);
+    \\    if (!id) return;
+    \\    if (Object.prototype.hasOwnProperty.call(g, id) && __namedIds[id] !== el) return;  // 内置或已被别的元素占住，不动
+    \\    try { g[id] = el; __namedIds[id] = el; } catch (e) {}
+    \\  }
+    \\  function __namedDrop(id){
+    \\    id = String(id);
+    \\    if (!id) return;
+    \\    // 只忘掉登记，不从全局上删：页面脚本可能自己 `var n1000 = ...` 了同名变量，
+    \\    // 删全局会把它一起删掉，后面的用例直接 ReferenceError（MutationObserver 一族踩过）。
+    \\    delete __namedIds[id];
+    \\  }
+    \\  function __namedRescan(root){
+    \\    var d = root || g.document;
+    \\    if (!d) return;
+    \\    var st = [d.documentElement || d], guard = 0;
+    \\    while (st.length && guard < 200000) {
+    \\      guard++;
+    \\      var n = st.pop();
+    \\      var kids = n.children || [];
+    \\      for (var i = 0; i < kids.length; i++) {
+    \\        var c = kids[i];
+    \\        if (!c) continue;
+    \\        var A = c._attrs;
+    \\        if (A) { var nid = A[c.__attrKey('id')]; if (nid) __namedSet(c, nid); }
+    \\        st.push(c);
+    \\      }
+    \\    }
+    \\  }
+    \\  // ---- 表单属主：listed form element 的 form 属性（没有表单时是 null，不是 undefined）----
+    \\  var __FORM_LISTED = { button:1, input:1, select:1, textarea:1, fieldset:1, output:1, object:1 };
+    \\  function __formOwner(el){
+    \\    var t = String(el.tagName || '').toLowerCase();
+    \\    if (!__FORM_LISTED[t]) return undefined;
+    \\    var A = el._attrs || {};
+    \\    var fid = A[el.__attrKey('form')];
+    \\    if (fid !== undefined && fid !== null && fid !== '') {
+    \\      var d = el.ownerDocument || __docOfNode(el);
+    \\      if (d && d.getElementById) {
+    \\        var f = d.getElementById(String(fid));
+    \\        if (f && String(f.tagName).toLowerCase() === 'form') return f;
+    \\      }
+    \\      return null;
+    \\    }
+    \\    var p = el.parentNode;
+    \\    while (p && p.nodeType === 1) {
+    \\      if (String(p.tagName).toLowerCase() === 'form') return p;
+    \\      p = p.parentNode;
+    \\    }
+    \\    return null;
+    \\  }
+    \\  g.__namedRescan = __namedRescan;
+    \\  Object.defineProperty(Node.prototype, 'form', {
+    \\    get: function(){ return __formOwner(this); },
+    \\    configurable: true
+    \\  });
+    \\  // ---- 焦点：activeElement / :focus / :focus-within / focus()|blur() 与 focus|blur|focusin|focusout 事件 ----
+    \\  function __docOfNode(n){
+    \\    var p = n;
+    \\    while (p && p.nodeType !== 9) p = p.parentNode;
+    \\    return p || null;
+    \\  }
+    \\  function __hasAttr(el, name){
+    \\    var A = el._attrs;
+    \\    if (!A) return false;
+    \\    return A[el.__attrKey(name)] !== undefined;
+    \\  }
+    \\  function __focusBlocked(el){
+    \\    // 粗判：disabled 的可聚焦元素、inert 祖先（含自身）不该拿到焦点
+    \\    var t = String(el.tagName).toLowerCase();
+    \\    if (__hasAttr(el, 'disabled')) {
+    \\      if (t === 'button' || t === 'input' || t === 'select' || t === 'textarea' ||
+    \\          t === 'optgroup' || t === 'option' || t === 'fieldset') return true;
+    \\    }
+    \\    var p = el;
+    \\    while (p && p.nodeType === 1) {
+    \\      if (__hasAttr(p, 'inert')) return true;
+    \\      p = p.parentNode;
+    \\    }
+    \\    return false;
+    \\  }
+    \\  function __isFocused(el){
+    \\    var d = el.ownerDocument || __docOfNode(el);
+    \\    return !!(d && d.__activeEl === el);
+    \\  }
+    \\  function __isFocusWithin(el){
+    \\    var d = el.ownerDocument || __docOfNode(el);
+    \\    if (!d || !d.__activeEl) return false;
+    \\    var p = d.__activeEl;
+    \\    while (p) { if (p === el) return true; p = p.parentNode; }
+    \\    return false;
+    \\  }
+    \\  function __fireFocus(target, type, bubbles, related){
+    \\    if (!target || typeof target.dispatchEvent !== 'function') return;
+    \\    var ev = new g.FocusEvent(type, { bubbles: !!bubbles, cancelable: false });
+    \\    ev.relatedTarget = related || null;
+    \\    target.dispatchEvent(ev);
+    \\  }
+    \\  // ---- 焦点修复（focus fixup）----
+    \\  // 摘节点时只打 __focusDirty 标记、不发事件：appendChild 式的「移动」也是先摘后插，
+    \\  // 立刻发 blur/focusout 会让「原子移动不该发焦点事件」的用例挂（fire-focusin-focusout 第 1 条）。
+    \\  // 结算放在「读」的入口：focus() 进来、:focus/:focus-within 求值、harness 每帧。
+    \\  function __isConnectedJs(n){
+    \\    var guard = 0;
+    \\    while (n && guard++ < 100000) {
+    \\      if (n.nodeType === 9) return true;
+    \\      n = n.parentNode;
+    \\    }
+    \\    return false;
+    \\  }
+    \\  function __focusFixup(d){
+    \\    if (!d || !d.__focusDirty) return;
+    \\    d.__focusDirty = false;
+    \\    var lost = d.__focusLost;
+    \\    d.__focusLost = null;
+    \\    if (!lost) return;
+    \\    if (d.__activeEl !== lost) return;        // 期间又换了焦点，交给下一次结算
+    \\    d.__activeEl = d.body;
+    \\    d.activeElement = d.body;
+    \\    __fireFocus(lost, 'blur', false, null);
+    \\    __fireFocus(lost, 'focusout', true, null);
+    \\  }
+    \\  g.__focusFixup = __focusFixup;
+    \\  // 普通移除/移动（remove / append / replace）会让焦点丢失：**在移除那一刻同步发事件**。
+    \\  // 拖到下次读再发，blur/focusout 会落进下一条用例的采集窗口（WPT 那种「注册监听→focus→断言」
+    \\  // 的写法会看到 length 2 vs 1）。moveBefore 是原子移动、不走 removeChild，所以不受影响。
+    \\  function __dropFocusIfInside(root){
+    \\    var d = root.ownerDocument || __docOfNode(root);
+    \\    if (!d) return;
+    \\    var a = d.__activeEl;
+    \\    if (!a || a === d.body) return;
+    \\    var n = a, g0 = 0;
+    \\    while (n && g0++ < 100000) {
+    \\      if (n === root) {
+    \\        d.__activeEl = d.body;
+    \\        d.activeElement = d.body;
+    \\        __fireFocus(a, 'blur', false, null);
+    \\        __fireFocus(a, 'focusout', true, null);
+    \\        return;
+    \\      }
+    \\      n = n.parentNode;
+    \\    }
+    \\  }
+    \\  Node.prototype.focus = function(){
+    \\    if (this.nodeType !== 1) return;
+    \\    var d = this.ownerDocument || __docOfNode(this);
+    \\    if (!d) return;                       // 不在任何文档里：按规范不产生焦点
+    \\    __focusFixup(d);                      // 先把脏状态结算掉，否则 prev === this 会误吞掉这次 focus
+    \\    var prev = d.__activeEl;
+    \\    if (prev === this) return;
+    \\    if (__focusBlocked(this)) return;
+    \\    if (prev && prev !== d.body) { __fireFocus(prev, 'blur', false, this); __fireFocus(prev, 'focusout', true, this); }
+    \\    d.__activeEl = this;
+    \\    d.activeElement = this;
+    \\    __fireFocus(this, 'focus', false, prev);
+    \\    __fireFocus(this, 'focusin', true, prev);
+    \\  };
+    \\  Node.prototype.blur = function(){
+    \\    if (this.nodeType !== 1) return;
+    \\    var d = this.ownerDocument || __docOfNode(this);
+    \\    if (!d || d.__activeEl !== this) return;
+    \\    d.__activeEl = d.body;
+    \\    d.activeElement = d.body;
+    \\    __fireFocus(this, 'blur', false, d.body);
+    \\    __fireFocus(this, 'focusout', true, d.body);
+    \\  };
     \\  Node.prototype.getElementsByTagNameNS = function(ns, local){
     \\    // 命名空间参数：'' 与 null 都是「无命名空间」，'*' 是通配
     \\    var any = ns === '*';
@@ -1382,30 +1556,53 @@ pub const Prelude =
     \\  // 只有一条要求：够 WPT 的 querySelector/closest/matches 用例，也够真实站点自己用。
     \\  // 语法子集：tag / * / #id / .class / [attr] / [attr=v|~=|^=|$=|*=] / :not(简单) / :scope
     \\  // 组合符：后代（空格）、子代（>）。从右往左匹配。
+    \\  // 码点 -> 字符串：0 / 代理区 / 超出 Unicode 上限一律 U+FFFD（CSS 转义规则）
+    \\  function __cpToStr(cp){
+    \\    if (cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return '\uFFFD';
+    \\    if (cp <= 0xFFFF) return String.fromCharCode(cp);
+    \\    cp -= 0x10000;
+    \\    return String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF));
+    \\  }
+    \\  // 一个空白算作转义的终止符；CRLF 按一个空白算（预处理把 CRLF 归一成一个换行）
+    \\  function __skipEscTerm(s, i){
+    \\    if (s.charAt(i) === '\r' && s.charAt(i + 1) === '\n') return i + 2;
+    \\    if (i < s.length && /[ \t\n\r\f]/.test(s.charAt(i))) return i + 1;
+    \\    return i;
+    \\  }
     \\  function cssUnescape(s){
     \\    var out = '', i = 0;
     \\    while (i < s.length) {
     \\      var c = s.charAt(i);
+    \\      if (c === '\u0000') { out += '\uFFFD'; i++; continue; }   // 原始 NUL 按替换字符处理
     \\      if (c !== '\\') { out += c; i++; continue; }
     \\      i++;
-    \\      if (i >= s.length) break;
+    \\      if (i >= s.length) { out += '\uFFFD'; break; }             // 结尾反斜杠 = 替换字符
     \\      var hex = '';
     \\      while (i < s.length && hex.length < 6 && /[0-9a-fA-F]/.test(s.charAt(i))) { hex += s.charAt(i); i++; }
     \\      if (hex) {
-    \\        if (s.charAt(i) === ' ') i++;
-    \\        var cp = parseInt(hex, 16);
-    \\        out += cp === 0 ? '\uFFFD' : String.fromCharCode(cp);
+    \\        i = __skipEscTerm(s, i);
+    \\        out += __cpToStr(parseInt(hex, 16));
     \\      } else { out += s.charAt(i); i++; }
     \\    }
     \\    return out;
     \\  }
     \\  // 读一个标识符（允许 \ 转义），返回 [标识符, 新位置]
+    \\  // 读一个标识符（允许 \ 转义），返回 [标识符, 新位置, 是否以转义开头]
     \\  function cssIdent(s, i){
     \\    var raw = '';
     \\    while (i < s.length) {
     \\      var c = s.charAt(i);
-    \\      if (c === '\\') { raw += c + s.charAt(i + 1); i += 2; continue; }
-    \\      if (/[a-zA-Z0-9_\-\u00A0-\uFFFF]/.test(c)) { raw += c; i++; continue; }
+    \\      if (c === '\\') {
+    \\        // 转义必须整段搬走（含十六进制后面那一个终止空白），否则 "\30 next" 会被切成 "0" + "next"
+    \\        var j = i + 1, hex2 = '';
+    \\        while (j < s.length && hex2.length < 6 && /[0-9a-fA-F]/.test(s.charAt(j))) { hex2 += s.charAt(j); j++; }
+    \\        if (hex2) j = __skipEscTerm(s, j);
+    \\        else if (j < s.length) j++;
+    \\        raw += s.substring(i, j);
+    \\        i = j;
+    \\        continue;
+    \\      }
+    \\      if (/[a-zA-Z0-9_\-\u0000\u00A0-\uFFFF]/.test(c)) { raw += c; i++; continue; }
     \\      break;
     \\    }
     \\    return [cssUnescape(raw), i, raw.charAt(0) === '\\'];
@@ -1745,7 +1942,9 @@ pub const Prelude =
     \\        else return false;
     \\      }
     \\      else if (nm === 'defined') { /* 本引擎里所有元素都算已定义 */ }
-    \\      else return false;  // :hover/:focus/:valid/:invalid/:placeholder-shown… 脚本侧一律判不匹配
+    \\      else if (nm === 'focus') { __focusFixup(el.ownerDocument || __docOfNode(el)); if (!__isFocused(el)) return false; }
+    \\      else if (nm === 'focus-within') { __focusFixup(el.ownerDocument || __docOfNode(el)); if (!__isFocusWithin(el)) return false; }
+    \\      else return false;  // :hover/:active/:focus-visible/:valid/:invalid… 脚本侧一律判不匹配
     \\    }
     \\    return true;
     \\  }
@@ -2093,9 +2292,13 @@ pub const Prelude =
     \\    var n = target;
     \\    while (n) {
     \\      path.push(n);
+    \\      // 到文档就停：document 是套在裸文档外面的 Proxy，裸对象与 Proxy 的 nodeType 都是 9、
+    \\      // _ls 也是同一份。按对象同一性收尾会把两者都塞进路径，同一个事件投递两次
+    \\      // （探针实测：focusin 收到 2 次，ct 分别是 #document 和 doc）。
+    \\      if (n.nodeType === 9) { path[path.length - 1] = doc; break; }
     \\      n = n.parentNode || (n === doc.body ? doc : null);
     \\    }
-    \\    if (path.length === 0 || path[path.length - 1] !== doc) path.push(doc);
+    \\    if (path.length === 0 || path[path.length - 1].nodeType !== 9) path.push(doc);
     \\    ev._path = path;
     \\    ev.target = target;
     \\    // 捕获：文档 -> target 的父
@@ -2575,6 +2778,7 @@ pub const Prelude =
     \\      if (__hk.tagName === 'BODY') { __hk._doc = doc; doc.body = __hk; doc.activeElement = __hk; }
     \\    }
     \\  }
+    \\  if (typeof __namedRescan === "function") { try { __namedRescan(doc); } catch (e) {} }
 
     \\  // React 的事件委托会顺着 ownerDocument 去找 document（listenToAllSupportedEvents 里
     \\  // `var b = 9 === a.nodeType ? a : a.ownerDocument;`），节点没这个属性就直接炸。
