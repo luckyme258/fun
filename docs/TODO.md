@@ -293,7 +293,7 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
 
 ### 已有资产（不用造）
 
-`third_party/quickjs`、`third_party/zig-quickjs-ng`（已打 0.17.1 补丁）、`element::get_placement()`、`element::css()`、
+`third_party/quickjs`（`zig-quickjs-ng` 绑定包已于 2026-12-20 剔除，改 `translate-c` 自绑）、`element::get_placement()`、`element::css()`、
 `document::create_element()`、`document::get_over_element()`、T2/T3/T4/T5/T6 全套渲染与图片解码、`zig build t7site` 探针。
 
 ### 要补的四处接线
@@ -305,7 +305,7 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
 
 ### 动作
 
-1. 用已有的 `third_party/quickjs`（或 `zig-quickjs-ng`）建 runtime/context，跑通「执行一段脚本返回数字」。
+1. 用已有的 `third_party/quickjs` 建 runtime/context，跑通「执行一段脚本返回数字」。
 2. 把 `document` / `element` 包成 JS 对象：`document.getElementById` / `querySelectorAll`（先只做 id + tag）、
    `textContent` / `innerHTML` / `getAttribute` / `setAttribute` / `appendChild` / `removeChild`。
 3. 绑定实现直接映射到 T7-D 的 7 个 C ABI 函数，**不新造一层中间树**。

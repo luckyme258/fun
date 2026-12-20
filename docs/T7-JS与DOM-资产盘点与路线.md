@@ -17,7 +17,7 @@
 | **元素树本身就是 DOM 形状** | `element::parent()`（`element.h:98`）、`element::children()`（`element.h:105`）、`el_text` 为 `element` 子类且持有完整 `m_text`（`el_text.h:10`） | 现成 | litehtml |
 | 命中测试 | `document::get_over_element()`（`document.h:312`） | 现成，未导出 | litehtml |
 | 属性读写 | `get_attr` / `set_attr`（`element.h:129/131`） | **已进 ABI** | 我们（T1/T7-D） |
-| JS 引擎 | `third_party/quickjs` + `third_party/zig-quickjs-ng`（已打 0.17.1 补丁） | 在仓库里，**未进 build.zig**（0 处引用） | QuickJS-ng |
+| JS 引擎 | `third_party/quickjs`（`zig-quickjs-ng` 绑定包已于 2026-12-20 剔除，改 `translate-c` 自绑） | 已进 `build.zig`（T7-E-0） | QuickJS-ng |
 | 字体度量 | DirectWrite（T2，11/11 断言） | 完成 | 我们 |
 | 绘制与脏区 | D3D11 + DrawList + damage（T3/T4/T6） | 完成 | 我们 |
 | 图片解码 | WIC（T5，17/17 断言） | 完成，**未接进页面绘制** | 我们 |
@@ -32,7 +32,7 @@
 
 | 缺项 | 量 | 工时 |
 |---|---|---|
-| `build.zig` 挂 quickjs / zig-quickjs-ng | 一段构建代码 | 0.5 天 |
+| `build.zig` 挂 quickjs | 一段构建代码 | 0.5 天 |
 | `src/js/bridge.zig`：JS 对象 ↔ litehtml 树（**核心工作量**） | 一个模块 | 2 周（含对账） |
 
 > **更正（2026-12-19 核实）**：**不需要影子树**。litehtml 的元素树就是 DOM 形状：`element` 有 `parent()` / `children()`，

@@ -10,7 +10,6 @@
 | litehtml | 上游 commit `646872a4`（2026-12-16） | BSD-3-Clause | Copyright (c) 2013, Yuri Kobets (tordex) | `third_party/litehtml` | 是（静态库 `litehtml`） | 否 |
 | gumbo（litehtml 自带 HTML 解析器） | 随 litehtml 固定 | Apache-2.0 | Google Inc. | `third_party/litehtml/src/gumbo` | 是 | 否 |
 | quickjs-ng | 0.18.0 | MIT | Fabrice Bellard、Charlie Gordon、Ben Noordhuis、Saúl Ibarra Corretgé | `third_party/quickjs` | 是（静态库 `quickjs`） | 否 |
-| zig-quickjs-ng | 本地绑定（参考用） | MIT | Copyright (c) 2026 Mitchell Hashimoto | `third_party/zig-quickjs-ng` | 否（未参与构建） | 否 |
 | Zig 编译器与标准库 | 0.17.1，仅构建期 | MIT | Zig contributors | 构建机 | 否 | — |
 
 许可证全文位置：
@@ -18,7 +17,6 @@
 - `third_party/litehtml/LICENSE`（BSD-3-Clause）
 - `third_party/litehtml/src/gumbo/LICENSE`（Apache-2.0）
 - `third_party/quickjs/LICENSE`（MIT）
-- `third_party/zig-quickjs-ng/LICENSE`（MIT）
 
 ## 为什么是 GPLv3 而不是 GPLv2
 
@@ -52,3 +50,6 @@ GPLv3 的义务绑定在“分发”上，不绑定在“使用”上：
 2. 更新本表的版本号 / 提交号；
 3. 新增任何第三方代码 → 在本表登记（含许可证与版权人）；
 4. 若改动了第三方源码 → 在“改过”列写清楚，并在“修改声明”里说明改了什么。
+## 变更记录
+
+- 2026-12-20：剔除 `third_party/zig-quickjs-ng`（第三方 Zig 绑定包，从未参与构建；引擎走 `translate-c` 自绑 C API）。随之上表移除该项。

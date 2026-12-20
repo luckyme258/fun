@@ -23,7 +23,7 @@
 |---|---|---|---|
 | HTML5 解析 | **gumbo**（`third_party/litehtml/src/gumbo`，0.14.1） | C / Apache-2.0 | 随 litehtml 入库的 12 个 `.c`，解析结果直接建 litehtml 元素树 |
 | JS 引擎 | **QuickJS-NG**（`third_party/quickjs`，源码已入库） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
-| QuickJS 的 Zig 构建 + 绑定脚手架 | **mitchellh/zig-quickjs-ng**（`third_party/zig-quickjs-ng`，已打 0.17.1 补丁并入库） | Zig / MIT | 提供 Zig 模块 `quickjs`（约 95% API 绑定）并自动编 quickjs-ng；保留其 LICENSE 与版权声明 |
+| QuickJS 的 Zig 绑定 | **自研**（`translate-c` 生成 `quickjs_c` 模块，见 `build.zig`） | Zig | 直接绑 C API：DOM 桥要摸 `JSValue`、`JS_SetPropertyStr` 这类底层调用，多一层封装反而碍事；不引第三方绑定包 |
 | CSS 语法 / 层叠 / 计算样式 / 选择器匹配 | **litehtml 内置**（`src/css_parser`、`css_properties`、`css_selector`、`stylesheet`、`style`） | C++ / BSD-3 | 不引 libcss；选择器匹配、继承、`var()` 均已实测可用（见 `docs/T7-SITE-真实站点体检.md`） |
 | 布局排版 | **litehtml** | C++ / BSD-3 | 现成 HTML/CSS 布局+渲染库（block/inline/flex/表格）；用 `zig c++` 编成静态库，C 接口包一层调用 |
 | Bidi 双向文本（若需跨平台） | **SheenBidi** | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
@@ -86,15 +86,15 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 - 纯 C 库（gumbo、QuickJS、SheenBidi、stb_image）：`zig build` 直接编译其 `.c`，或用 `zig cc` 产出静态库；C 接口一律经 `zig translate-c` 生成的绑定（或手写 `extern`）调用，再包一层 Zig 风格薄封装（参考 MyZig 封 D3D11 的方式）。
 - litehtml（C++）：用 `zig c++` 编成 `.lib` / `.a` 再链接，不翻译。
 - 跨语言内存归属明确：QuickJS 的 `JSValue` 必须走其 API 释放，不与 Zig allocator 混用。
-- 协议合规：`third_party/` 下保留各库的 `LICENSE`（gumbo 为 Apache-2.0，`third_party/litehtml/src/gumbo/LICENSE` 随库入库；litehtml BSD-3 在 `third_party/litehtml/LICENSE`），注明来源提交；修改过的第三方代码须标注“已修改”。目前入库的第三方代码：`third_party/quickjs`（MIT，原样保留）、`third_party/zig-quickjs-ng`（MIT，已打补丁，LICENSE 保留）、`third_party/litehtml`（BSD-3 + 内置 gumbo，来源见 `SOURCE.txt`）。**仓库里没有 Lexbor / libcss 的代码**，只有一个不进构建的 `ref/` 参考克隆。
+- 协议合规：`third_party/` 下保留各库的 `LICENSE`（gumbo 为 Apache-2.0，`third_party/litehtml/src/gumbo/LICENSE` 随库入库；litehtml BSD-3 在 `third_party/litehtml/LICENSE`），注明来源提交；修改过的第三方代码须标注“已修改”。目前入库的第三方代码：`third_party/quickjs`（MIT，原样保留）、`third_party/litehtml`（BSD-3 + 内置 gumbo，来源见 `SOURCE.txt`）；逐项清单见 `THIRD-PARTY.md`。**仓库里没有 Lexbor / libcss 的代码**，只有一个不进构建的 `ref/` 参考克隆。
 
 ### 依赖引入方式
 
 - **外部 Zig 包**默认直接引上游 URL（`build.zig.zon` 的 `.url`/`.hash`，`zig fetch --save` 自动填），不 clone 到项目、不 vendor。二期 z2d 这样引入即可（`minimum_zig_version = "0.17.0"`，与 0.17.1 兼容）。
-- **例外：QuickJS 脚手架已 vendor 进 `third_party/`**。原因：zig-quickjs-ng 最后提交 2026-01-06、面向 Zig 0.14，0.17.1 下直接引上游会编译失败（`linkLibrary`/`linkLibC`/`addIncludePath`/`addCSourceFiles` 已移除 + `@bitCast` 到 extern enum 报错）；打补丁后又不能继续跟 URL 走。处理：
-  - `third_party/zig-quickjs-ng`：上游 eb1d44c 的源码 + Zig 0.17.1 补丁 5 处（`exe.root_module.linkLibrary`、`lib.root_module.link_libc = true`、`lib.root_module.addIncludePath`、`lib.root_module.addCSourceFiles`、`Value.fromCVal`/`cval` 改 `@enumFromInt`/`@intFromEnum` 逐字段构造）；`build.zig.zon` 的 `.quickjs` 依赖改为 `.{ .path = "../quickjs" }`。实测 `ctx.eval("1+2")` 输出 3。
+- **例外：QuickJS 引擎源码已 vendor 进 `third_party/`**（只 vendor 引擎本体，不 vendor 任何 Zig 绑定包）。原因：固定 0.18.0 这一版、离线可编、构建可复现。处理：
+  - （历史）曾 vendor `mitchellh/zig-quickjs-ng` 并为 Zig 0.17.1 打过 5 处补丁；T7-E-0 起改为 `translate-c` 自绑，该目录已于 2026-12-20 剔除（它自带一份 quickjs 源码，与固定版引擎重复）。
   - `third_party/quickjs`：quickjs-ng 上游 c73f301 的源码（去除 `.git`），原样保留 + 其 `LICENSE`（MIT）。
-  - 项目 `build.zig` 用 `b.dependency`/path 方式引 `third_party/zig-quickjs-ng`，`addImport("quickjs", dep.module("quickjs"))` + `root_module.linkLibrary(dep.artifact("quickjs-ng"))`。
+  - 项目 `build.zig` 直接把 `third_party/quickjs` 的 5 个 C 文件编成静态库 `quickjs-ng`，再用 `translate-c` 生成 `quickjs_c` 模块，供 `src/js/script.zig` 以 `@import("quickjs_c")` 调用。
 - **本地自研 MyZig（`D:\codes\myzig`）**：按项目约定直接用本地文件夹 path 依赖。
 
 ### 低配机器优化重点
@@ -138,7 +138,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 1. **骨架**：`build.zig` + Win32 窗口 + D3D11 清屏渲染，跑通 Zig 调 D3D11。
 2. **文本**：DirectWrite 字形渲染 + 缓存，显示一行中文。
 3. **解析 + 布局**：litehtml（自带 gumbo 解析 HTML）→ 排版 → 经 `fun_host` 的 C 回调出绘制指令。**T7-A 已落地**：`zig build adapter` 出 `RESULT: OK`。不引 Lexbor——litehtml 的 gumbo 已经够用，多一个解析器只是多一份维护面。
-5. **脚本**：接入 QuickJS（`third_party/zig-quickjs-ng`），跑通简单 `<script>`。
+5. **脚本**：接入 QuickJS（`third_party/quickjs`），跑通简单 `<script>`。
 6. **导航**：WinHTTP 抓取 + 页面加载流程。
 
 ## 外壳层（`src/shell/`）来源
@@ -169,7 +169,6 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 │  └─ quickjs/                 # https://github.com/quickjs-ng/quickjs  commit c73f301
 ├─ third_party/                # 参与构建的第三方源码 + 各自 LICENSE
 │  ├─ quickjs/                 # quickjs-ng c73f301（MIT，原样）
-│  ├─ zig-quickjs-ng/          # 构建+绑定脚手架 eb1d44c（MIT，已打 0.17.1 补丁）
 │  └─ litehtml/                # litehtml 646872a4（BSD-3；只留 include/ + src/，来源见 SOURCE.txt）
 ├─ include/fun/canvas.h     # T1：litehtml 适配的纯 C ABI（T8 已改 include/fun/，27 个回调）
 ├─ src/
