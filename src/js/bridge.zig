@@ -196,6 +196,17 @@ pub const Prelude =
     \\        if (!op.characterData) continue;
     \\      } else if (!op.childList) continue;
     \\      if (!moMatches(sub, target)) continue;
+    \\      // attributes 记录要按规范报 localName + namespaceURI：调用点只传 key（可能是 qname），
+    \\      // 这里就地查 __attrNodes 拿真名与命名空间，避免改六个写入出口。
+    \\      var recName = kind === 'attributes' ? d.name : null;
+    \\      var recNs = null;
+    \\      if (kind === 'attributes') {
+    \\        var anAttr = target._attrNodes && target._attrNodes[recName];
+    \\        if (anAttr) {
+    \\          if (anAttr.localName) recName = anAttr.localName;
+    \\          recNs = anAttr.namespaceURI ? anAttr.namespaceURI : null;
+    \\        }
+    \\      }
     \\      sub.records.push({
     \\        type: kind,
     \\        target: target,
@@ -203,8 +214,8 @@ pub const Prelude =
     \\        removedNodes: d.removed ? d.removed.slice() : [],
     \\        previousSibling: d.prev || null,
     \\        nextSibling: d.next || null,
-    \\        attributeName: kind === 'attributes' ? d.name : null,
-    \\        attributeNamespace: null,
+    \\        attributeName: recName,
+    \\        attributeNamespace: recNs,
     \\        // 没被要求留旧值时必须给 null（WPT 直接拿它比 null）
     \\        oldValue: kind === 'attributes'
     \\          ? (op.attributeOldValue ? (d.oldValue === undefined ? null : d.oldValue) : null)
@@ -2548,33 +2559,57 @@ pub const Prelude =
     \\      this._styleProxy = null;
     \\    }
     \\  });
+    \\  // classList 的 token 规则：空串是 SyntaxError、带空白是 InvalidCharacterError，
+    \\  // 两者都必须在**写之前**抛，不能留下一条 attributes 记录（WPT 有专测「no mutation」）。
+    \\  function __classTokens(args){
+    \\    var out = [];
+    \\    for (var i = 0; i < args.length; i++) {
+    \\      var t = String(args[i]);
+    \\      if (t === '') domError('classList: the token must not be empty', 'SyntaxError');
+    \\      if (/[\t\n\f\r ]/.test(t)) domError('classList: the token must not contain whitespace', 'INVALID_CHARACTER_ERR');
+    \\      out.push(t);
+    \\    }
+    \\    return out;
+    \\  }
     \\  Object.defineProperty(Node.prototype, 'classList', {
     \\    get: function(){
     \\      var self = this;
     \\      function cur(){
     \\        var s = self._attrs['class'] || '';
-    \\        return s.split(/\s+/).filter(function(x){ return x.length > 0; });
+    \\        return s.split(/[\t\n\f\r ]+/).filter(function(x){ return x.length > 0; });
+    \\      }
+    \\      function write(list){
+    \\        var next = list.join(' ');
+    \\        var now = self._attrs['class'] || '';
+    \\        if (next === now) return;   // 没变化就不写，不留记录
+    \\        self.setAttribute('class', next);
     \\      }
     \\      return {
+    \\        get length(){ return cur().length; },
+    \\        item: function(i){ return cur()[i] || null; },
+    \\        contains: function(x){ return cur().indexOf(String(x)) >= 0; },
     \\        add: function(){
-    \\          var list = cur();
-    \\          for (var i = 0; i < arguments.length; i++) {
-    \\            if (list.indexOf(arguments[i]) < 0) list.push(arguments[i]);
+    \\          var toks = __classTokens(arguments), list = cur(), changed = false;
+    \\          for (var i = 0; i < toks.length; i++) {
+    \\            if (list.indexOf(toks[i]) < 0) { list.push(toks[i]); changed = true; }
     \\          }
-    \\          self.setAttribute('class', list.join(' '));
+    \\          if (changed) write(list);
     \\        },
     \\        remove: function(){
-    \\          var list = cur();
-    \\          for (var i = 0; i < arguments.length; i++) {
-    \\            var at = list.indexOf(arguments[i]);
-    \\            if (at >= 0) list.splice(at, 1);
+    \\          var toks = __classTokens(arguments), list = cur(), changed = false;
+    \\          for (var i = 0; i < toks.length; i++) {
+    \\            var at = list.indexOf(toks[i]);
+    \\            if (at >= 0) { list.splice(at, 1); changed = true; }
     \\          }
-    \\          self.setAttribute('class', list.join(' '));
+    \\          if (changed) write(list);
     \\        },
-    \\        contains: function(x){ return cur().indexOf(x) >= 0; },
-    \\        toggle: function(x){
-    \\          if (cur().indexOf(x) >= 0) { this.remove(x); return false; }
-    \\          this.add(x); return true;
+    \\        toggle: function(x, force){
+    \\          var t = __classTokens([x])[0], list = cur(), has = list.indexOf(t) >= 0;
+    \\          var want = (force === undefined) ? !has : !!force;
+    \\          if (want === has) return has;   // force 与现状一致：不写、不留记录
+    \\          if (want) list.push(t); else list.splice(list.indexOf(t), 1);
+    \\          write(list);
+    \\          return want;
     \\        }
     \\      };
     \\    }
@@ -2682,6 +2717,23 @@ pub const Prelude =
     \\    get: function(){ var e = this.ownerElement; return e ? e.isConnected : false; }
     \\  });
     \\  ATTR_PROTO.getAttributeNames = function(){ return this.ownerElement ? this.ownerElement.getAttributeNames() : []; };
+    \\  // Attr.value 必须是访问器：WPT 的 mutationobservers tests 用 attr.value = ... 触发记录，
+    \\  // 早先是普通数据属性，赋值既不通知也不上屏（attributes.value 两条用例整条 timeout）。
+    \\  Object.defineProperty(ATTR_PROTO, 'value', {
+    \\    get: function(){ return this._value === undefined ? '' : this._value; },
+    \\    set: function(v){
+    \\      var nv = String(v);
+    \\      var ov = this._value === undefined ? '' : this._value;
+    \\      this._value = nv;
+    \\      var el = this.ownerElement;
+    \\      if (!el) return;
+    \\      el._attrs[this.name] = nv;
+    \\      if (g.__moNotify) {
+    \\        g.__moNotify(el, 'attributes', { name: this.name, oldValue: ov });
+    \\      }
+    \\      if (el.__p) __zf_setattr(el.__p, this.name, nv); else el.__syncUp();
+    \\    }
+    \\  });
     \\  function makeAttr(ownerDoc, ns, name, value){
     \\    var fq = String(name);
     \\    var parts = fq.split(':');
