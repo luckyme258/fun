@@ -541,6 +541,17 @@ WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`
 
 ---
 
+## 调试钩子清单（长期保留）
+
+**纪律**：钩子一律长期保留，不随功能提交删除。新增钩子必须满足三条：① 默认关闭（环境变量或开关）；② 只在调试路径打日志，不进产品收益路径；③ 在本节登记。
+
+| 钩子 | 位置 | 开关 | 打出什么 | 用途 / 首次使用 |
+|---|---|---|---|---|
+| `FUN_DBG_CHILDAT` | `src/platform/litehtml_adapter.cpp`（`fun_node_element_child_at`） | 环境变量 `FUN_DBG_CHILDAT=1` | 每次调用一行：`[childat] node=0x<句柄> idx=<N>` | 定位悬垂指针 / 句柄错位。2026-12-20 靠它抓到 WPT 段错误：同一句柄 idx=0、1 成功后第三次崩，进而查出 `removeChild` 摘下的节点 `__p` 未清空 |
+| `__stats`（脚本侧计数器，不是 env） | `src/js/bridge.zig` prelude（`g.__stats`） | 自动挂载，无需开关 | `replace`（重写次数）、`replaced`（累计重写节点数）、`maxNodes` / `maxTag`（最大一次重写的规模）、`syncUp`（向上找指针次数） | 证伪"一个小改动把整棵树重建了"这类猜测；读法示例 `test/probe_t7e_hit.zig:378` |
+
+**构建期开关**（不是运行时钩子，放这儿一起查）：`-Dreact-dir`（默认 `.zig-cache/react182`）、`-Dvue-dir`（默认 `.zig-cache/vue35`）、`-Dwpt-list`（默认 `C:/Windows/TEMP/wpt_filelist.txt`）、`-Dwpt-harness`（默认 `test/wpt_harness.js`）、`-Drelease`（走 ReleaseFast）。
+
 ## 已完成（归档）
 
 - T1 适配层、T2 字体层、T3 离屏渲染、T4 DrawList、T5 图片、T6 脏矩形——全部 ✅，`zig build check` 全绿，HEAD `86d5a84`。

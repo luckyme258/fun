@@ -713,3 +713,37 @@ Range 的错法太隐蔽（范围塌缩、片段重复、多一个孩子都不�
 4. 插入前校验细化：`Node-replaceChild` / `Node-removeChild` / `Node-insertBefore` 剩余项（doctype 规则）。
 5. iframe 子文档加载：40 条 `Document-createElement-namespace` 与一批 iframe 用例全靠它。
    这是**工程能力**（子文档 + load 事件），不是 DOM 绑定细节，建议单独立项而不是混在这里刷分。
+
+---
+
+## 17. C17 之后全量复跑（2026-12-20）：64.36% → 64.57%
+
+入口、清单、用例根与 §5 完全一致（`C:\Windows\TEMP\wpt_filelist.txt` 398 行，实跑 391 个文件）。
+
+```
+SUMMARY files=391 skipped=7 tests=2374 pass=1533 fail=841 script_err=52 rate=64.57%
+```
+
+- 原文日志：`.git/wpt_c20.log`（436.2 KB，逐文件 B/F/X/R 行齐全）。
+- 与 C13（§16）对比：`tests` 2374 条不变，`pass` **1528 → 1533（+5）**，`fail` 841，
+  `script_err` 52（C13 为 64），通过率 **64.36% → 64.57%**。
+
+### 17-1 第一次复跑在第 251 个文件段错误（已修）
+
+- 崩点：`dom/nodes/moveBefore/relevant-mutations.html`，栈为 `litehtml_adapter.cpp:685`
+  （`if (!ch || ch->is_text()) continue;`）← `bridge.zig` 的 `zfChildAt` ← 跑测器 `evalQuiet("__finalize()")`。
+- 特征：**单跑该文件不崩**，与相邻文件两两组合也不崩 → 内存布局相关的静默 use-after-free，不是用例语义问题。
+- 定位手段：给 `fun_node_element_child_at` 加 `FUN_DBG_CHILDAT=1` 钩子，逐次打印 `[childat] node=0x… idx=…`；
+  带钩子重跑前 251 个文件复现崩溃，崩前三次是**同一句柄**的 idx=0 / 1 / 0（前两次成功、第三次炸）——证明元素在两次调用之间被释放。
+- 根因：`removeChild` 先 `children.splice(i,1)`，再 `__syncUp()` → `__rewrite()`；`__rewrite` 里 `forgetTree`
+  只扫**剩余**子节点，被摘节点 `__p` 仍指向已被 `__replace`（`append_children_from_string(..., replace=1)` 整段重解析）释放的元素。
+- 修法：`removeChild` 在 `n.parentNode = null` 之后补 `forgetTree(n)`（同时清 `__p` 与 `g.__byPtr` 反向表），重插时由 `relinkChildren` 重贴。提交 `54eaa0c`。
+- 验证链：修前 → 251 文件必崩；修后 → 前 251 文件跑完（`tests=1247 pass=751 fail=496 script_err=37 rate=60.22%`）；
+  全量 391 文件跑到底 → 64.57%。`zig build check` 全绿，`t7c-page` 17/17。
+
+### 17-2 仍未覆盖 / 口径更新
+
+- `dom/ranges` 的 **46.59%（41/88）仍是 C13 时点，未复跑**：没有对应的清单文件，要跑得先按 §5 规则生成再 `-Dwpt-list=`。
+- §6 与 §15 里「几何要等 T7-B 上屏」的旧口径：**T7-B 已完成**（GDI 上屏 13/13、0 px 差），
+  但 `getBoundingClientRect` 目前只对块级给真值，inline 元素矩形仍为 0（欠账记在 `docs/TODO.md`）。
+- §16.4 的排序（`CSS.escape`、活集合、NamedNodeMap、插入前校验、iframe）不受本次复跑影响，仍是下一步的按数排序。

@@ -49,7 +49,7 @@ NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、l
 
 ## 需要自己写的部分（仅剩这些）
 
-1. **胶水层（唯一自研大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（3,301 行）+ `src/js/script.zig`（页面脚本宿主：内联 `<script>` + 微任务抽干），进度见下表 T7-E。
+1. **胶水层（唯一自研大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（3,305 行）+ `src/js/script.zig`（页面脚本宿主：内联 `<script>` + 微任务抽干），进度见下表 T7-E。
 2. **浏览器逻辑**：导航、历史、标签页、窗口壳、页面加载流程。
 3. **渲染对接**：实现 litehtml 的 draw 回调 → 翻译成 D3D11 绘制调用。
 4. **事件循环整合**：Win32 消息循环 ↔ QuickJS `JS_ExecutePendingJob` ↔ 定时器。
@@ -170,12 +170,12 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 │  ├─ quickjs/                 # quickjs-ng c73f301（MIT，原样）
 │  ├─ zig-quickjs-ng/          # 构建+绑定脚手架 eb1d44c（MIT，已打 0.17.1 补丁）
 │  └─ litehtml/                # litehtml 646872a4（BSD-3；只留 include/ + src/，来源见 SOURCE.txt）
-├─ include/fun/canvas.h     # T1：litehtml 适配的纯 C ABI（T8 已改 include/fun/，32 个回调）
+├─ include/fun/canvas.h     # T1：litehtml 适配的纯 C ABI（T8 已改 include/fun/，27 个回调）
 ├─ src/
 │  ├─ platform/                # litehtml document_container 适配器（C++）
 │  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
 │  ├─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
-│  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，3,301 行）+ script.zig（页面脚本宿主：内联 script + 微任务抽干）
+│  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，3,305 行）+ script.zig（页面脚本宿主：内联 script + 微任务抽干）
 │  └─ page/                    # T7-C/T7-D：page.zig（文档 + 容器 + 滚动 + draw）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）
 ├─ test/                       # smoke_* / probe_*（T2–T7-E 各档探针：t4、t2、t5、t6、t7b、t7c_page、t7d、t7e_rect / t7e_script / t7e_mount / t7e_react / t7e_vue …）/ probe_site / fixtures（JPEG 夹具 + 生成脚本）
 └─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、T7-D 可变树验证、T7-S 真实站点体检、T7-JS与DOM 资产盘点与路线、T7-E DOM 绑定规格、壳层来源清单、TODO.md（待办工单）
