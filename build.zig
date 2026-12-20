@@ -175,6 +175,13 @@ pub fn build(b: *std.Build) void {
     const lh_incs = [_][]const u8{ "include", "include/litehtml", "src", "src/gumbo/src" };
 
     // ① litehtml 本体：C++ 核心 + gumbo 的 C 解析器，编成静态库给适配层和后续主程序共用
+    // -Dlh-perf=true 会给上游打开自带的 LITEHTML_ENABLE_PERF 埋点（perf.h），
+    // 只给诊断用；默认关，常规构建与 bench 数字不受影响。
+    const lh_perf = b.option(bool, "lh-perf", "给 litehtml 打开 LITEHTML_ENABLE_PERF（诊断用）") orelse false;
+    const lh_cpp_flags: []const []const u8 = if (lh_perf)
+        &.{ "-std=c++17", "-DLITEHTML_ENABLE_PERF" }
+    else
+        &.{"-std=c++17"};
     const litehtml_mod = b.createModule(.{
         .target = target,
         .optimize = optimize,
@@ -212,7 +219,7 @@ pub fn build(b: *std.Build) void {
             "table.cpp",               "url.cpp",           "url_path.cpp",
             "utf8_strings.cpp",        "web_color.cpp",
         },
-        .flags = &.{ "-std=c++17" },
+        .flags = lh_cpp_flags,
     });
     litehtml_mod.addCSourceFiles(.{
         .root = lh_root.path(b, "src/gumbo/src"),
@@ -929,6 +936,13 @@ pub fn build(b: *std.Build) void {
     bench_opts.addOption(u32, "width", bench_w);
     bench_opts.addOption(u32, "height", bench_h);
 
+    // 夹具生成器：bench 与解析对照实验共用一份，别让两处的测量页面各自长歪
+    const fixtures_mod = b.createModule(.{
+        .root_source_file = b.path("test/fixtures.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const bench_mod = b.createModule(.{
         .root_source_file = b.path("test/bench.zig"),
         .target = target,
@@ -936,6 +950,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "gfx", .module = gfx_mod },
             .{ .name = "page", .module = page_mod },
+            .{ .name = "fixtures", .module = fixtures_mod },
         },
     });
     bench_mod.link_libc = true;
@@ -956,4 +971,40 @@ pub fn build(b: *std.Build) void {
     const bench_run = b.addRunArtifact(bench_exe);
     bench_run.step.dependOn(b.getInstallStep());
     b.step("bench", "T10：性能仪表（canvas/parse/layout/script/draw/raster 六段 + JSON）").dependOn(&bench_run.step);
+
+    // ------------------------------------------------------------------
+    // 解析阶段对照实验：A=纯 gumbo，B=createFromString，一次性诊断不进 check
+    // ------------------------------------------------------------------
+    const parse_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_parse.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "page", .module = page_mod },
+            .{ .name = "fixtures", .module = fixtures_mod },
+        },
+    });
+    parse_mod.link_libc = true;
+    parse_mod.link_libcpp = true;
+    parse_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| parse_mod.addSystemIncludePath(lh_root.path(b, p));
+    parse_mod.addCSourceFiles(.{
+        .root = b.path("test"),
+        .files = &.{"gumbo_probe.cpp"},
+        .flags = &.{ "-std=c++17", "-Ithird_party/litehtml/src/gumbo/src" },
+    });
+    parse_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    parse_mod.linkLibrary(qjs_lib);
+    parse_mod.linkLibrary(litehtml_lib);
+
+    const parse_exe = b.addExecutable(.{ .name = "parse_split", .root_module = parse_mod });
+    b.installArtifact(parse_exe);
+    const parse_run = b.addRunArtifact(parse_exe);
+    parse_run.step.dependOn(b.getInstallStep());
+    b.step("parse-split", "诊断：拆开 parse 段（纯 gumbo vs createFromString），一次性实验").dependOn(&parse_run.step);
 }

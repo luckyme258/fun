@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const fixtures = @import("fixtures");
 const gfx = @import("gfx");
 const page = @import("page");
 const opts = @import("bench_opts");
@@ -98,66 +99,6 @@ const PageResult = struct {
     load_ok: bool = false,
     err: []const u8 = "",
 };
-
-// ---------------------------------------------------------------------------
-// 固定负载集：合成页按字节目标撑到 S/M/L（对齐 T7-D 整页重建的 2.8/11.5/41.9 KB），
-// 另加一页脚本负载，单独把 QuickJS 那一段打出来。
-// ---------------------------------------------------------------------------
-
-const Workload = struct {
-    name: []const u8,
-    target: usize,
-    script: bool,
-};
-
-const workloads = [_]Workload{
-    .{ .name = "s", .target = 2_800, .script = false },
-    .{ .name = "m", .target = 11_500, .script = false },
-    .{ .name = "l", .target = 41_900, .script = false },
-    .{ .name = "script", .target = 4_200, .script = true },
-};
-
-fn buildPage(target: usize, with_script: bool) ![]const u8 {
-    var b = std.Io.Writer.Allocating.init(std.heap.page_allocator);
-    const w = &b.writer;
-
-    try w.writeAll("<html><head><meta charset=\"utf-8\"><title>fun bench</title>");
-    try w.writeAll(
-        \\<style>
-        \\  body { margin: 0; padding: 16px; font-family: Segoe UI; font-size: 16px; color: #1A1A1A; }
-        \\  h1 { font-size: 26px; color: #23395B; margin: 0 0 12px 0; }
-        \\  .card { border: 1px solid #C9CED8; background: #F4F6FA; padding: 10px; margin: 8px 0; }
-        \\  .k { color: #7A4E00; font-weight: bold; }
-        \\  .row { padding: 4px 0; border-bottom: 1px solid #E1E5EC; }
-        \\  table { border-collapse: collapse; }
-        \\  td { border: 1px solid #C9CED8; padding: 4px 8px; }
-        \\</style></head><body>
-        \\<h1>fun 性能夹具</h1>
-        \\
-    );
-
-    var i: usize = 0;
-    while (b.written().len < target and i < 20_000) : (i += 1) {
-        if (i % 8 == 0) {
-            try w.print(
-                "<div class=\"card row\"><span class=\"k\">块 {d}</span> 这一块带表格，让布局有分层：</div>" ++
-                    "<table><tr><td>列 A</td><td>列 B</td><td>列 C</td></tr><tr><td>{d}</td><td>{d}</td><td>{d}</td></tr></table>\n",
-                .{ i, i, i * 3, i * 7 },
-            );
-        } else {
-            try w.print(
-                "<div class=\"card row\"><span class=\"k\">行 {d}</span> 一段用于测量的正文，混入 <b>粗体</b> 与 <i>斜体</i>，以及一个 <a href=\"#x{d}\">锚点</a>，模拟真实段落节奏。</div>\n",
-                .{ i, i },
-            );
-        }
-    }
-
-    if (with_script) {
-        try w.writeAll("<script>var s = 0; for (var i = 0; i < 20000; i++) { s += i; } window.__bench = s;</script>\n");
-    }
-    try w.writeAll("</body></html>\n");
-    return b.written();
-}
 
 // ---------------------------------------------------------------------------
 // libc 文件读取：Zig 0.17 顶层 std.fs 已没有 cwd()/readFileAlloc（见 probe_t7e_react.zig）
@@ -285,7 +226,7 @@ pub fn main() !void {
         @tagName(builtin.mode), run_count, viewport_w, viewport_h, r.driver_type, commit,
     });
 
-    var results: [workloads.len + 1]PageResult = undefined;
+    var results: [fixtures.fixtures.len + 1]PageResult = undefined;
     var n_results: usize = 0;
 
     var file_buf: [4 * 1024 * 1024]u8 = undefined;
@@ -300,13 +241,13 @@ pub fn main() !void {
     const t_all = nowNs();
 
     var wi: usize = 0;
-    while (wi <= workloads.len) : (wi += 1) {
+    while (wi <= fixtures.fixtures.len) : (wi += 1) {
         var res: PageResult = undefined;
         var html: []const u8 = undefined;
 
-        if (wi < workloads.len) {
-            const wl = workloads[wi];
-            html = try buildPage(wl.target, wl.script);
+        if (wi < fixtures.fixtures.len) {
+            const wl = fixtures.fixtures[wi];
+            html = try fixtures.buildPage(wl.target, wl.script);
             res = .{ .name = wl.name, .bytes = html.len, .height = 0, .shapes = 0 };
         } else {
             if (external == null) break;

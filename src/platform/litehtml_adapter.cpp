@@ -12,6 +12,7 @@
 
 #include <litehtml.h>
 // 命中测试要调 render_item::get_element_by_point，litehtml.h 里只有前置声明
+#include <litehtml/perf.h>
 #include <litehtml/render_item.h>
 
 #include <cmath>
@@ -23,6 +24,39 @@
 #include <vector>
 
 using namespace litehtml;
+// ---------------------------------------------------------------------------
+// 调试计数器（长期保留）：默认只累加，不打印、不进产品收益路径。
+// 用途：判断 createFromString 的耗时是否被容器回调吃掉；probe_parse 读。
+// ---------------------------------------------------------------------------
+namespace
+{
+    long g_calls_create_font = 0;
+    long g_calls_create_element = 0;
+}
+
+extern "C" void fun_dbg_reset_calls()
+{
+    g_calls_create_font = 0;
+    g_calls_create_element = 0;
+}
+
+extern "C" void fun_dbg_perf_start()
+{
+    litehtml::perf::instance().reset();
+    litehtml::perf::instance().start();
+}
+
+extern "C" void fun_dbg_perf_print()
+{
+    litehtml::perf::instance().stop();
+    litehtml::perf::instance().print_all();
+}
+
+extern "C" void fun_dbg_print_calls()
+{
+    std::fprintf(stderr, "[calls] create_font=%ld create_element=%ld\n",
+                 g_calls_create_font, g_calls_create_element);
+}
 
 namespace
 {
@@ -89,6 +123,7 @@ class zig_canvas final : public litehtml::document_container
     litehtml::uint_ptr create_font(const litehtml::font_description& descr, const litehtml::document*,
                                    litehtml::font_metrics* fm) override
     {
+        ++g_calls_create_font;
         if (!m_host.create_font) return 0;
 
         fun_font_desc d;
@@ -409,6 +444,7 @@ class zig_canvas final : public litehtml::document_container
     litehtml::element::ptr create_element(const char* tag_name, const litehtml::string_map& attributes,
                                           const std::shared_ptr<litehtml::document>&) override
     {
+        ++g_calls_create_element;
         if (!m_host.create_element) return nullptr;
 
         std::vector<const char*> keys;
