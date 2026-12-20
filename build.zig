@@ -928,6 +928,38 @@ pub fn build(b: *std.Build) void {
 
     const probe7eevent_run = b.addRunArtifact(probe7eevent);
     b.step("t7e-event", "T7-E C2：命中测试 + 事件派发（React onClick + useState）").dependOn(&probe7eevent_run.step);
+    // --- T7-F-A：iframe 子文档探针 ---
+    const probe7eiframe_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t7e_iframe.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "quickjs_c", .module = qjs_c_mod },
+            .{ .name = "bridge", .module = bridge_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe7eiframe_mod.link_libc = true;
+    probe7eiframe_mod.link_libcpp = true;
+    probe7eiframe_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p2| probe7eiframe_mod.addSystemIncludePath(lh_root.path(b, p2));
+    probe7eiframe_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe7eiframe_mod.linkLibrary(litehtml_lib);
+    probe7eiframe_mod.linkLibrary(qjs_lib);
+
+    const probe7eiframe = b.addExecutable(.{
+        .name = "probe_t7e_iframe",
+        .root_module = probe7eiframe_mod,
+    });
+    probe7eiframe.stack_size = 16 * 1024 * 1024;
+
+    const probe7eiframe_run = b.addRunArtifact(probe7eiframe);
+    b.step("t7e-iframe", "T7-F-A：iframe 子文档（contentDocument/contentWindow/load）").dependOn(&probe7eiframe_run.step);
+    check_step.dependOn(&probe7eiframe_run.step);
 
     // --- T7-E C12：Range 诊断探针 ---
     const probe7erange_mod = b.createModule(.{

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 luckyme258
+﻿// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // JS 世界与 C++ 树之间的桥（T7-E A/B 级）
@@ -1556,6 +1556,23 @@ pub const Prelude =
     \\      if (arr[i].fn === fn && arr[i].cap === cap) { arr.splice(i, 1); return; }
     \\    }
     \\  };
+
+    \\  // ---- on* 事件属性（T7-F 引入）----
+    \\  // 只挂事件表里最常见的这些。不做「任意 onxxx」是因为 Node 上没有统一的属性拦截口，
+    \\  // 逐个 defineProperty 更可控，也方便以后单独给某个类型加语义（如 load 只触发一次）。
+    \\  (function(){
+    \\    var types = ["load", "error", "abort", "unload", "beforeunload", "message",
+    \\                 "readystatechange", "scroll", "resize", "focus", "blur", "hashchange"];
+    \\    for (var i = 0; i < types.length; i++) {
+    \\      (function(t){
+    \\        Object.defineProperty(Node.prototype, "on" + t, {
+    \\          configurable: true,
+    \\          get: function(){ return (this.__on && this.__on[t]) || null; },
+    \\          set: function(v){ if (!this.__on) this.__on = {}; this.__on[t] = v; }
+    \\        });
+    \\      })(types[i]);
+    \\    }
+    \\  })();
     \\  function FunEvent(type, init){
     \\    init = init || {};
     \\    this.type = String(type);
@@ -1635,6 +1652,19 @@ pub const Prelude =
     \\  defEventIface('PointerEvent', EvMouse);
     \\  defEventIface('TouchEvent', EvUI);
     \\  function fireAll(target, ev, capture){
+    \\    if (!target) return;
+    \\    // on* 属性（`el.onload = fn`）：DOM 口径是在 target 上按冒泡相位调用，
+    \\    // 且**先于** addEventListener 的监听器（WPT 只要求能收到，顺序细节后补）。
+    \\    // 没有这条，iframe 的 onload 永远不响——T7-F 卡在这上面。
+    \\    if (!capture && target.__on) {
+    \\      var __h = target.__on[ev.type];
+    \\      if (typeof __h === "function") {
+    \\        ev.currentTarget = target;
+    \\        try { __h.call(target, ev); }
+    \\        catch (e) { g.__logs.push("on" + ev.type + ": " + e); }
+    \\        if (ev._stopNow) return;
+    \\      }
+    \\    }
     \\    var arr = target && target._ls && target._ls[ev.type];
     \\    if (!arr) return;
     \\    for (var i = 0; i < arr.length; i++) {
@@ -1918,7 +1948,7 @@ pub const Prelude =
     \\    d.head = new Node('head', false, '');
     \\    d.documentElement = new Node('html', false, '');
     \\    d.children = [d.documentElement];
-    \\    d.createElement = function(t){ var n = new Node(t, false, ''); n._doc = d; n._ns = __docElemNs(d); return n; };
+    \\    d.createElement = function(t){ var n = (g.HTMLIFrameElement && String(t).toLowerCase() === 'iframe') ? g.HTMLIFrameElement() : new Node(t, false, ''); n._doc = d; n._ns = __docElemNs(d); return n; };
     \\    d.createElementNS = function(ns, t){
     \\      var s = String(t), parts = s.split(':');
     \\      var local = parts.length > 1 ? parts[1] : s;
@@ -2722,8 +2752,115 @@ pub const Prelude =
     \\  g.HTMLHeadElement = Node;
     \\  g.HTMLBodyElement = Node;
     \\  g.SVGElement = Node;
-    \\  g.HTMLIFrameElement = function HTMLIFrameElement(){ return new Node('iframe', false, ''); };
+    \\  // ---- T7-F-A：iframe 子文档（DOM / 事件层）----
+    \\  // 本阶段的边界（见 docs/TODO.md 的 T7-F 节）：
+    \\  //   · 子文档 DOM 由 JS 侧分词器（parseHTML）建，**不经 litehtml 排版**；
+    \\  //   · 所以子文档不上屏、几何全 0，contentWindow 只是最小对象（document / frameElement / 父链）；
+    \\  //   · 真上屏等 T7-F-B：第二个 litehtml::document + DrawList 裁到 iframe 盒子里画。
+    \\  // 这么切的理由：能吃真 HTML 的解析器只有 litehtml，且必须挂在真树上有 __p 才生效；
+    \\  // 借真容器会让每个 iframe 在真树里多一层 display:none 子树，搬走时还得整树 forgetTree，
+    \\  // 代价比这一版高一个量级，收益（子文档也排版）要等真上屏那一步才兑现。
+    \\  g.HTMLIFrameElement = function HTMLIFrameElement(){
+    \\    var n = new Node('iframe', false, '');
+    \\    n.__frameDoc = null;
+    \\    n.__frameWin = null;
+    \\    return n;
+    \\  };
     \\  g.HTMLIFrameElement.prototype = Node.prototype;
+    \\  // 页面里解析出来的 <iframe> 不是 createElement 建的，所以访问器挂在 Node.prototype 上
+    \\  // 按标签判；非 iframe 读到 undefined（等价于「没这个属性」）。
+    \\  Object.defineProperty(Node.prototype, 'contentDocument', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      if (!this.tagName || String(this.tagName).toLowerCase() !== 'iframe') return undefined;
+    \\      return this.__frameDoc || null;
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'contentWindow', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      if (!this.tagName || String(this.tagName).toLowerCase() !== 'iframe') return undefined;
+    \\      return this.__frameWin || null;
+    \\    }
+    \\  });
+    \\  function __makeFrameWindow(sub, node){
+    \\    var w = {
+    \\      document: sub,
+    \\      frameElement: node,
+    \\      name: '',
+    \\      closed: false,
+    \\      length: 0,
+    \\      addEventListener: function(t, fn, o){ sub.addEventListener(t, fn, o); },
+    \\      removeEventListener: function(t, fn, o){ sub.removeEventListener(t, fn, o); },
+    \\      dispatchEvent: function(ev){ return sub.dispatchEvent(ev); }
+    \\    };
+    \\    w.window = w;
+    \\    w.self = w;
+    \\    w.parent = g;
+    \\    w.top = g;
+    \\    return w;
+    \\  }
+    \\  // 把 <html>/<head>/<body> 拆开搬到子文档骨架上；散内容按解析器口径落进 body。
+    \\  function __adoptFrameTree(sub, box){
+    \\    var head = sub.head, body = sub.body;
+    \\    var kids = box.children.slice();
+    \\    for (var i = 0; i < kids.length; i++) {
+    \\      var n = kids[i];
+    \\      var tn = (n.nodeType === 1 && n.tagName) ? String(n.tagName).toLowerCase() : '';
+    \\      if (tn === 'html') {
+    \\        var inner = n.children.slice();
+    \\        for (var j = 0; j < inner.length; j++) {
+    \\          var c = inner[j];
+    \\          var ct = (c.nodeType === 1 && c.tagName) ? String(c.tagName).toLowerCase() : '';
+    \\          if (ct === 'head') { while (c.children.length) head.appendChild(c.children[0]); }
+    \\          else if (ct === 'body') { while (c.children.length) body.appendChild(c.children[0]); }
+    \\          else { body.appendChild(c); }
+    \\        }
+    \\      } else if (n.nodeType === 3 && !String(n.data === undefined ? "" : n.data).replace(/\s+/g, "")) {
+    \\        continue;   // <html> 之外的空白文本直接丢（真解析器也不会留）
+    \\      } else {
+    \\        body.appendChild(n);
+    \\      }
+    \\    }
+    \\  }
+    \\  function __frameLoadEvent(node){
+    \\    var ev = Object.create(g.Event.prototype);
+    \\    ev.type = 'load';
+    \\    ev.bubbles = false;
+    \\    ev.cancelable = false;
+    \\    ev.target = node;
+    \\    ev.currentTarget = node;
+    \\    ev.eventPhase = 2;
+    \\    ev.defaultPrevented = false;
+    \\    ev.isTrusted = false;
+    \\    ev._stopNow = false;
+    \\    fireAll(node, ev, false);
+    \\  }
+    \\  // 宿主（Zig）拿到 src 内容后调它；probe 直接调。返回子文档，参数不对返回 null。
+    \\  // load 按 DOM 口径异步发，且只在这一帧真的入文档后才发（没入文档就排队重来）。
+    \\  g.__frameLoad = function(node, html, url){
+    \\    if (!node || node.nodeType !== 1) return null;
+    \\    var sub = newDocument();
+    \\    sub.URL = url || 'about:blank';
+    \\    sub.documentURI = sub.URL;
+    \\    sub.contentType = 'text/html';
+    \\    sub.readyState = 'loading';
+    \\    var box = (node._doc || doc).createElement("div");
+    \\    box.innerHTML = html === undefined || html === null ? "" : String(html);
+    \\    __adoptFrameTree(sub, box);
+    \\    node.__frameDoc = sub;
+    \\    node.__frameWin = __makeFrameWindow(sub, node);
+    \\    sub.defaultView = node.__frameWin;
+    \\    sub.readyState = 'complete';
+    \\    var tries = 0;
+    \\    var fire = function(){
+    \\      if (!node.isConnected && tries++ < 32) { setTimeout(fire, 0); return; }
+    \\      if (g.__stats) g.__stats.frameLoad = (g.__stats.frameLoad || 0) + 1;
+    \\      __frameLoadEvent(node);
+    \\    };
+    \\    setTimeout(fire, 0);
+    \\    return sub;
+    \\  };
     \\  // `new Document()` 造的是**空 XML 文档**（没有 documentElement），
     \\  // 不能指到主文档上，否则 lookupNamespaceURI 会借到页面的 <html>。
     \\  g.Document = function Document(){

@@ -1,4 +1,4 @@
-﻿# 待办 / 工单
+# 待办 / 工单
 
 状态取值：`待开工` · `进行中` · `阻塞` · `待复验` · `已完成`
 最后更新：2026-12-20
@@ -14,7 +14,7 @@
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
 | T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.57%** = 2374 / 1533 过 / 841 失败，2026-12-20 在 C17 之后全量复跑，较 C13 的 1528 多 5 条；`dom/ranges` 46.59% 仍是 C13 时点未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；仍缺 iframe load、真实定时器、超时机制） | T7-E |
-| T7-F | iframe / 子文档加载（多文档模型 + load 事件） | P1 | 待开工（挡住 WPT 40 条 `Document-createElement-namespace` 与一批 iframe 用例） | T7-E |
+| T7-F | iframe / 子文档加载（多文档模型 + load 事件） | P1 | **T7-F-A 已完成（2026-12-20）**：`contentDocument` / `contentWindow` / `load` 三条通，`t7e-iframe` A1–A22 全过，check exit=0；子文档暂不上屏，T7-F-B 待开工（挡住 WPT 40 条 `Document-createElement-namespace` 与一批 iframe 用例） | T7-E |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**36 文件 595 行；代码 26 文件 517 行 / 41 个符号**，见本节复测） | P2 | 已完成（2026-12-20，两刀） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 已完成（结论：`-Drelease` = ReleaseSmall；新增 `-Dfast` = ReleaseFast，性能口径） | — |
 | T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |
@@ -375,7 +375,7 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
 
 ## T7-F　iframe / 子文档加载（多文档模型）
 
-**状态**：待开工　**优先级**：P1　**前置**：T7-E
+**状态**：T7-F-A **已完成（2026-12-20）**，T7-F-B（子文档真上屏）待开工　**优先级**：P1　**前置**：T7-E
 
 ### 为什么单独立项
 
@@ -398,6 +398,56 @@ WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`
 
 - 跨域隔离、`postMessage`、`sandbox` 属性、嵌套 iframe 的层叠上下文。
 - 真网络加载（网络层仍是 T7-B/T7-C 之后的事）。
+
+### 落地记录（T7-F-A，2026-12-20）
+
+**做了什么**（全在 `src/js/bridge.zig` 的 prelude 里；没动 C ABI，没动 Zig 侧代码）：
+
+1. **`on*` 事件属性**（前提项，原来只有 `addEventListener`）：
+   - `fireAll` 里加一段：冒泡相位先取 `target.__on[ev.type]` 调，再走监听器数组，`__stopNow` 照样能截住后面的监听器。
+   - `Node.prototype` 上挂 12 个访问器：`onload` / `onerror` / `onabort` / `onunload` / `onbeforeunload` / `onmessage` /
+     `onreadystatechange` / `onscroll` / `onresize` / `onfocus` / `onblur` / `onhashchange`。
+     没做「任意 `onxxx`」是因为 Node 上没有统一的属性拦截口，逐个 `defineProperty` 更可控。
+2. **`contentDocument` / `contentWindow`**：挂在 `Node.prototype` 上按 `tagName === 'iframe'` 判，非 iframe 读到 `undefined`。
+   不做成实例独有属性，是因为**页面里解析出来的** `<iframe>` 是 litehtml 镜像节点，不走 `createElement`，拿不到 per-instance 访问器。
+3. **`createElement('iframe')` 走接口工厂**：`newDocument()` 里的 `createElement` 对 iframe 返回带子文档槽的实例，其余标签仍是裸 `Node`。
+4. **`g.__frameLoad(iframe, html, url)`**：宿主拿到 `src` 内容后调它（本版探针直接调），做四件事——
+   建子文档骨架（`newDocument()`，`contentType='text/html'`，`URL`/`documentURI` 用传入 url）、用 `parseHTML` 把 HTML 建进一个游离 `div`、
+   按 `<html>/<head>/<body>` 拆开搬到子文档骨架上、挂回 `contentDocument`/`contentWindow` 并**异步**派 `load`。
+5. **`load` 两条纪律**：不同步发（`setTimeout` 走微任务排队）；这一帧还没入文档就排队重来（最多 32 轮），入文档后才发。
+   `g.__stats.frameLoad` 记次数。
+
+**为什么子文档用 JS 分词器而不是 litehtml**：能吃真 HTML 的解析器只有 litehtml，它只对挂在真树上、有 `__p` 的元素生效。
+借一个 `display:none` 真容器去解析，意味着每个 iframe 在真树里多一层子树、搬走时还要整树 `forgetTree` 加反复 `__syncUp` 重写，
+代价比这一版高一个量级；而它换来的「子文档也排版」要等 T7-F-B 子文档真上屏才兑现。所以这一步先用 `parseHTML`，上屏整体留给 T7-F-B。
+
+**踩坑（记下来省下一次）**：给 `fireAll` 加 `on*` 派发时，替换锚点把函数头 `function fireAll(target, ev, capture){` 一起吃掉；
+症状是 `Script.init` 返回 false，探针只报 `error: BridgeFailed`，**看不出是哪一行**。
+定位手段：写两行 python 把 prelude 从 Zig 多行字符串里剥出来（每行去 `\\` 前缀）落成 `.js`，`node --check` 一次就指到具体行。
+**这条以后常备**：prelude 改动先过 `node --check`，再花几十秒编译。
+
+**实测（2026-12-20，本机 AMD A4-5300 / 7.19 GB）**：
+
+| 项 | 结果 |
+| --- | --- |
+| `zig build t7e-iframe` | PASS，A1–A22 全过 |
+| 其中 A17/A21（未入文档不发 load、入文档后补发） | 计数 0 → 1，排队重试生效 |
+| 其中 A16（父文档隔离） | 父文档 `p=1 span=0`，子内容没漏进父文档 |
+| 边界作证（子文档不上屏） | 排版后 `draw_text` 只有父页面 3 条，`hello frame` 不在 DrawList |
+| `zig build check` | exit=0（86 s，含新挂的 `t7e-iframe`） |
+| `t7e-dom` / `t7e-react` / `t7e-vue` / `t7e-range` | 全 exit=0（`fireAll` 改动没伤到框架哨兵） |
+
+**已知限制（明写的，不是 bug）**：
+
+- 子文档不上屏：几何全 0；`contentWindow` 只是最小对象（`document` / `frameElement` / `parent` / `top` / 事件三件套），没有独立 realm、没有 `postMessage`。
+- `instanceof HTMLIFrameElement` 仍不区分标签（所有 `HTML*Element.prototype` 都指 `Node.prototype`，T7-E 遗留）。
+- 嵌套 iframe 没探针（同一套代码理论上能用）。
+- 一次 `__frameLoad` 重建整个子文档，不做增量导航（本阶段没有导航语义）。
+
+### 下一步：T7-F-B（子文档真上屏）
+
+要动 litehtml 侧而不是 JS 侧：给每个 iframe 建**第二个 `fun_doc`**，把它的 DrawList 按 iframe 的盒子裁剪后叠进父页面 DrawList。
+需要新增 ABI（子文档渲染 + 裁剪），或者复用 `fun_node_placement` 拿盒子自己裁。**未排期，未开工。**
 
 ### 验收
 
