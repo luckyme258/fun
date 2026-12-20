@@ -492,7 +492,7 @@ WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`
 ### 验收
 
 - `zig build t7e-dom` / `t7e-react` / `t7e-vue` / `t7e-range` 全绿，`zig build check` exit=0。
-  （注：`34/34` 是 T7-D 可变树探针的**断言条数**，不是 check 的 step 数；check 现在挂 15 个 step。）
+  （注：`34/34` 是 T7-D 可变树探针的**断言条数**，不是 check 的 step 数；check 现在挂 16 个 step。）
 - WPT `Document-createElement-namespace` 从 11/51 提到 ≥45/51（剩下的是 SVG/MathML 文件 MIME 的限制）。
 - 新探针 `t7e-iframe`：父子文档各建一棵树，父改子、子改父都能出字对账。**（只做到「各建一棵树 + 边界作证」；
   「父改子、子改父出字对账」没做，转 **T7-F-C**）**
@@ -989,6 +989,9 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 | `FUN_DBG_CHILDAT` | `src/platform/litehtml_adapter.cpp`（`fun_node_element_child_at`） | 环境变量 `FUN_DBG_CHILDAT=1` | 每次调用一行：`[childat] node=0x<句柄> idx=<N>` | 定位悬垂指针 / 句柄错位。2026-12-20 靠它抓到 WPT 段错误：同一句柄 idx=0、1 成功后第三次崩，进而查出 `removeChild` 摘下的节点 `__p` 未清空 |
 | `FUN_DBG_IMG` | `src/page/host.zig`（`cbLoadImage`） | 环境变量 `FUN_DBG_IMG=1` | 每张图一行：`[img] OK   <文档><src> · <字节> B · 抓 <ms> · 解 <ms> · 纹理 <w>x<h>（固有 <w>x<h>）`，或 `[img] SKIP ... · <原因>` | 分清「litehtml 没来要这张图」和「来了但被闸门/解码挡下」。T16 装好，排查真站图片缺失用 |
 | `FUN_DBG_CSS` | `src/page/host.zig`（`cbImportCss`） | 环境变量 `FUN_DBG_CSS=1` | 每次 `import_css` 一行：`[css] href=<原样> base=<上级 base> → ok <字节>`，或 `→ 跳过（<原因>）`，或 `→ 装不下（<需要> ≥ <缓冲>）` | 分清「litehtml 根本没来要这张表」和「来了但我们没给」。T15 装好但**尚未真正启用**（离线探针用假抓取器的 `lastUrl()` 就能对上请求），留给真站排查用 |
+| `FUN_CSS_URL` | `test/probe_css.zig`（`pickEnv`，第 262 行） | 环境变量给一个 URL | 拿它替代内置离线抓取器：直接抓这个 URL 的 CSS | T15 对账用：喂真 URL 看 `import_css` 走没走通；不设则退回内置夹具 |
+| `FUN_IMG_URL` | `test/probe_images.zig`（`pickEnv`，第 558 行） | 环境变量给一个 URL | 拿它替代内置夹具图 | T16 真站图片排查：确认宿主三回调在真 URL 上能走通 |
+| `FUN_NET_URL` | `test/probe_net.zig`（第 49 行，直接问内核） | 环境变量给一个 URL | 抓它并打印状态码 / 长度 / 头 | T13 网络层：`net` step 可喂真站；不设则用内置夹具 |
 | `__stats`（脚本侧计数器，不是 env） | `src/js/bridge.zig` prelude（`g.__stats`） | 自动挂载，无需开关 | `replace`（重写次数）、`replaced`（累计重写节点数）、`maxNodes` / `maxTag`（最大一次重写的规模）、`syncUp`（向上找指针次数） | 证伪"一个小改动把整棵树重建了"这类猜测；读法示例 `test/probe_t7e_hit.zig:378` |
 | `fun_dbg_style_stats` / `fun_dbg_sizeof_css_properties` / `fun_dbg_sizeof_element` | `src/platform/litehtml_adapter.cpp` | 无 env 开关，只由 `test/bench_res.zig` 调用 | 每次取样返回：节点数、去重样式对象数、样式字节数；另两个返回 `sizeof(css_properties)=4360`、`sizeof(element)=192` | P1 拆解：量出「每元素 8 KB 样式、1.9 对象/元素、objKB 恒等于 sizeof」，结论见 `docs/P1-样式拆解实测.md` |
 
@@ -996,7 +999,7 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 ## 已完成（归档）
 
-已完成的实施记录（T1–T6、改名与产品名决策、T7-E 早期档位、T3/T4/T5/T6 收尾等）整体搬到 **`docs/TODO-归档.md`**（362 行，原样搬运）。
+已完成的实施记录（T1–T6、改名与产品名决策、T7-E 早期档位、T3/T4/T5/T6 收尾等）整体搬到 **`docs/TODO-归档.md`**（369 行，原样搬运）。
 
 要看“当时是怎么做成的”去那份；要判断“现在到哪了”只看本文件顶部的状态总览与下面各节。
 

@@ -49,7 +49,7 @@ NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、l
 
 ## 需要自己写的部分（仅剩这些）
 
-1. **胶水层（唯一自研大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（3,445 行）+ `src/js/script.zig`（页面脚本宿主：内联 `<script>` + 微任务抽干），进度见下表 T7-E。
+1. **胶水层（唯一自研大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（3,446 行）+ `src/js/script.zig`（页面脚本宿主：内联 `<script>` + 微任务抽干），进度见下表 T7-E。
 2. **浏览器逻辑**：导航、历史、标签页、窗口壳、页面加载流程。
 3. **渲染对接**：实现 litehtml 的 draw 回调 → 翻译成 D3D11 绘制调用。
 4. **事件循环整合**：Win32 消息循环 ↔ QuickJS `JS_ExecutePendingJob` ↔ 定时器。
@@ -131,7 +131,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T15 | 外链 CSS（`<link rel=stylesheet>` + `@import` + 硬限） | ✅ 完成：`zig build css` PASS（相对/绝对 URL 解析、`@import` 递归、字节上限、失败不阻塞主文档）；钩子 `FUN_DBG_CSS` 打每次 `import_css` 的去向。`docs/TODO.md` §T15 |
 | T16 | 图片管线（内存解码 + 解码即缩放 + LRU + 宿主三个回调） | ✅ 完成：弃 WIC 内存流，改 `src/gfx/imgdec.zig` + `third_party/stb`（按 myzig 做法：内存解码、解码即缩放），`zig build images` 14/14 PASS；`src/page/images.zig` 做 LRU 纹理槽；宿主 `load_image`/`get_image_size`/`draw_image` 全接上，钩子 `FUN_DBG_IMG`。**T16-B**（大图解码代价进资源仪表）是工单，未开工 |
 
-跑法：`zig build check`（一把梭，**15 个 step**：外壳层单测 10/10 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK` + `net` 单测 + `url` 单测 + T7-D 可变树 34/34 + `css` + `images` + `t7e-rect` + `t7e-script` + `t7e-iframe` + `frames`；**不含脏矩形单测**——那条只在 `zig build test` 里；本机实测约 86 秒）。
+跑法：`zig build check`（一把梭，**16 个 step**：外壳层单测 10/10 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK` + `net` 单测 + `url` 单测 + T7-D 可变树 34/34 + `css` + `images` + `t7e-rect` + `t7e-script` + `t7e-iframe` + `frames`；**不含脏矩形单测**——那条只在 `zig build test` 里；本机实测：热缓存 15.8 s、冷缓存十几分钟（2026-12-20 23:07 实测，16 个 step 全绿 exit=0）。
 单跑清单（分六类，**完整 34 个 step 与 14 个自建选项以 `zig build --help` 为准**，列表见 `docs/项目梳理-2026-12-19.md` §3）：
 
 - **单层探针**：`test` / `adapter` / `smoke` / `t2` / `t4` / `t5` / `t6` / `t7c` / `t7c-page` / `t7d` / `t7site`——大多各自落一张 `zig-out\*.bmp`（`t3_offscreen` / `t4_drawlist` / `t2_text` / `t5_image` / `t6_damage`）；`t6` 另打印 240p/720p/1080p 三段全量 vs 增量耗时，`t7c` 加 `-Drelease=true` 看出货形态，`t7site` 出 `zig-out\bin\probe_site.exe`（用法 `probe_site.exe <页面.html> [视口宽] [out.bmp]`）。
@@ -164,7 +164,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 
 不移植的部分：`wv2.zig`、`bindings/webview2.zig`（7.9 MB）、`tabs.zig`（标签模型绑死 WebView2 控制器）、`profile.zig`、`exts.zig` / `crx.zig`、以及 `shell/main.zig`（约 2400 行自绘 chrome，是 MyZig Scene 代码，等重构完成、T4 Renderer 落地后按它的布局数值重画）。
 
-当前 `zig build test` 覆盖这一层，**外壳层 10/10 通过**（同一 step 还跑脏矩形 2 条）；`zig build check` 走的是另一套聚合（15 个 step，**不含**脏矩形那 2 条）；`zig build` 刻意不产出 exe（内核未接上，不伪装可执行文件）。
+当前 `zig build test` 覆盖这一层，**外壳层 10/10 通过**（同一 step 还跑脏矩形 2 条）；`zig build check` 走的是另一套聚合（16 个 step，**不含**脏矩形那 2 条）；`zig build` 刻意不产出 exe（内核未接上，不伪装可执行文件）。
 
 ## 目录结构
 
@@ -183,14 +183,15 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 │  ├─ quickjs/                 # quickjs-ng c73f301（MIT，原样）
 │  ├─ litehtml/                # litehtml 646872a4（BSD-3；只留 include/ + src/，来源见 SOURCE.txt）
 │  └─ stb/                     # stb_image 2.30（MIT / 公有领域双选；stb_image.h + stb_c.h + stb_impl.c，T16 入库）
-├─ include/fun/canvas.h     # T1：litehtml 适配的纯 C ABI（T8 已改 include/fun/，27 个回调）
+├─ include/fun/canvas.h     # T1：litehtml 适配的纯 C ABI（T8 已改 include/fun/；`fun_host` 27 个宿主回调 + 41 个 `fun_*` 符号）
 ├─ src/
 │  ├─ platform/                # litehtml document_container 适配器（C++）
 │  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
 │  ├─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
-│  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，3,445 行）+ script.zig（页面脚本宿主：内联 script + 微任务抽干）
+│  ├─ net/                     # T13/T15：http.zig（WinHTTP 主文档抓取）/ encoding.zig（字符集）/ url_join.zig / css.zig（外链 CSS 抓取 + @import 递归）
+│  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，3,446 行）+ script.zig（页面脚本宿主：内联 script + 微任务抽干）
 │  └─ page/                    # page.zig（文档 + 容器 + 滚动 + draw + 子文档挂载）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）/ frames.zig（T7-F-B 子文档上屏）/ images.zig（图片 LRU 纹理槽）/ url.zig / address.zig
-├─ test/                       # smoke_* / probe_*（T2–T7-E 各档探针：t4、t2、t5、t6、t7b、t7c_page、t7d、t7e_rect / t7e_script / t7e_mount / t7e_react / t7e_vue …）/ probe_site / fixtures（JPEG 夹具 + 生成脚本）
+├─ test/                       # 32 个文件（27 .zig + 4 .c + wpt_harness.js）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
 └─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、T7-D 可变树验证、T7-S 真实站点体检、T7-JS与DOM 资产盘点与路线、T7-E DOM 绑定规格、T7-E WPT 基线与失败聚类、壳层来源清单、TODO.md（待办工单）
 ```
 

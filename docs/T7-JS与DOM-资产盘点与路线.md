@@ -11,20 +11,20 @@
 | 组件 | 位置 | 状态 | 谁提供 |
 |---|---|---|---|
 | HTML/CSS 解析 + 布局 | `third_party/litehtml`（BSD-3，646872a4） | 已进主构建，`zig build check` 覆盖 | litehtml |
-| 节点几何 | `element::get_placement()` → `position{x,y,width,height}`（`types.h:142`） | 现成，未导出 | litehtml |
-| 计算样式 | `element::css()` → `const css_properties&`（`element.h:64`） | 现成，未导出 | litehtml |
-| 程序化建节点 | `document::create_element(tag, attrs)`（`document.h:303`） | 现成，未导出 | litehtml |
+| 节点几何 | `element::get_placement()` → `position{x,y,width,height}`（`types.h:142`） | **已导出**：`fun_node_placement`（T7-E） | litehtml |
+| 计算样式 | `element::css()` → `const css_properties&`（`element.h:64`） | **已导出**：`fun_node_computed_style` | litehtml |
+| 程序化建节点 | `document::create_element(tag, attrs)`（`document.h:303`） | **已接**：宿主回调 `create_element` + `fun_node_append_child_html` / `fun_node_set_html` | litehtml |
 | **元素树本身就是 DOM 形状** | `element::parent()`（`element.h:98`）、`element::children()`（`element.h:105`）、`el_text` 为 `element` 子类且持有完整 `m_text`（`el_text.h:10`） | 现成 | litehtml |
-| 命中测试 | `document::get_over_element()`（`document.h:312`） | 现成，未导出 | litehtml |
+| 命中测试 | `document::get_over_element()`（`document.h:312`） | **已导出**：`fun_doc_hit_test`；子文档命中走 `Frames.hitTest`（T7-F-B 已做，接入未做） | litehtml |
 | 属性读写 | `get_attr` / `set_attr`（`element.h:129/131`） | **已进 ABI** | 我们（T1/T7-D） |
 | JS 引擎 | `third_party/quickjs`（`zig-quickjs-ng` 绑定包已于 2026-12-20 剔除，改 `translate-c` 自绑） | 已进 `build.zig`（T7-E-0） | QuickJS-ng |
 | 字体度量 | DirectWrite（T2，11/11 断言） | 完成 | 我们 |
 | 绘制与脏区 | D3D11 + DrawList + damage（T3/T4/T6） | 完成 | 我们 |
-| 图片解码 | WIC（T5，17/17 断言） | 完成，**未接进页面绘制** | 我们 |
-| 网络 | `MyZig/net.zig` | 在 MyZig，未评估能力 | MyZig |
-| 窗口/滚动 | MyZig `app.zig` | 在 MyZig，未移植 | MyZig |
+| 图片解码 | 内存解码（T16：`imgdec.zig` + stb，弃 WIC 内存流） | 完成，**已接进页面绘制**（`src/page/images.zig` LRU 纹理槽 + 宿主 `load_image`/`get_image_size`/`draw_image` 三回调） | 我们 |
+| 网络 | `src/net/`（`http.zig` WinHTTP + `encoding.zig` 字符集 + `url_join.zig` + `css.zig`） | **主文档抓取已完成**（T13，`zig build net` 7/7）；JS 侧 `fetch`/`XHR` 仍未做 | 我们 + MyZig |
+| 窗口/地址栏 | `src/platform/win32_window.zig` + `src/page/nav.zig` / `address.zig` | **已移植**（T7-B 真窗口 / T7-C 上屏 / T12 地址栏真输入）；滚动仍未做 | 我们 |
 | 探针骨架 | `test/probe_site.c` + `zig build t7site` | 完成 | 我们 |
-| C ABI | `include/fun/canvas.h`（host 回调 + 节点操作 7 个） | 完成，跑通 | 我们 |
+| C ABI | `include/fun/canvas.h`（`fun_host` **27 个宿主回调** + **41 个 `fun_*` 符号**） | 完成，跑通 | 我们 |
 
 ---
 
@@ -45,7 +45,14 @@
 | 事件派发 + 冒泡 + 默认行为 | 1 层 | 1 周 |
 | 网络接入（fetch/XHR 最小面） | 1 层 | 1 周 |
 | 窗口 + 滚动 + 地址栏 + 历史 | 接 MyZig | 2 天 |
-| 图片接进宿主（`load_image`/`get_image_size` 目前是 NULL） | 2 个回调 | 0.5–1 天 |
+| ~~图片接进宿主~~ **已完成（T16-C，2026-12-20）**：三回调全接上，`src/page/images.zig` 做 LRU 纹理槽 | 2 个回调 | 0.5–1 天 |
+
+**落实状态（2026-12-20 复核）**：上表九行里，**已落地 7 行**——挂 quickjs（T7-E-0）、`bridge.zig`（T7-E，
+WPT `dom/nodes` 64.62%）、`canvas.h` 的三个导出（现名 `fun_node_placement` / `fun_node_computed_style` /
+`fun_node_append_child_html`）、几何读数缓存（`layout_generation`）、精简 testharness（`test/wpt_harness.js`）、
+事件派发（T7-E，`probe_t7e_event`）、窗口+地址栏+历史（T7-B/T7-C/T12）。**仍缺 2 行**：JS 侧
+`fetch`/`XMLHttpRequest`（`src/net/` 目前只服务主文档抓取与 CSS/图片，没接进 JS 全局）、以及滚动
+（`page.zig` 有滚动位置，但 wheel 事件与滚动条还没接）。
 
 ---
 
