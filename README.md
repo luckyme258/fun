@@ -1,4 +1,4 @@
-# fun
+﻿# fun
 
 用 **Zig + D3D11** 打造的低性能电脑友好的轻量级浏览器。
 
@@ -45,7 +45,7 @@ NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、l
 | 音视频播放 | **Media Foundation** | H.264/AAC 等系统硬解 |
 | 窗口 / 输入 / IME | **Win32 API** | 窗口、消息循环、鼠标键盘、中文输入法、剪贴板 |
 
-备选开源替代（非首选）：stb_image（C，公有领域）解图；libcurl（C）联网；HarfBuzz（C++, MIT）+ SheenBidi 做文字；libmpv 做媒体（注意 GPL/LGPL）。
+图片解码用 **stb_image**（C，MIT / 公有领域双选，已入库 `third_party/stb`，见 T16）。备选替代（非首选）：libcurl（C）联网；HarfBuzz（C++, MIT）+ SheenBidi 做文字；libmpv 做媒体（注意 GPL/LGPL）。
 
 ## 需要自己写的部分（仅剩这些）
 
@@ -167,7 +167,8 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 
 ```
 fun/                           # 本地目录 E:\codes\fun（原 zigfly）
-├─ LICENSE                     # 项目协议（MIT）
+├─ LICENSE                     # 项目协议（GPL-3.0-or-later）
+├─ CONTRIBUTING.md             # 贡献授权 / 名称使用 / 提交前硬规矩
 ├─ README.md                   # 本文档
 ├─ build.zig                   # 外壳层单测 + gfx 探针（T3/T4/T2/T5/T6）+ litehtml 静态库与适配层探针
 ├─ ref/                        # 参考源码（浅克隆，不参与构建，已 gitignore）
@@ -195,5 +196,7 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 - **GPL 不禁收费**，只要求随分发提供源码。只自己编译自己用，没有任何义务；一旦把 `fun.exe` 发给别人，就要同时给源码。
 - 第三方组件、版本、许可证与版权人见 [`THIRD-PARTY.md`](THIRD-PARTY.md)；各库 LICENSE 在 `third_party/` 下原样保留，未裁剪。
 - 我方源文件统一带 SPDX 头：`SPDX-License-Identifier: GPL-3.0-or-later`。
+- **「fun」名称与图标不随代码许可授予**：可以 fork，但不能顶着这个名字/图标发版（见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §2）。
+- **贡献授权**：提交即同意以 GPL-3.0-or-later 分发，并授权维护者另授许可（GPL 不可逆，这一句保住将来双许可的余地）。细则见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §1。
 - `ref/` 下的 lexbor / litehtml / quickjs 参考副本已 gitignore，不入库、不参与构建、不随产物分发。
 - 备选未引入（将来若用再登记）：z2d（MPL-2.0）、SheenBidi（Apache-2.0）、nanovg / nanosvg（Zlib）、NetSurf 各库（MIT）。
