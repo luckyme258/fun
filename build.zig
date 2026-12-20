@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 luckyme258
+﻿// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 const std = @import("std");
@@ -73,6 +73,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     smoke_mod.addImport("gfx", gfx_mod);
+    // T16：图片解码（stb_image）挂在 gfx 模块上 —— 谁 import gfx 谁就带上这份 C 源
+    addStbImage(b, gfx_mod, target, optimize);
     const smoke = b.addExecutable(.{ .name = "smoke_d3d11", .root_module = smoke_mod });
     b.installArtifact(smoke);
 
@@ -634,6 +636,55 @@ pub fn build(b: *std.Build) void {
     probe_css_run.step.dependOn(b.getInstallStep());
     b.step("css", "T15：外链 CSS（link / @import / 四道闸；真站靠 FUN_CSS_URL）").dependOn(&probe_css_run.step);
     check_step.dependOn(&probe_css_run.step);
+
+    // ------------------------------------------------------------------
+    // T16：图片管线（<img> 抓取 + 解码即缩放 + 64 MB LRU + 张数/字节/时间闸）
+    //
+    // 离线段（假抓取器 + 自拼 PNG）可确定性回归 → 挂 check；
+    // 真站段靠 FUN_IMG_URL 触发，没设就跳过。
+    // ------------------------------------------------------------------
+    const probe_images_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_images.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "page", .module = page_mod },
+            .{ .name = "net", .module = net_mod },
+        },
+    });
+    // images.zig 自己的 3 条单测（坏地址只试一次 / bad_scheme 不发请求 / 张数闸与预算闸）
+    // 它只 import gfx + net，不需要 litehtml，单独一个测试目标最省
+    const images_unit_mod = b.createModule(.{
+        .root_source_file = b.path("src/page/images.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "net", .module = net_mod },
+        },
+    });
+    images_unit_mod.link_libc = true;
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = images_unit_mod })).step);
+
+    probe_images_mod.link_libc = true;
+    probe_images_mod.link_libcpp = true;
+    probe_images_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe_images_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe_images_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe_images_mod.linkLibrary(qjs_lib);
+    probe_images_mod.linkLibrary(litehtml_lib);
+
+    const probe_images = b.addExecutable(.{ .name = "probe_images", .root_module = probe_images_mod });
+    b.installArtifact(probe_images);
+    const probe_images_run = b.addRunArtifact(probe_images);
+    probe_images_run.step.dependOn(b.getInstallStep());
+    b.step("images", "T16：图片抓取/解码即缩放/LRU（真站靠 FUN_IMG_URL）").dependOn(&probe_images_run.step);
+    check_step.dependOn(&probe_images_run.step);
     const probe7edom_mod = b.createModule(.{
         .root_source_file = b.path("test/probe_t7e_dom.zig"),
         .target = target,
@@ -1157,4 +1208,44 @@ pub fn build(b: *std.Build) void {
     const parse_run = b.addRunArtifact(parse_exe);
     parse_run.step.dependOn(b.getInstallStep());
     b.step("parse-split", "诊断：拆开 parse 段（纯 gumbo vs createFromString），一次性实验").dependOn(&parse_run.step);
+}
+
+// ---------------------------------------------------------------------------
+// T16：stb_image（PNG/JPEG 内存解码）
+//
+// 为什么 C 源要挂在 module 上而不是 Zig 里带 IMPLEMENTATION：
+// translate-c 只翻**声明**，实现（大量 static 函数体）必须由 C 编译器真编一遍，
+// 所以走 addCSourceFile + 一个独立的 stb_impl.c。两边宏必须完全一致（只开 PNG/JPEG），
+// 否则声明集合和实现集合会错位。
+//
+// 为什么 link_libc：stb 内部走 malloc/realloc。曾经为省构建时间改成进程堆，
+// PNG 解码一律静默 "outofmem"（myzig 的坑 80，踩过一次就够了）。
+// ---------------------------------------------------------------------------
+fn addStbImage(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) void {
+    mod.addCSourceFile(.{ .file = b.path("third_party/stb/stb_impl.c"), .flags = &.{"-w"} });
+    mod.addIncludePath(b.path("third_party/stb"));
+    // 不链 CRT 时 C 编译单元没有标准头搜索路径，但 stb 要 <string.h>/<math.h> 的声明。
+    // 借 Zig 自带那份 mingw 头（只用声明），路径从构建图派生，不硬编码安装位置。
+    const mingw_inc = std.Build.LazyPath.zig_lib.join(b.allocator, "libc/include/any-windows-any") catch @panic("OOM");
+    const mingw_hdr = std.Build.LazyPath.zig_lib.join(b.allocator, "libc/mingw/include") catch @panic("OOM");
+    mod.addIncludePath(mingw_inc);
+    mod.addIncludePath(mingw_hdr);
+
+    const tc = b.addTranslateC(.{
+        .root_source_file = b.path("third_party/stb/stb_c.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = false,
+    });
+    tc.addIncludePath(b.path("third_party/stb"));
+    tc.addIncludePath(mingw_inc);
+    tc.addIncludePath(mingw_hdr);
+    mod.addImport("stb", tc.createModule());
+
+    mod.link_libc = true;
 }

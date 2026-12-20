@@ -676,10 +676,10 @@ pub fn main() !void {
         ok("页面缓存有上限", cached <= nav.max_cached_pages, s2);
 
         var tmp3: [128]u8 = undefined;
-        const s3 = std.fmt.bufPrint(&tmp3, "图片 URL {d}（上限 {d}），图片调用 {d} 次", .{
-            host.image_urls.items.len, page.max_image_urls, host.stats.images_seen,
+        const s3 = std.fmt.bufPrint(&tmp3, "加载 {d} 张（上限 {d}），图片调用 {d} 次，跳过 {d}", .{
+            host.stats.images_loaded, page.max_images, host.stats.images_seen, host.stats.image_skipped,
         }) catch "?";
-        ok("图片登记有界", host.image_urls.items.len <= page.max_image_urls, s3);
+        ok("图片加载有界", host.stats.images_loaded <= page.max_images, s3);
     }
 
     // ---- 收尾 ----

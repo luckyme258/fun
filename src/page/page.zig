@@ -65,6 +65,7 @@ pub const Page = struct {
         // litehtml 在解析到 <link> 时就会同步回来要样式表。
         host.setDocUrl(url);
         host.resetCssBudget();
+        host.resetImageBudget();
         const t_canvas = gfx.nowNs();
         const canvas = zf.fun_canvas_create(host.abi()) orelse return error.CanvasCreateFailed;
         errdefer zf.fun_canvas_destroy(canvas);
@@ -153,6 +154,8 @@ pub const Page = struct {
     /// 把页面画进 list（list 由调用方 reset）。`clip` 是画布坐标的内容区，
     /// 同时充当 litehtml 的绘制裁剪（litehtml 的 clip 就在 hdc 空间）。
     pub fn draw(self: *Page, clip: zf.fun_rect) usize {
+        // 帧界：贴图槽只在帧内有效，缓存按帧做「正在用」钉住，都从这里翻页
+        self.host.beginFrame();
         const before = self.host.list.shapeCount();
         // 视口兜底裁剪：litehtml 的 clip 链只覆盖内容盒，滚出/滚入的边角它不管，
         // 宿主统一把内容区夹进去，页面就不会画到工具栏上。

@@ -14,6 +14,7 @@ pub const host_mod = @import("host.zig");
 pub const page_mod = @import("page.zig");
 pub const nav_mod = @import("nav.zig");
 pub const address = @import("address.zig");
+pub const images = @import("images.zig");
 
 pub const Host = host_mod.Host;
 pub const Page = page_mod.Page;
@@ -24,6 +25,7 @@ pub const normalize = address.normalize;
 
 pub const max_fonts = host_mod.max_fonts;
 pub const max_image_urls = host_mod.max_image_urls;
+pub const max_images = host_mod.max_images;
 
 test {
     std.testing.refAllDecls(@This());

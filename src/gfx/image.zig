@@ -23,8 +23,17 @@ pub const Image = struct {
         self.texture = null;
     }
 
-    /// 像素已经在 CPU 上（BGRA8 预乘 alpha、行紧凑）时用这个
+    /// 像素已经在 CPU 上（BGRA8、行紧凑）时用这个
     pub fn fromBgra(device: *dx.Device, w: u32, h: u32, pixels: []const u8) !Image {
+        return fromPixels(device, w, h, pixels, dx.DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
+
+    /// 像素是 RGBA8（stb_image 出来的就是这个顺序）时用这个 —— 省掉一次全图倒通道
+    pub fn fromRgba(device: *dx.Device, w: u32, h: u32, pixels: []const u8) !Image {
+        return fromPixels(device, w, h, pixels, dx.DXGI_FORMAT_R8G8B8A8_UNORM);
+    }
+
+    fn fromPixels(device: *dx.Device, w: u32, h: u32, pixels: []const u8, format: u32) !Image {
         if (w == 0 or h == 0) return error.EmptyImage;
         if (pixels.len < @as(usize, w) * @as(usize, h) * 4) return error.BufferTooSmall;
 
@@ -35,7 +44,7 @@ pub const Image = struct {
             .height = h,
             .mip_levels = 1,
             .array_size = 1,
-            .format = dx.DXGI_FORMAT_B8G8R8A8_UNORM,
+            .format = format,
             .sample_count = 1,
             .sample_quality = 0,
             .usage = dx.D3D11_USAGE_IMMUTABLE, // 图片解码后不再改，IMMUTABLE 省一次拷贝

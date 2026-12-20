@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 luckyme258
+﻿// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! 真页面宿主：把 litehtml 的 30 个容器回调翻成 DrawList 图元。
@@ -7,7 +7,8 @@
 //!   - 字体走 DirectWrite 度量 + GDI 灰度字形（`gfx.text.TextSystem`），带**有界字体缓存**；
 //!   - `draw_text` 真的往 DrawList 里落字形，`text_width` 真的量宽度（排版宽度就靠它）；
 //!   - `draw_solid_fill` / `draw_borders` 真的出矩形与边框；
-//!   - 图片、渐变、列表标记这一版**只计数不画**，并在 `stats` 里如实记下来，不假装支持。
+//!   - 图片真的抓、真的解码（解码即缩放）、真的贴上去（T16）；渐变、列表标记
+//!     仍是**只计数不画**，并在 `stats` 里如实记下来，不假装支持。
 //!
 //! 坐标约定（跟 litehtml 对齐，别再自己推一遍）：
 //!   `document::draw(hdc, x, y, clip)` 里 clip 是 **hdc 坐标**（= 我们的画布/视口坐标），
@@ -21,12 +22,17 @@ const std = @import("std");
 const gfx = @import("gfx");
 const zf = @import("fun_canvas");
 const net = @import("net");
+const images = @import("images.zig");
 
 const drawlist = gfx.drawlist;
 const text = gfx.text;
 
 pub const max_fonts: usize = 24;
-pub const max_image_urls: usize = 64;
+const default_img_caps = images.Caps{};
+/// 单页最多几张图（= 句柄上限 = 贴图槽预算）
+pub const max_images: usize = default_img_caps.max_images;
+/// 老名字留着：T7-S 探针里按「登记有界」写的断言，语义已换成「加载有界」
+pub const max_image_urls: usize = max_images;
 
 pub const Stats = struct {
     fonts_created: u32 = 0,
@@ -35,8 +41,20 @@ pub const Stats = struct {
     text_failures: u32 = 0,
     solid_fills: u32 = 0,
     borders: u32 = 0,
+    /// litehtml 来要过几次图 / 真加载成功几张 / 真画了几张
     images_seen: u32 = 0,
+    images_loaded: u32 = 0,
     images_drawn: u32 = 0,
+    /// 想画但没有纹理或没有贴图槽（槽满 / 加载失败）
+    image_slot_miss: u32 = 0,
+    /// 句柄表满了（单页图片超过 max_images）
+    image_handle_full: u32 = 0,
+    image_skipped: u32 = 0,
+    image_failed: u32 = 0,
+    image_fetch_ms: i64 = 0,
+    image_decode_ms: i64 = 0,
+    /// 这页的下载字节
+    image_bytes: usize = 0,
     gradients_skipped: u32 = 0,
     markers_skipped: u32 = 0,
     glyphs: u32 = 0,
@@ -75,7 +93,15 @@ pub const Host = struct {
     list: *drawlist.DrawList,
 
     fonts: std.ArrayListUnmanaged(*FontEntry) = .empty,
-    image_urls: std.ArrayListUnmanaged([]u8) = .empty,
+
+    /// 图片管线：跨页 LRU 缓存 + 单页预算 + 可注入抓取器（探针换成假的）
+    img_cache: images.Cache = undefined,
+    img_budget: images.Budget = .{},
+    img_fetcher: images.Fetcher = .{},
+    /// litehtml 手里的句柄 = 下标 + 1（0 = 没有图）。每页清空，句柄不跨文档复用
+    img_handles: [max_images]?*images.Entry = @splat(null),
+    /// 本帧的贴图槽占用（0 号是字形图集，1.. 是图片）。每帧清空
+    img_slots: [gfx.max_textures]?*images.Entry = @splat(null),
 
     stats: Stats = .{},
     viewport_w: i32 = 800,
@@ -117,7 +143,13 @@ pub const Host = struct {
     abi_storage: zf.fun_host = std.mem.zeroes(zf.fun_host),
 
     pub fn init(alloc: std.mem.Allocator, r: *gfx.Renderer, atlas: *text.Atlas, list: *drawlist.DrawList) Host {
-        return .{ .alloc = alloc, .r = r, .atlas = atlas, .list = list };
+        return .{
+            .alloc = alloc,
+            .r = r,
+            .atlas = atlas,
+            .list = list,
+            .img_cache = images.Cache.init(alloc, r.device),
+        };
     }
 
     /// 把回调表绑到自己的地址上。`user` 指针 = Host 本身。
@@ -135,8 +167,7 @@ pub const Host = struct {
             self.alloc.destroy(f);
         }
         self.fonts.deinit(self.alloc);
-        for (self.image_urls.items) |u| self.alloc.free(u);
-        self.image_urls.deinit(self.alloc);
+        self.img_cache.deinit();
     }
 
     pub fn setViewport(self: *Host, w: i32, h: i32) void {
@@ -169,6 +200,54 @@ pub const Host = struct {
     /// 换页时清 CSS 预算（张数/字节/总时长都是从「这页第一次抓」重新算）。
     pub fn resetCssBudget(self: *Host) void {
         self.css_budget.reset();
+    }
+
+    /// 换页时清图片预算 + 句柄表（句柄只在本文档内有意义，不跨文档复用）
+    pub fn resetImageBudget(self: *Host) void {
+        self.img_budget.reset();
+        self.img_handles = @splat(null);
+        self.img_slots = @splat(null);
+    }
+
+    /// 每帧开头：换缓存帧号 + 清贴图槽（槽位只在帧内有效，下一帧按绘制顺序重分）
+    pub fn beginFrame(self: *Host) void {
+        self.img_cache.beginFrame();
+        self.img_slots = @splat(null);
+    }
+
+    fn entryOf(self: *Host, id: usize) ?*images.Entry {
+        if (id == 0 or id > self.img_handles.len) return null;
+        return self.img_handles[id - 1];
+    }
+
+    /// 图片 → 句柄（同一张图只占一个句柄；表满就如实记一笔）
+    fn handleFor(self: *Host, e: *images.Entry) ?usize {
+        for (self.img_handles, 0..) |h, i| {
+            if (h == e) return i + 1;
+        }
+        for (self.img_handles, 0..) |h, i| {
+            if (h == null) {
+                self.img_handles[i] = e;
+                return i + 1;
+            }
+        }
+        self.stats.image_handle_full += 1;
+        return null;
+    }
+
+    /// 帧内分配贴图槽（0 = 槽用完了）。同一张图一帧内只登记一次
+    fn slotFor(self: *Host, e: *images.Entry) u32 {
+        if (e.slot > 0 and e.slot < @as(u32, gfx.max_textures) and self.img_slots[e.slot] == e) return e.slot;
+        var i: u32 = 1;
+        while (i < @as(u32, gfx.max_textures)) : (i += 1) {
+            if (self.img_slots[i] == null) {
+                self.img_slots[i] = e;
+                self.r.attachTexture(i, e.image.srv);
+                e.slot = i;
+                return i;
+            }
+        }
+        return 0;
     }
 
     pub fn captionText(self: *const Host) []const u8 {
@@ -489,38 +568,98 @@ fn cbBorders(user: ?*anyopaque, b: [*c]const zf.fun_borders, draw_pos: zf.fun_re
 fn cbLoadImage(user: ?*anyopaque, src: [*c]const u8, base: [*c]const u8, redraw: i32) callconv(.c) usize {
     const self = cast(user);
     self.stats.images_seen += 1;
-    _ = base;
+    // 这一版是**同步**加载：回调返回时图已经解好、纹理已建，
+    // 所以 `redraw_on_ready` 没有意义（没有「后到再重绘」这回事）
     _ = redraw;
     if (src == null) return 0;
     const s = std.mem.span(src);
-    // 有界登记（同一 URL 不重复存），超限就不再记，直接返回 0（这一版不加载图片）
-    if (self.image_urls.items.len < max_image_urls) {
-        for (self.image_urls.items) |u| {
-            if (std.mem.eql(u8, u, s)) return 0;
+    const b: []const u8 = if (base == null) "" else std.mem.span(base);
+
+    // 预算与本页累计都是「每页 reset」的账本，这里取差值累进 stats，跨页不会被清掉
+    const f0 = self.img_budget.fetch_ms_total;
+    const d0 = self.img_budget.decode_ms_total;
+    const sk0 = self.img_budget.skipped;
+    const by0 = self.img_budget.bytes;
+    const ld0 = self.img_budget.loaded;
+
+    const entry = images.load(
+        self.alloc,
+        &self.img_cache,
+        &self.img_budget,
+        self.img_fetcher,
+        self.baseUrl(),
+        s,
+        b,
+    );
+
+    self.stats.image_fetch_ms += self.img_budget.fetch_ms_total - f0;
+    self.stats.image_decode_ms += self.img_budget.decode_ms_total - d0;
+    self.stats.image_skipped += self.img_budget.skipped - sk0;
+    self.stats.image_bytes += self.img_budget.bytes - by0;
+    self.stats.images_loaded += self.img_budget.loaded - ld0;
+    if (self.img_budget.last_skip == .fetch_failed or
+        self.img_budget.last_skip == .decode_failed or
+        self.img_budget.last_skip == .upload_failed)
+        self.stats.image_failed += 1;
+
+    if (imgDbgOn()) {
+        // 日志里要看到**真正请求的那条**绝对地址，别拿「文档地址 + 原样 src」拼（会拼成 page.htmlq.png）
+        var abuf: [512]u8 = undefined;
+        if (entry) |e| {
+            std.debug.print("[img] OK   {s} · {d} B · 抓 {d} ms · 解 {d} ms · 纹理 {d}x{d}（固有 {d}x{d}）\n", .{
+                e.url,
+                self.img_budget.bytes - by0,
+                self.img_budget.fetch_ms_total - f0,
+                self.img_budget.decode_ms_total - d0,
+                e.image.width,
+                e.image.height,
+                e.natural_w,
+                e.natural_h,
+            });
+        } else {
+            std.debug.print("[img] SKIP {s} · {s}\n", .{
+                images.resolve(&abuf, self.baseUrl(), s), self.img_budget.last_skip.label(),
+            });
         }
-        const dup = self.alloc.dupe(u8, s) catch return 0;
-        self.image_urls.append(self.alloc, dup) catch {
-            self.alloc.free(dup);
-            return 0;
-        };
-        self.stats.bytes_live += dup.len;
     }
-    return 0;
+
+    const e = entry orelse return 0;
+    return self.handleFor(e) orelse 0;
 }
 
 fn cbImageSize(user: ?*anyopaque, id: usize, out_w: [*c]i32, out_h: [*c]i32) callconv(.c) void {
-    _ = user;
-    _ = id;
+    const self = cast(user);
     if (out_w != null) out_w.* = 0;
     if (out_h != null) out_h.* = 0;
+    // 报给布局的是**原图**尺寸：纹理是缩过的，但页面上该占多大由原图决定
+    const e = self.entryOf(id) orelse return;
+    if (out_w != null) out_w.* = @intCast(e.natural_w);
+    if (out_h != null) out_h.* = @intCast(e.natural_h);
 }
 
 fn cbDrawImage(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, id: usize, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
-    _ = layer;
-    _ = id;
-    _ = clip;
     self.stats.images_drawn += 1;
+    if (layer == null) return;
+    const e = self.entryOf(id) orelse {
+        self.stats.image_slot_miss += 1;
+        return;
+    };
+    const r = Host.rectOf(layer[0].border_box);
+    if (!(r.w > 0 and r.h > 0)) return;
+
+    const slot = self.slotFor(e);
+    if (slot == 0) {
+        self.stats.image_slot_miss += 1;
+        return;
+    }
+    self.img_cache.pin(e);
+
+    const depth = Host.pushClipFn(self, clip);
+    defer Host.popClipFn(self, depth);
+    // 顶点色给白：图片原色上屏（乘算留给 hover 遮罩/半透明这类后续用法）
+    self.list.setTexture(slot);
+    self.list.drawImage(r.x, r.y, r.w, r.h, .{ 0, 0 }, .{ 1, 1 }, .{ .r = 255, .g = 255, .b = 255, .a = 255 }) catch {};
 }
 
 fn cbGradient(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, g: [*c]const zf.fun_gradient, clip: [*c]const zf.fun_clip) callconv(.c) void {
@@ -609,6 +748,20 @@ fn cbTransform(user: ?*anyopaque, buf: [*c]u8, cap: i32, kind: i32) callconv(.c)
 /// 硬限额全在 `net.css` 里：张数、单张、总量、总预算。抓不到就返回 0 让它跳过，
 /// 绝不让一张慢表把整页解析卡死。
 extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, size: u32) callconv(.winapi) u32;
+
+/// 调试钩子（长期保留，默认关）：`FUN_DBG_IMG=1` 时每张图打一行。
+/// 用途：分清「litehtml 没来要这张图」和「来了但被闸门/解码挡下」。
+fn imgDbgOn() bool {
+    const S = struct {
+        var cached: i8 = -1;
+    };
+    if (S.cached < 0) {
+        var wbuf: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_DBG_IMG"), &wbuf, wbuf.len);
+        S.cached = if (n > 0 and wbuf[0] == '1') 1 else 0;
+    }
+    return S.cached == 1;
+}
 
 /// 调试钩子（长期保留，默认关）：`FUN_DBG_CSS=1` 时每次 import_css 打一行。
 /// 用途：分清「litehtml 根本没来要这张表」和「来了但我们没给」。

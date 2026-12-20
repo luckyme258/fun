@@ -21,6 +21,8 @@ pub const text = @import("text.zig");
 pub const dwrite = @import("dwrite.zig");
 pub const image = @import("image.zig");
 pub const wic = @import("wic.zig");
+/// 内存解图 + 解码即缩放（stb_image，T16）
+pub const imgdec = @import("imgdec.zig");
 pub const damage = @import("damage.zig");
 pub const Color = drawlist.Color;
 
@@ -30,8 +32,9 @@ const Vertex = drawlist.Vertex;
 /// 超了就分块 Map/Unmap 多趟提交，不丢图元。
 pub const vb_capacity: usize = 32768;
 
-/// 同时能绑定的贴图槽数（0 = 字形图集，1.. = 图片）。8 张够一屏，超了就不再登记。
-pub const max_textures: usize = 8;
+/// 同时能绑定的贴图槽数（0 = 字形图集，1.. = 图片）。32 = 一屏的图 + 图标够用；
+/// 再多宿主就跳过不画（`stats.image_slot_miss` 记着），绝不错绑别的图。
+pub const max_textures: usize = 32;
 
 const shader_src =
     \\Texture2D    atlas_tex : register(t0);

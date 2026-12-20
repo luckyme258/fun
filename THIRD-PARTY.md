@@ -1,4 +1,4 @@
-# 第三方组件与许可证
+﻿# 第三方组件与许可证
 
 本项目整体以 **GPL-3.0-or-later** 发布（全文见根目录 `LICENSE`，版权人 luckyme258）。
 下表列出随仓库或随产物一起分发的第三方代码。**各组件仍受其原始许可证约束**，该约束优先于本项目的 GPL 条款；对应的许可证全文与版权声明均已原样保留在原位，未做删改。
@@ -10,6 +10,7 @@
 | litehtml | 上游 commit `646872a4`（2026-12-16） | BSD-3-Clause | Copyright (c) 2013, Yuri Kobets (tordex) | `third_party/litehtml` | 是（静态库 `litehtml`） | 否 |
 | gumbo（litehtml 自带 HTML 解析器） | 随 litehtml 固定 | Apache-2.0 | Google Inc. | `third_party/litehtml/src/gumbo` | 是 | 否 |
 | quickjs-ng | 0.18.0 | MIT | Fabrice Bellard、Charlie Gordon、Ben Noordhuis、Saúl Ibarra Corretgé | `third_party/quickjs` | 是（静态库 `quickjs`） | 否 |
+| stb_image（stb_image.h 单头文件） | 上游 master 快照（经 myzig 转抄） | 双许可：**MIT 或 Public Domain（二选一）** | Sean Barrett / stb contributors | `third_party/stb` | 是（编进 gfx 模块） | 否（只加了 3 个宏开关的包装头 stb_c.h） |
 | Zig 编译器与标准库 | 0.17.1，仅构建期 | MIT | Zig contributors | 构建机 | 否 | — |
 
 许可证全文位置：
@@ -17,6 +18,7 @@
 - `third_party/litehtml/LICENSE`（BSD-3-Clause）
 - `third_party/litehtml/src/gumbo/LICENSE`（Apache-2.0）
 - `third_party/quickjs/LICENSE`（MIT）
+- `third_party/stb/stb_image.h` 文件头即许可证声明（MIT / Public Domain 双选，本项目取 MIT 分支，与其余依赖一致）
 
 ## 为什么是 GPLv3 而不是 GPLv2
 

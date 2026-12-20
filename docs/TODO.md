@@ -1,4 +1,4 @@
-# 待办 / 工单
+﻿# 待办 / 工单
 
 状态取值：`待开工` · `进行中` · `阻塞` · `待复验` · `已完成`
 最后更新：2026-12-20
@@ -24,7 +24,7 @@
 | T13 | 网络第一刀：WinHTTP 主文档 + 字符集解码 | P0 | 已完成（`zig build net -Dfast` 7/7；example.com 200 / 577 B / 1026 ms / utf-8） | T12 |
 | T14 | 地址栏关键词搜索（不做表单，关键词转搜索引擎） | P0 | 已完成（`zig test src/page/url.zig` 8/8） | T12 |
 | T15 | 外链 CSS（`<link rel=stylesheet>` + `@import`，限量限时） | P0 | 已完成（zig build css 离线 7/7；163.com 真站 2 张 / 84 KB / 173 ms） | T13 |
-| T16 | 图片：抓取 + 解码即缩放 + 缓存上限 | P0 | 待开工 | T15 |
+| T16 | 图片：抓取 + 解码即缩放 + 64 MB LRU | P0 | 已完成 | T15 |
 
 > T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
 > 不先把「改树 + 重排」验干净，JS 绑定层无从下手。详见 `docs/T7-JS支持路线评估.md`。
@@ -760,15 +760,83 @@ MVP 明确不做表单输入，所以百度/谷歌首页的搜索框都用不了
 
 ---
 
-## T16　图片：抓取 + 解码即缩放 + 缓存上限
+## T16　图片：抓取 + 解码即缩放 + 64 MB LRU
 
-**状态**：待开工　**优先级**：P0　**前置**：T15
+**状态**：已完成（2026-12-20）　**优先级**：P0　**前置**：T15
 
-一条新闻页 20–50 张图，按原图解码成 RGBA 一张就 3.8 MB，会直接顶爆 30 MB 验收线。
+一条新闻页 20–50 张图，按原图解码成 RGBA 一张 4000×3000 就是 48 MB，够顶爆整机内存。
 
-- 解码时就缩放到实际显示尺寸（WIC 自带能力，不额外分配大图）
-- LRU 缓存，上限 64 MB，超了淘汰最久未用
-- 与 T6 脏矩形配合：图片到达只重绘所在区域
+### 做了什么
+
+- `src/gfx/imgdec.zig`（新）：内存解图 + 解码即缩放，**照 myzig 的 `decode.zig` 移植**
+  - `peekSize` 只读头部量尺寸（`stbi_info_from_memory`，不解像素）
+  - `decodeScaledRGBA8` 解到 RGBA8 后按 `max_side` 等比缩（只缩不放）
+  - `scaleRGBA8` 是 **alpha 加权 box**：RGB 按 alpha 加权平均、alpha 取算术平均。
+    直接平均半透明边缘会把透明像素里的黑/白掺进来，看起来一圈脏边
+  - 防护：`max_side=8192`、`max_pixels=24M`、`max_input_bytes=32 MB`；
+    像素所有权跟 myzig 一致（`scaled=false` 归 stb，必须 `stbi_image_free`；`scaled=true` 归 allocator）
+- `third_party/stb/`：`stb_image.h` / `stb_c.h` / `stb_impl.c`（从 myzig 转抄，未改源码）
+- `build.zig`：新增 `addStbImage()` —— C 源编译单元 + include 路径 + `translate-c` 出的
+  `stb` 模块三件套都挂在 `gfx` 模块上，并 `link_libc = true`（stb 内部走 malloc；
+  改成进程堆会让 PNG 解码静默 outofmem，myzig 的坑 80）
+- **为什么不用 WIC 的内存流**（这一版原本写的是 IStream/HGLOBAL + `IWICBitmapSourceTransform`，已废弃）：
+  1. `CreateStreamOnHGlobal` 是把字节**再拷一份**进 HGLOBAL，多一次整图拷贝
+  2. `Transform` 只有 JPEG 认，PNG/BMP 要退回缩放器，两条路产物尺寸/质量还不一样，探针口径分叉
+  3. stb 是纯 C、无 COM、无线程约束，将来挪工作线程解码最省事
+- `src/gfx/image.zig`：新增 `fromRgba()`（`R8G8B8A8_UNORM`），省掉一次全图 R/B 倒通道；
+  `fromBgra` 与它共用 `fromPixels`
+- `src/page/images.zig`（新）：三层账
+  1. **单页预算** `Budget`（每页 reset）：`max_images=24` / `max_image_bytes=3 MB` /
+     `max_total_bytes=12 MB` / `timeout_ms=4000` / `budget_ms=6000`；
+     跳过原因 11 类（`no_base` `bad_url` `bad_scheme` `too_many` `over_budget` `cached_failed`
+     `image_too_big` `total_too_big` `fetch_failed` `decode_failed` `upload_failed`）
+  2. **跨页缓存** `Cache`：按 URL 去重 + LRU（`cache_bytes=64 MB`，按纹理字节算）、
+     `dead` 表记住失败 URL（一条坏图不许每帧重试）、`pin_frame` 钉住本帧在画的不许淘汰
+  3. **解码即缩放**：纹理边长封顶 `max_side=1024`，**固有尺寸照原图**报给布局（`cbImageSize`）
+- `src/page/host.zig`：图片三回调全实现（`cbLoadImage` 同步抓取+解码+上传、
+  `cbImageSize` 回原图尺寸、`cbDrawImage` 分配贴图槽 + `setTexture` + `drawImage` + `pin`）；
+  stats 新增 8 项（`images_loaded` / `image_slot_miss` / `image_handle_full` / `image_skipped` /
+  `image_failed` / `image_fetch_ms` / `image_decode_ms` / `image_bytes`），语义同 CSS：
+  **累计增量**，探针取前后差值
+- `src/gfx/offscreen.zig`：贴图槽 `max_textures` 8 → 32（一页 24 张图要够分）
+- `src/page/page.zig`：`openTimed` 里 `resetImageBudget()`、`draw` 开头 `beginFrame()`
+- `test/probe_images.zig`（新）：A1–A7 + B 段真站，`zig build images` 一条命令，离线挂 `check`
+- `test/fixtures/jpeg_big.jpg`（33929 B，1600×1200 四象限）+ `make_big_jpeg.ps1`
+  （GDI+ 生成；**.ps1 必须存 UTF-8 with BOM**，PS 5.1 按 ANSI 读会吃掉引号）
+
+### 实测（`zig build images`，视口 900×600，debug）**14/14**
+
+| 用例 | 数字 |
+|---|---|
+| A1 固有尺寸参与布局 | 有图页高 **8px**（= 图固有高）· 文本行对照 22px · 请求 `https://a.test/sub/q.png` |
+| A2 像素对账（8×8 四象限） | (1,1) #FF0000 · (1,5) #0000FF · (5,5) #FFFFFF · (5,1) 半透明绿混出 #08880A（straight alpha） |
+| A3 内联 `style` 的 `url()` | base 为空 → 按文档地址解到 `https://a.test/sub/bg.png`，画 2 次 |
+| A4 解码即缩放（真 JPEG） | 1600×1200 → 纹理 **1024×768**，像素 **3145728 B**（全尺寸要 7680000 B，省 59%）· 400×400 上限 → 400×300（比例不歪）· 四象限 #C73C1D/#1EB45A/#2950DC/#F0F0F0 |
+| A5 LRU | 上限压到 1.5 MB：第二张进来把第一张真淘汰（`evictions=2`，存活 1048832 ≤ 1573376） |
+| A6 张数闸 | `max_images=1`：第一张拿到，第二张 `too_many` 且**请求数 1→1（没发）** |
+| A7 30 张图一页 | 本页加载 **24/24** · 跳过 **6** · 画 **24** 次 · 槽位没分到 **0** 次 · 请求 24 |
+| 缓存总账 | 条目 27 · 纹理 1055232 B · 解码 29 次 · 失败 0 · 淘汰 2 |
+
+`zig build test` exit=0（含 `images.zig` 3 条单测：坏地址只请求一次 / `bad_scheme` 不发请求 / 张数闸与预算闸不发请求）。
+
+### 踩过的坑（写下来防复发）
+
+- **双重释放**：`Entry.url` 与 `StringHashMap` 的 key 是**同一块 dupe 内存**，`Cache.deinit`
+  先 free 了 `url` 又遍历 key 再 free 一次 → 退出时崩在 `Allocator.free`，探针 `exit=3`。
+  现在只 free 一次（map 只 free 表本身）
+- Zig 0.17 顶层 `std.fs` 已无 `cwd()`/`readFileAlloc`：探针读夹具改用 libc `fopen/fread`，
+  或 `all(1..)` 那种新写法；`std.process.getEnvVarOwned` 也不存在，抄 `probe_css.zig` 的
+  `GetEnvironmentVariableW + pickEnv`
+
+### 待定 / 已知限制（不藏）
+
+- **同步抓取**：`load_image` 天生同步，一页 20–50 张图会把解析线程按住。
+  CSS 两张表 173 ms 可接受，图片多了必须异步（工作线程解码 + 主线程上传 + 到达后局部重绘）
+- 只支持 **PNG / JPEG**（stb 白名单；WebP/GIF/BMP 一律 `decode_failed`，不假装支持）
+- `max_side=1024` 是拍的值：用户更在意 RAM/CPU 而非极限清晰度，先按这个跑
+- 上传格式用 `R8G8B8A8_UNORM`（非 sRGB）；myzig 那边是 `..._SRGB`，色彩管理接上时再统一
+- 图片到达**不会**触发局部重绘（同步回调的副作用：解析时就已经在了），
+  等异步化之后才需要与 T6 脏矩形对接
 
 ---
 
@@ -779,6 +847,7 @@ MVP 明确不做表单输入，所以百度/谷歌首页的搜索框都用不了
 | 钩子 | 位置 | 开关 | 打出什么 | 用途 / 首次使用 |
 |---|---|---|---|---|
 | `FUN_DBG_CHILDAT` | `src/platform/litehtml_adapter.cpp`（`fun_node_element_child_at`） | 环境变量 `FUN_DBG_CHILDAT=1` | 每次调用一行：`[childat] node=0x<句柄> idx=<N>` | 定位悬垂指针 / 句柄错位。2026-12-20 靠它抓到 WPT 段错误：同一句柄 idx=0、1 成功后第三次崩，进而查出 `removeChild` 摘下的节点 `__p` 未清空 |
+| `FUN_DBG_IMG` | `src/page/host.zig`（`cbLoadImage`） | 环境变量 `FUN_DBG_IMG=1` | 每张图一行：`[img] OK   <文档><src> · <字节> B · 抓 <ms> · 解 <ms> · 纹理 <w>x<h>（固有 <w>x<h>）`，或 `[img] SKIP ... · <原因>` | 分清「litehtml 没来要这张图」和「来了但被闸门/解码挡下」。T16 装好，排查真站图片缺失用 |
 | `FUN_DBG_CSS` | `src/page/host.zig`（`cbImportCss`） | 环境变量 `FUN_DBG_CSS=1` | 每次 `import_css` 一行：`[css] href=<原样> base=<上级 base> → ok <字节>`，或 `→ 跳过（<原因>）`，或 `→ 装不下（<需要> ≥ <缓冲>）` | 分清「litehtml 根本没来要这张表」和「来了但我们没给」。T15 装好但**尚未真正启用**（离线探针用假抓取器的 `lastUrl()` 就能对上请求），留给真站排查用 |
 | `__stats`（脚本侧计数器，不是 env） | `src/js/bridge.zig` prelude（`g.__stats`） | 自动挂载，无需开关 | `replace`（重写次数）、`replaced`（累计重写节点数）、`maxNodes` / `maxTag`（最大一次重写的规模）、`syncUp`（向上找指针次数） | 证伪"一个小改动把整棵树重建了"这类猜测；读法示例 `test/probe_t7e_hit.zig:378` |
 | `fun_dbg_style_stats` / `fun_dbg_sizeof_css_properties` / `fun_dbg_sizeof_element` | `src/platform/litehtml_adapter.cpp` | 无 env 开关，只由 `test/bench_res.zig` 调用 | 每次取样返回：节点数、去重样式对象数、样式字节数；另两个返回 `sizeof(css_properties)=4360`、`sizeof(element)=192` | P1 拆解：量出「每元素 8 KB 样式、1.9 对象/元素、objKB 恒等于 sizeof」，结论见 `docs/P1-样式拆解实测.md` |
