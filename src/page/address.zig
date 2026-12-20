@@ -16,6 +16,10 @@ const text = gfx.text;
 
 pub const Key = union(enum) {
     char: u8,
+    /// 一个完整码点（WM_CHAR 的 BMP 字符，或输入法合成结果）
+    codepoint: u21,
+    /// 一整段文本（剪贴板粘贴）
+    text: []const u8,
     backspace,
     del,
     left,
@@ -47,6 +51,22 @@ pub const Address = struct {
         return self.buf[0..self.len];
     }
 
+    /// 在光标处插入一段 UTF-8（码点插入与剪贴板粘贴都走这里）
+    pub fn insert(self: *Address, s: []const u8) void {
+        if (s.len == 0) return;
+        if (self.len >= self.buf.len - 1) return;
+        const room = self.buf.len - 1 - self.len;
+        const n = @min(s.len, room);
+        if (n == 0) return;
+        var i = self.len;
+        while (i > self.cursor) : (i -= 1) {
+            self.buf[i - 1 + n] = self.buf[i - 1];
+        }
+        @memcpy(self.buf[self.cursor..][0..n], s[0..n]);
+        self.len += n;
+        self.cursor += n;
+    }
+
     pub fn focus(self: *Address) void {
         self.editing = true;
         self.cursor = self.len; // 浏览器行为：聚焦时光标落尾
@@ -66,6 +86,18 @@ pub const Address = struct {
                 self.buf[self.cursor] = c;
                 self.len += 1;
                 self.cursor += 1;
+                return .none;
+            },
+            .codepoint => |cp| {
+                if (cp < 0x20) return .none;
+                var tmp: [4]u8 = undefined;
+                const n = utf8Encode(cp, &tmp);
+                if (n == 0) return .none;
+                self.insert(tmp[0..n]);
+                return .none;
+            },
+            .text => |s| {
+                self.insert(s);
                 return .none;
             },
             .backspace => {
@@ -165,6 +197,31 @@ pub const Address = struct {
 
 /// 规范化：给没写 scheme 的补 `https://`；`fun://` 这类本地 scheme 原样保留。
 /// 结果写进 `out`，返回切片。
+/// 码点 → UTF-8，返回字节数（0 = 非法码点）。代理项单独传进来会得到 0。
+fn utf8Encode(cp: u21, out: *[4]u8) usize {
+    if (cp < 0x80) {
+        out[0] = @intCast(cp);
+        return 1;
+    } else if (cp < 0x800) {
+        out[0] = @intCast(0xC0 | (cp >> 6));
+        out[1] = @intCast(0x80 | (cp & 0x3F));
+        return 2;
+    } else if (cp < 0x10000) {
+        if (cp >= 0xD800 and cp <= 0xDFFF) return 0; // 孤立代理项
+        out[0] = @intCast(0xE0 | (cp >> 12));
+        out[1] = @intCast(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = @intCast(0x80 | (cp & 0x3F));
+        return 3;
+    } else if (cp <= 0x10FFFF) {
+        out[0] = @intCast(0xF0 | (cp >> 18));
+        out[1] = @intCast(0x80 | ((cp >> 12) & 0x3F));
+        out[2] = @intCast(0x80 | ((cp >> 6) & 0x3F));
+        out[3] = @intCast(0x80 | (cp & 0x3F));
+        return 4;
+    }
+    return 0;
+}
+
 pub fn normalize(out: []u8, input: []const u8) []const u8 {
     var s = input;
     while (s.len > 0 and (s[0] == ' ' or s[0] == '\t')) s = s[1..];
@@ -181,4 +238,68 @@ pub fn normalize(out: []u8, input: []const u8) []const u8 {
     const need_slash = !looks_domain;
     const n = std.fmt.bufPrint(out, "https://{s}{s}", .{ s, if (need_slash) "/" else "" }) catch return out[0..0];
     return n;
+}
+
+
+// ---------------------------------------------------------------------------
+// 单元测试：输入模型不依赖窗口，所以这里就能把"打字"验干净
+// ---------------------------------------------------------------------------
+
+test "地址栏：ASCII 逐字符输入" {
+    var a = Address{};
+    _ = a.key(.{ .char = 'h' });
+    _ = a.key(.{ .char = 't' });
+    _ = a.key(.{ .char = 't' });
+    _ = a.key(.{ .char = 'p' });
+    try std.testing.expectEqualStrings("http", a.text());
+    try std.testing.expectEqual(@as(usize, 4), a.cursor);
+}
+
+test "地址栏：码点插入（中文）" {
+    var a = Address{};
+    _ = a.key(.{ .codepoint = 0x4E2D });
+    _ = a.key(.{ .codepoint = 0x6587 });
+    try std.testing.expectEqualStrings("中文", a.text());
+    try std.testing.expectEqual(@as(usize, 6), a.len);
+    try std.testing.expectEqual(@as(usize, 6), a.cursor);
+}
+
+test "地址栏：四字节码点（emoji）" {
+    var a = Address{};
+    _ = a.key(.{ .codepoint = 0x1F600 });
+    try std.testing.expectEqual(@as(usize, 4), a.len);
+}
+
+test "地址栏：粘贴落在光标处，不是尾部" {
+    var a = Address{};
+    _ = a.key(.{ .text = "https://a.b/c" });
+    _ = a.key(.left);
+    _ = a.key(.left);
+    _ = a.key(.{ .text = "XY" });
+    try std.testing.expectEqualStrings("https://a.b/XYc", a.text());
+    try std.testing.expectEqual(@as(usize, 13), a.cursor);
+}
+
+test "地址栏：超长粘贴被截断且后续插入不越界" {
+    var a = Address{};
+    const big: [2048]u8 = @splat('x');
+    _ = a.key(.{ .text = &big });
+    try std.testing.expectEqual(@as(usize, a.buf.len - 1), a.len);
+    _ = a.key(.{ .text = "more" });
+    try std.testing.expectEqual(@as(usize, a.buf.len - 1), a.len);
+}
+
+test "地址栏：控制码点被丢弃" {
+    var a = Address{};
+    _ = a.key(.{ .codepoint = 0x0A });
+    _ = a.key(.{ .codepoint = 0x09 });
+    _ = a.key(.{ .codepoint = 0x00 });
+    try std.testing.expectEqual(@as(usize, 0), a.len);
+}
+
+test "地址栏：孤立代理项不插入" {
+    var a = Address{};
+    _ = a.key(.{ .codepoint = 0xD800 });
+    _ = a.key(.{ .codepoint = 0xDFFF });
+    try std.testing.expectEqual(@as(usize, 0), a.len);
 }

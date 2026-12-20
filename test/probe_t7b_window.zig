@@ -247,7 +247,7 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
                 if (s.hwnd) |hw| win32.postClose(hw);
             }
         },
-        .close, .timer => {},
+        .close, .timer, .char, .paste => {},
     }
 }
 

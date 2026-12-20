@@ -51,6 +51,8 @@ pub const WM_PAINT: u32 = 0x000F;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_CHAR: u32 = 0x0102;
+pub const WM_UNICHAR: u32 = 0x0109;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -123,12 +125,171 @@ extern "user32" fn EnumWindows(proc: *const fn (HWND, isize) callconv(.winapi) i
 extern "user32" fn GetWindowThreadProcessId(h: HWND, pid: *u32) callconv(.winapi) u32;
 extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
 
+// 剪贴板（Ctrl+V 粘贴用；自绘窗口没有编辑控件，得自己读）
+extern "user32" fn OpenClipboard(h: ?HWND) callconv(.winapi) i32;
+extern "user32" fn CloseClipboard() callconv(.winapi) i32;
+extern "user32" fn GetClipboardData(fmt: u32) callconv(.winapi) ?*anyopaque;
+extern "user32" fn IsClipboardFormatAvailable(fmt: u32) callconv(.winapi) i32;
+extern "user32" fn GetKeyState(vk: i32) callconv(.winapi) i16;
+extern "kernel32" fn GlobalLock(h: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GlobalUnlock(h: ?*anyopaque) callconv(.winapi) i32;
+extern "kernel32" fn GlobalAlloc(flags: u32, bytes: usize) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GlobalFree(h: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+extern "user32" fn EmptyClipboard() callconv(.winapi) i32;
+extern "user32" fn SetClipboardData(fmt: u32, mem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+
+/// 自定义消息：请求粘贴（真实 Ctrl+V 之外，探针也能走同一条路径）
+pub const WM_APP_PASTE: u32 = 0x8001;
+
+pub const CF_UNICODETEXT: u32 = 13;
+pub const VK_CONTROL: usize = 0x11;
+pub const VK_V: usize = 0x56;
+
+/// 粘贴缓冲：`Event.paste` 指向这里。够长（4 KB）能装下任何正常 URL。
+var g_paste_buf: [4096]u8 = undefined;
+pub var paste_count: u32 = 0;
+pub var char_count: u32 = 0;
+
+/// 一个码点编码成 UTF-8，返回字节数（0 表示非法码点）。
+fn encodeUtf8(cp: u21, out: []u8) usize {
+    if (cp < 0x80) {
+        out[0] = @intCast(cp);
+        return 1;
+    } else if (cp < 0x800) {
+        out[0] = @intCast(0xC0 | (cp >> 6));
+        out[1] = @intCast(0x80 | (cp & 0x3F));
+        return 2;
+    } else if (cp < 0x10000) {
+        out[0] = @intCast(0xE0 | (cp >> 12));
+        out[1] = @intCast(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = @intCast(0x80 | (cp & 0x3F));
+        return 3;
+    } else if (cp <= 0x10FFFF) {
+        out[0] = @intCast(0xF0 | (cp >> 18));
+        out[1] = @intCast(0x80 | ((cp >> 12) & 0x3F));
+        out[2] = @intCast(0x80 | ((cp >> 6) & 0x3F));
+        out[3] = @intCast(0x80 | (cp & 0x3F));
+        return 4;
+    }
+    return 0;
+}
+
+/// 读剪贴板的 CF_UNICODETEXT 并转成 UTF-8。没有文本返回 null。
+/// 代理对按 UTF-16 规则合成一个码点；孤立代理项替换成 U+FFFD。
+pub fn pasteFromClipboard() ?[]const u8 {
+    if (IsClipboardFormatAvailable(CF_UNICODETEXT) == 0) return null;
+    if (OpenClipboard(null) == 0) return null;
+    defer _ = CloseClipboard();
+    const h = GetClipboardData(CF_UNICODETEXT) orelse return null;
+    const raw = GlobalLock(h) orelse return null;
+    defer _ = GlobalUnlock(h);
+
+    const src: [*]const u16 = @ptrCast(@alignCast(raw));
+    var i: usize = 0;
+    var o: usize = 0;
+    while (i < 0x10000) : (i += 1) {
+        const cu: u16 = src[i];
+        if (cu == 0) break;
+        var cp: u21 = @intCast(cu);
+        if (cu >= 0xD800 and cu <= 0xDBFF) {
+            const lo = src[i + 1];
+            if (lo >= 0xDC00 and lo <= 0xDFFF) {
+                const hi32: u32 = @as(u32, cu) - 0xD800;
+                const lo32: u32 = @as(u32, lo) - 0xDC00;
+                cp = @intCast(0x10000 + (hi32 << 10) + lo32);
+                i += 1;
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (cu >= 0xDC00 and cu <= 0xDFFF) {
+            cp = 0xFFFD;
+        }
+        if (o + 4 > g_paste_buf.len) break;
+        const n = encodeUtf8(cp, g_paste_buf[o..]);
+        if (n == 0) break;
+        o += n;
+    }
+    if (o == 0) return null;
+    paste_count += 1;
+    return g_paste_buf[0..o];
+}
+
+fn ctrlDown() bool {
+    return (@as(u16, @bitCast(GetKeyState(@intCast(VK_CONTROL)))) & 0x8000) != 0;
+}
+
+/// 剪贴板 → 事件。成功返回 true。
+fn emitPaste(ctx: *anyopaque, handler: Handler) bool {
+    if (pasteFromClipboard()) |t| {
+        handler(ctx, .{ .paste = t });
+        return true;
+    }
+    return false;
+}
+
+/// 写剪贴板（UTF-8 → UTF-16）。探针用它造 Ctrl+V 的现场。
+pub fn setClipboardUtf8(text: []const u8) bool {
+    const dec = std.unicode.Utf8View.init(text) catch return false;
+    var it = dec.iterator();
+    var wbuf: [4096]u16 = undefined;
+    var n: usize = 0;
+    while (it.nextCodepoint()) |cp| {
+        if (n + 2 >= wbuf.len) break;
+        if (cp < 0x10000) {
+            wbuf[n] = @intCast(cp);
+            n += 1;
+        } else {
+            const v: u32 = cp - 0x10000;
+            wbuf[n] = @intCast(0xD800 + (v >> 10));
+            wbuf[n + 1] = @intCast(0xDC00 + (v & 0x3FF));
+            n += 2;
+        }
+    }
+    wbuf[n] = 0;
+
+    if (OpenClipboard(null) == 0) return false;
+    defer _ = CloseClipboard();
+    _ = EmptyClipboard();
+    const bytes: usize = (n + 1) * @sizeOf(u16);
+    const h = GlobalAlloc(0x0042, bytes) orelse return false; // GMEM_MOVEABLE
+    const p = GlobalLock(h) orelse return false;
+    @memcpy(@as([*]u8, @ptrCast(p))[0..bytes], std.mem.sliceAsBytes(wbuf[0 .. n + 1]));
+    _ = GlobalUnlock(h);
+    if (SetClipboardData(CF_UNICODETEXT, h) == null) {
+        _ = GlobalFree(h);
+        return false;
+    }
+    return true;
+}
+
+/// 测试用：投递一条 WM_CHAR（走真实 WndProc 路径）
+pub fn postChar(h: HWND, ch: u32) void {
+    _ = PostMessageW(h, WM_CHAR, @intCast(ch), 0);
+}
+
+/// 测试用：投递一条"请粘贴"（真实 Ctrl+V 需要物理按键状态，探针造不出来）
+pub fn postPaste(h: HWND) void {
+    _ = PostMessageW(h, WM_APP_PASTE, 0, 0);
+}
+
+/// 测试用：投递一条 WM_KEYDOWN
+pub fn postKey(h: HWND, vk: usize) void {
+    _ = PostMessageW(h, WM_KEYDOWN, vk, 0);
+}
+
 /// 窗口事件。`close` 之后窗口就没了，别再往里发消息。
+///
+/// `char` 来自 WM_CHAR（真实的、已经过键盘布局/大小写/输入法处理的字符），
+/// `key` 只用于控制键（VK_*）——**别再用 VK 值冒充字符**，那条老捷径在
+/// 大写、符号、中文三种情况下都是错的。
+/// `paste` 来自 Ctrl+V，切片指向模块内的静态缓冲，**下一次粘贴或下一次消息前有效**。
 pub const Event = union(enum) {
     paint,
     size: struct { w: u32, h: u32 },
     lbutton: struct { x: i32, y: i32 },
     key: usize,
+    char: u32,
+    paste: []const u8,
     timer: usize,
     close,
 };
@@ -174,7 +335,28 @@ fn wndProc(h: ?HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isize {
             return 0;
         },
         WM_KEYDOWN => {
+            // Ctrl+V：读剪贴板，交给上面做插入（没有编辑控件可转发 WM_PASTE）
+            if (wp == VK_V and ctrlDown()) {
+                if (emitPaste(ctx, handler)) return 0;
+            }
             handler(ctx, .{ .key = wp });
+            return 0;
+        },
+        WM_APP_PASTE => {
+            _ = emitPaste(ctx, handler);
+            return 0;
+        },
+        WM_CHAR => {
+            // wParam 是 UTF-16 码元（BMP 内即码点）
+            const cu: u32 = @intCast(@as(u16, @truncate(wp)));
+            char_count += 1;
+            handler(ctx, .{ .char = cu });
+            return 0;
+        },
+        WM_UNICHAR => {
+            if (wp == 0xFFFF) return 1; // 被问"支持 UNICHAR 吗"，答支持
+            char_count += 1;
+            handler(ctx, .{ .char = @intCast(wp & 0x1F_FFFF) });
             return 0;
         },
         WM_TIMER => {

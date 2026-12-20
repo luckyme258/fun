@@ -250,6 +250,20 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
             }
         },
         .key => |k| handleKey(s, k),
+        .char => |cp| {
+            // WM_CHAR：真正的字符（已经过键盘布局/大小写/输入法）
+            if (s.addr.editing) {
+                _ = s.addr.key(.{ .codepoint = @intCast(cp) });
+                s.chrome_dirty = true;
+            }
+        },
+        .paste => |t| {
+            // Ctrl+V：整段文本插到光标处
+            if (s.addr.editing) {
+                _ = s.addr.key(.{ .text = t });
+                s.chrome_dirty = true;
+            }
+        },
         .close, .timer => {},
     }
 }
@@ -264,7 +278,9 @@ fn handleKey(s: *State, vk: usize) void {
         s.chrome_dirty = true;
         return;
     }
-    if (vk == win32.VK_RETURN) act = a.key(.enter) else if (vk == win32.VK_BACK) act = a.key(.backspace) else if (vk == win32.VK_LEFT) act = a.key(.left) else if (vk == win32.VK_RIGHT) act = a.key(.right) else if (vk == win32.VK_HOME) act = a.key(.home) else if (vk == win32.VK_END) act = a.key(.end) else if (vk >= 0x20 and vk < 0x7F) act = a.key(.{ .char = @intCast(vk) });
+    if (vk == win32.VK_RETURN) act = a.key(.enter) else if (vk == win32.VK_BACK) act = a.key(.backspace) else if (vk == win32.VK_LEFT) act = a.key(.left) else if (vk == win32.VK_RIGHT) act = a.key(.right) else if (vk == win32.VK_HOME) act = a.key(.home) else if (vk == win32.VK_END) act = a.key(.end);
+    // 字符一律走 WM_CHAR（`char` 事件），这里不再用 VK 值冒充字母——
+    // 那条捷径在大写、符号、中文三种情况下都是错的。
 
     if (act == .submit) {
         var norm_buf: [1024]u8 = undefined;
@@ -512,6 +528,50 @@ pub fn main() !void {
 
         const moved = p.scrollBy(-10);
         ok("到顶后再往上滚不产生重绘", !moved, "scrollBy 返回 false");
+    }
+
+    // ---- 3b) 真字符路径：WM_CHAR（大写/符号/中文）与 Ctrl+V 粘贴 ----
+    {
+        st.addr.set("");
+        st.addr.focus();
+
+        for ("ABC") |ch| win32.postChar(win.hwnd, ch);
+        win32.postChar(win.hwnd, ':');
+        win32.postChar(win.hwnd, '/');
+        var guard: u32 = 0;
+        while (guard < 32) : (guard += 1) {
+            if (!win.pump()) break;
+        }
+        var tb: [96]u8 = undefined;
+        const s1 = std.fmt.bufPrint(&tb, "\"{s}\"（{d} 字节）", .{ st.addr.text(), st.addr.len }) catch "?";
+        ok("WM_CHAR 大写与符号原样落进地址栏", std.mem.eql(u8, st.addr.text(), "ABC:/"), s1);
+        var tb2: [96]u8 = undefined;
+        const s1b = std.fmt.bufPrint(&tb2, "char_count={d}", .{win32.char_count}) catch "?";
+        ok("WM_CHAR 计数与投递数一致", win32.char_count == 5, s1b);
+
+        win32.postChar(win.hwnd, 0x4E2D); // 中
+        win32.postChar(win.hwnd, 0x6587); // 文
+        guard = 0;
+        while (guard < 32) : (guard += 1) {
+            if (!win.pump()) break;
+        }
+        var tb3: [96]u8 = undefined;
+        const s2 = std.fmt.bufPrint(&tb3, "\"{s}\"（{d} 字节）", .{ st.addr.text(), st.addr.len }) catch "?";
+        ok("WM_CHAR 中文按 UTF-8 存（6 字节）", std.mem.eql(u8, st.addr.text(), "ABC:/中文") and st.addr.len == 11, s2);
+
+        // 粘贴：整段落在光标处（此刻光标在尾部）
+        _ = win32.setClipboardUtf8("fun://docs");
+        win32.postPaste(win.hwnd);
+        guard = 0;
+        while (guard < 32) : (guard += 1) {
+            if (!win.pump()) break;
+        }
+        var tb4: [128]u8 = undefined;
+        const s3 = std.fmt.bufPrint(&tb4, "\"{s}\"（paste={d}）", .{ st.addr.text(), win32.paste_count }) catch "?";
+        ok("Ctrl+V 粘贴整段落进地址栏", std.mem.eql(u8, st.addr.text(), "ABC:/中文fun://docs"), s3);
+
+        st.addr.set("");
+        st.addr.blur();
     }
 
     // ---- 4) 后退 / 前进：复用已解析文档 ----
