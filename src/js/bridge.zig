@@ -184,7 +184,10 @@ pub const Prelude =
     \\    while (p) { if (p === sub.target) return true; p = p.parentNode; }
     \\    return false;
     \\  }
+    \\  // 片段（DocumentFragment）整段搬进树时，规范只排一条记录（addedNodes 是那批孩子），
+    \\  // 我们是逐个 append 的，所以给内层调用套静音闸，外层只发一条合成记录。
     \\  g.__moNotify = function(target, kind, d){
+    \\    if (g.__moMute) return;
     \\    var subs = g.__moSubs;
     \\    if (!subs.length) return;
     \\    for (var i = 0; i < subs.length; i++) {
@@ -331,14 +334,21 @@ pub const Prelude =
     \\  }
     \\  Node.prototype.appendChild = function(n){
     \\    ensurePreInsertionValidity(this, n, null);
-    \\    // 片段：按规范把它的孩子搬过来，片段自己永远不进树
+    \\    // 片段：把它的孩子搬过来，片段自己永远不进树；记录也按规范只发两条
+    \\    // （片段上一条 removedNodes、父节点上一条 addedNodes），不是每个孩子一条。
     \\    if (n.nodeType === 11) {
     \\      var kids = n.children.slice();
-    \\      for (var fi = 0; fi < kids.length; fi++) {
-    \\        kids[fi].parentNode = null;
-    \\        this.appendChild(kids[fi]);
-    \\      }
-    \\      n.children.length = 0;
+    \\      if (g.__moNotify && kids.length) g.__moNotify(n, 'childList', { removed: kids, prev: null, next: null });
+    \\      g.__moMute = (g.__moMute || 0) + 1;
+    \\      try {
+    \\        n.children.length = 0;
+    \\        for (var fi = 0; fi < kids.length; fi++) this.appendChild(kids[fi]);
+    \\      } finally { g.__moMute--; }
+    \\      if (g.__moNotify && kids.length) g.__moNotify(this, 'childList', {
+    \\        added: kids,
+    \\        prev: this.children.length > kids.length ? this.children[this.children.length - kids.length - 1] : null,
+    \\        next: null
+    \\      });
     \\      return n;
     \\    }
     \\    if (n.parentNode) n.parentNode.removeChild(n);
@@ -376,8 +386,23 @@ pub const Prelude =
     \\    for (var i = 0; i < arguments.length; i++) this.insertBefore(this.__toNode(arguments[i]), first);
     \\  };
     \\  Node.prototype.replaceChildren = function(){
-    \\    while (this.children.length) this.removeChild(this.children[0]);
-    \\    for (var i = 0; i < arguments.length; i++) this.appendChild(this.__toNode(arguments[i]));
+    \\    // replace all 只有一条记录：removedNodes 是全部旧孩子，addedNodes 是新参数。
+    \\    // 参数里本来就是这个父节点的孩子，也要同时出现在 removed 与 added 里（不许拆成多条）。
+    \\    var old = this.children.slice();
+    \\    var nextNodes = [];
+    \\    for (var i = 0; i < arguments.length; i++) {
+    \\      var a = this.__toNode(arguments[i]);
+    \\      if (a.nodeType === 11) { for (var q = 0; q < a.children.length; q++) nextNodes.push(a.children[q]); }
+    \\      else nextNodes.push(a);
+    \\    }
+    \\    g.__moMute = (g.__moMute || 0) + 1;
+    \\    try {
+    \\      while (this.children.length) this.removeChild(this.children[0]);
+    \\      for (var j = 0; j < nextNodes.length; j++) this.appendChild(nextNodes[j]);
+    \\    } finally { g.__moMute--; }
+    \\    if (g.__moNotify && (old.length || nextNodes.length)) {
+    \\      g.__moNotify(this, 'childList', { removed: old, added: nextNodes, prev: null, next: null });
+    \\    }
     \\  };
     \\  Node.prototype.remove = function(){
     \\    if (this.parentNode) this.parentNode.removeChild(this);
@@ -715,8 +740,20 @@ pub const Prelude =
     \\    if (ref === null) return this.appendChild(n);
     \\    if (n.nodeType === 11) {
     \\      var fk = n.children.slice();
-    \\      n.children.length = 0;
-    \\      for (var fi = 0; fi < fk.length; fi++) { fk[fi].parentNode = null; this.insertBefore(fk[fi], ref); }
+    \\      if (g.__moNotify && fk.length) g.__moNotify(n, 'childList', { removed: fk, prev: null, next: null });
+    \\      g.__moMute = (g.__moMute || 0) + 1;
+    \\      try {
+    \\        n.children.length = 0;
+    \\        for (var fi = 0; fi < fk.length; fi++) { fk[fi].parentNode = null; this.insertBefore(fk[fi], ref); }
+    \\      } finally { g.__moMute--; }
+    \\      if (g.__moNotify && fk.length) {
+    \\        var fj = this.children.indexOf(fk[0]);
+    \\        g.__moNotify(this, 'childList', {
+    \\          added: fk,
+    \\          prev: fj > 0 ? this.children[fj - 1] : null,
+    \\          next: fj + fk.length < this.children.length ? this.children[fj + fk.length] : null
+    \\        });
+    \\      }
     \\      return n;
     \\    }
     \\    if (n === ref) return n;
@@ -1355,11 +1392,32 @@ pub const Prelude =
     \\    if (n === null || n === undefined || old === null || old === undefined) throw new TypeError('replaceChild: node is required');
     \\    if (old.parentNode !== this) domError('the node to replace is not a child of this node', 'NOT_FOUND_ERR');
     \\    ensurePreInsertionValidity(this, n, old, true);
-    \\    if (n === old) return old;
+    \\    // 自己换自己：规范上仍然是「摘掉再插回」，两条记录，不能什么都不发。
+    \\    if (n === old) {
+    \\      var si = this.children.indexOf(old);
+    \\      if (g.__moNotify) {
+    \\        g.__moNotify(this, 'childList', { removed: [old], prev: si > 0 ? this.children[si - 1] : null, next: si + 1 < this.children.length ? this.children[si + 1] : null });
+    \\        g.__moNotify(this, 'childList', { added: [old], prev: si > 0 ? this.children[si - 1] : null, next: si + 1 < this.children.length ? this.children[si + 1] : null });
+    \\      }
+    \\      return old;
+    \\    }
     \\    if (n.nodeType === 11) {
     \\      var kids = n.children.slice();
-    \\      for (var fi = 0; fi < kids.length; fi++) { kids[fi].parentNode = null; this.insertBefore(kids[fi], old); }
-    \\      n.children.length = 0;
+    \\      if (g.__moNotify && kids.length) g.__moNotify(n, 'childList', { removed: kids, prev: null, next: null });
+    \\      g.__moMute = (g.__moMute || 0) + 1;
+    \\      try {
+    \\        n.children.length = 0;
+    \\        for (var fi = 0; fi < kids.length; fi++) { kids[fi].parentNode = null; this.insertBefore(kids[fi], old); }
+    \\      } finally { g.__moMute--; }
+    \\      if (g.__moNotify && kids.length) {
+    \\        var oi = this.children.indexOf(old);
+    \\        var st = (oi >= kids.length) ? oi - kids.length : 0;
+    \\        g.__moNotify(this, 'childList', {
+    \\          added: kids,
+    \\          prev: st > 0 ? this.children[st - 1] : null,
+    \\          next: st + kids.length < this.children.length ? this.children[st + kids.length] : null
+    \\        });
+    \\      }
     \\      this.removeChild(old);
     \\      return old;
     \\    }
