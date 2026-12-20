@@ -54,7 +54,7 @@ NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、l
 3. **渲染对接**：实现 litehtml 的 draw 回调 → 翻译成 D3D11 绘制调用。
 4. **事件循环整合**：Win32 消息循环 ↔ QuickJS `JS_ExecutePendingJob` ↔ 定时器。
 
-> 现状：第 1 项是唯一的大头，已到 C17（真页面 `#root` 挂 React 跑通；WPT 已于 2026-12-20 在 C17 之后复跑，`dom/nodes` **64.57%**）；第 2 项的外壳层已从 QuickShark 移植（`src/shell/`）；第 3 项已由 T1–T7-A 打通；第 4 项已由 T7-B 接上真窗口（GDI 路径全绿）。
+> 现状：第 1 项是唯一的大头，已到 C17（真页面 `#root` 挂 React 跑通；WPT 已于 2026-12-20 在 C17 之后复跑，`dom/nodes` **64.62%**）；第 2 项的外壳层已从 QuickShark 移植（`src/shell/`）；第 3 项已由 T1–T7-A 打通；第 4 项已由 T7-B 接上真窗口（GDI 路径全绿）。
 
 ## D3D11 绘制参考：本地 MyZig（zcat）
 
@@ -122,7 +122,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T7-C | 真页面上屏 + 导航与地址栏 | 已完成 17/17（`zig build t7c-page`） |
 | — | JS 路线评估：整页重建到底多贵 | ✅ 完成，ReleaseSmall 实测 16.25 / 53.63 / 189.40 ms（S/M/L = 2.8/11.5/41.9 KB），**否决整页重建**；同时确认 litehtml 的树可变（`appendChild`/`set_attr`/`render_if_needed`），改走「改树 + 重排」= 0.81 / 5.28 / 20.50 ms。详见 `docs/T7-JS支持路线评估.md` |
 | T7-D | 可变树验证（改节点 + 重排 + 指令对账） | ✅ 完成，34/34 断言 PASS。改属性 0.13 ms、改结构 6 ms（渲染树重建固定税）、重排 4–5.9 ms；6.4 KB 页面单次改动 ≈4.9–11.9 ms，对照整页重建 ≈24 ms。上游零改动，`docs/T7-D-可变树验证.md` |
-| T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 进行中，已到 **C17**：WPT `dom/nodes` **64.57%**（2,374 条 / **1,533 过** / 841 失败，2026-12-20 在 C17 之后全量复跑，较 C13 的 1,528 多 5 条）、`dom/ranges` 41/88（46.59%，仍是 C13 时点未复跑）；哨兵 React 18.2 与 Vue 3.5 均通过。逐档：E 1.82% → C5 21.13% → C7 25.79% → C9 42.84% → C11 53.43% → C12（Range）61.27% → C13 64.36%。**C14 排版量测**：`getBoundingClientRect`（视口坐标 = 文档坐标 − 滚动量）+ `getComputedStyle`（13 属性）。**C15 页面脚本宿主**：`src/js/script.zig` 接进 `Page`（内联脚本 + 微任务抽干 + 滚动注入）。**C16 初始树同步**：litehtml 解析出的整棵树镜像进 JS 层（`fun_node_attrs_dump` 按 78 个名字白名单取**源 HTML 属性** + `__mirrorKids` 贴 `__p`）。**C17 真页面挂 React**：`zig build t7e-mount` PASS —— `#root` 来自 litehtml，`createRoot().render()` 后页高 114→181、画出 `Mounted React`，点击 → `setState` → `count 0` 变 `count 1`（React 合成事件委托在我们这套 DOM 上通了）。回归：`check` 全绿（`t7d` 34/34 + 各探针 PASS）、`t7c-page` 17/17。**下一步**：任意名属性（`data-*`）、镜像一致性、`setTimeout`/`rAF` 宿主、CSS 选择器转义、活体集合。目标 G1+G2 = 4,504 条断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268）。`docs/T7-E-WPT基线.md` |
+| T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 进行中，已到 **C17**：WPT `dom/nodes` **64.62%**（2,374 条 / **1,534 过** / 840 失败，2026-12-20 复跑；失败已按原因聚类，见 `docs/T7-E-失败聚类-2026-12-20.md`）、`dom/ranges` 41/88（46.59%，仍是 C13 时点未复跑）；哨兵 React 18.2 与 Vue 3.5 均通过。逐档：E 1.82% → C5 21.13% → C7 25.79% → C9 42.84% → C11 53.43% → C12（Range）61.27% → C13 64.36%。**C14 排版量测**：`getBoundingClientRect`（视口坐标 = 文档坐标 − 滚动量）+ `getComputedStyle`（13 属性）。**C15 页面脚本宿主**：`src/js/script.zig` 接进 `Page`（内联脚本 + 微任务抽干 + 滚动注入）。**C16 初始树同步**：litehtml 解析出的整棵树镜像进 JS 层（`fun_node_attrs_dump` 按 78 个名字白名单取**源 HTML 属性** + `__mirrorKids` 贴 `__p`）。**C17 真页面挂 React**：`zig build t7e-mount` PASS —— `#root` 来自 litehtml，`createRoot().render()` 后页高 114→181、画出 `Mounted React`，点击 → `setState` → `count 0` 变 `count 1`（React 合成事件委托在我们这套 DOM 上通了）。回归：`check` 全绿（`t7d` 34/34 + 各探针 PASS）、`t7c-page` 17/17。**下一步**：任意名属性（`data-*`）、镜像一致性、`setTimeout`/`rAF` 宿主、CSS 选择器转义、活体集合。目标 G1+G2 = 4,504 条断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268）。`docs/T7-E-WPT基线.md` |
 | T7-W | WPT 跑测器（判卷器）语义对齐 | 🚧 进行中。已修三处：`setup()` 同步执行回调、`async_test(fn)` 把 `t` 传进回调、`__finalize()` 把未结束用例记 timeout（防 tests 分母缩水）。`docs/TODO.md` §T7-W |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | ✅ 完成（2026-12-20）：**T7-F-A** DOM/事件层（`contentDocument`/`contentWindow`/12 个 `on*`/异步 `load`，`zig build t7e-iframe` A1–A22 PASS）；**T7-F-B** 子文档真上屏（`src/page/frames.zig`：同一 canvas 上第二份文档、画在父文档之后、裁剪 = 盒子 ∩ 内容区、命中翻译到子文档坐标，`zig build frames` B1–B9 PASS）。已知限制：不参与父页面层叠上下文、内容来自宿主回调（`net` 未接）、点击尚未穿透到 shell、嵌套 iframe 不扫。`docs/TODO.md` §T7-F |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml） | ✅ 完成，`onlyeuro`（Shopify，内联 CSS 后 871.7 KB）首屏 **≈441 ms**（建树 424 ms / 布局 13.2 ms / 绘制 3.8 ms），页高 5,765 px，522 条文字指令；删 CSS 后页高 30,499 px（**CSS 压缩 5.3×**，flex/grid 生效）。**纠正**：litehtml 其实支持 `var()`（最小样例像素精确）。真实短板是**宿主没加载图片**：适配层的 `load_image` / `get_image_size` / `draw_image` 三个回调都已转发（`src/platform/litehtml_adapter.cpp`），是 `src/page/host.zig` 的 `cbLoadImage` 只登记 URL 并直接 `return 0`，所以 `image_id` 恒 0。`docs/T7-SITE-真实站点体检.md` |
@@ -141,7 +141,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 - **仪表**：`bench -Dfast -Dbench-runs=20`（时间，六段分档 + `zig-out\bench.json`，口径 `docs/PERF-口径.md`）；`bench-res -Dfast -Dalloc-perf=true -Dbench-runs=10`（资源，rss/分配/存活/CPU/体积 + `zig-out\bench_res.json`，口径 `docs/PERF-资源.md`；不给 `-Dalloc-perf` 也能跑，但分配与存活两列恒 0）。`-Dfast` = 全局 ReleaseFast，`-Drelease` 是 ReleaseSmall 体积档，两者别混。
 - **其他**：`parse-split`（解析分段）、`t7b`（真窗口联调）。
 
-待办与工单统一记在 **`docs/TODO.md`**（T1–T7-D/S/F 已完成（T7-F A+B 都完成）；T7-E 进行中 64.57%；T7-W 进行中；T7-C 已完成；T15/T16 已完成（T16-B 待开工）；T8 改名已完成（2026-12-20）；T9 已定案：`-Doptimize` 不存在，`-Drelease`=ReleaseSmall）。已完成的实施记录在 `docs/TODO-归档.md`，仓库整体盘点见 `docs/项目梳理-2026-12-19.md`。
+待办与工单统一记在 **`docs/TODO.md`**（T1–T7-D/S/F 已完成（T7-F A+B 都完成）；T7-E 进行中 64.62%；T7-W 进行中；T7-C 已完成；T15/T16 已完成（T16-B 待开工）；T8 改名已完成（2026-12-20）；T9 已定案：`-Doptimize` 不存在，`-Drelease`=ReleaseSmall）。已完成的实施记录在 `docs/TODO-归档.md`，仓库整体盘点见 `docs/项目梳理-2026-12-19.md`。
 
 ## 里程碑（草案）
 
@@ -173,6 +173,7 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 ├─ LICENSE                     # 项目协议（GPL-3.0-or-later）
 ├─ CONTRIBUTING.md             # 贡献授权 / 名称使用 / 提交前硬规矩
 ├─ README.md                   # 本文档
+├─ AGENTS.md                   # 协作约定：>30 秒命令必须后台跑 + 编译期间主动提醒可并行的事
 ├─ build.zig                   # 外壳层单测 + gfx 探针（T3/T4/T2/T5/T6）+ litehtml 静态库与适配层探针
 ├─ ref/                        # 参考源码（浅克隆，不参与构建，已 gitignore）
 │  ├─ lexbor/                  # https://github.com/lexbor/lexbor  commit a3ef349（仅参考，未参与构建）
@@ -190,7 +191,7 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 │  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，3,445 行）+ script.zig（页面脚本宿主：内联 script + 微任务抽干）
 │  └─ page/                    # page.zig（文档 + 容器 + 滚动 + draw + 子文档挂载）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）/ frames.zig（T7-F-B 子文档上屏）/ images.zig（图片 LRU 纹理槽）/ url.zig / address.zig
 ├─ test/                       # smoke_* / probe_*（T2–T7-E 各档探针：t4、t2、t5、t6、t7b、t7c_page、t7d、t7e_rect / t7e_script / t7e_mount / t7e_react / t7e_vue …）/ probe_site / fixtures（JPEG 夹具 + 生成脚本）
-└─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、T7-D 可变树验证、T7-S 真实站点体检、T7-JS与DOM 资产盘点与路线、T7-E DOM 绑定规格、壳层来源清单、TODO.md（待办工单）
+└─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、T7-D 可变树验证、T7-S 真实站点体检、T7-JS与DOM 资产盘点与路线、T7-E DOM 绑定规格、T7-E WPT 基线与失败聚类、壳层来源清单、TODO.md（待办工单）
 ```
 
 ## 许可证

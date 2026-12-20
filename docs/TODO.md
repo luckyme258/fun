@@ -12,10 +12,12 @@
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 已完成（17/17） | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
-| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.57%** = 2374 / 1533 过 / 841 失败，2026-12-20 在 C17 之后全量复跑，较 C13 的 1528 多 5 条；`dom/ranges` 46.59% 仍是 C13 时点未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
+| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.62%** = 2374 / 1534 过 / 840 失败，2026-12-20 复跑（比 C17 后那次多 1 条）；失败已聚类，判卷器/宿主侧约 **117 条（13.9%）**，见 `docs/T7-E-失败聚类-2026-12-20.md`；`dom/ranges` 46.59% 仍是 C13 时点未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；**iframe 的 `load` 派发 JS 侧已有（T7-F-A）**，缺的是 harness 侧把 iframe 文档接进来；仍缺真实定时器、超时机制） | T7-E |
 | T7-F | iframe / 子文档加载（多文档模型 + 上屏） | P1 | **T7-F-A / T7-F-B 都已完成（2026-12-20）**：DOM/事件（`contentDocument`/`contentWindow`/`load`）+ 真上屏（同一 canvas 第二份文档、画在父文档之后、裁到 iframe 盒子）；`t7e-iframe` A1–A22、`frames` B1–B9 全过，check exit=0。未做：层叠顺序、点击穿透、嵌套、网络内容来源 | T7-E |
 | T7-F-C | iframe 跨文档对账 + 点击穿透 + 嵌套 | P2 | 待开工（父改子/子改父出字对账、shell 命中接 `Frames.hitTest`、嵌套一层） | T7-F |
+| T7-W-B | `__missing` 记录器判定修正（沿原型链判 + 排除 `_`/`__` 内部名） | **P1** | 待开工。现在 Top6 全是噪音（`Node.parentNode` 6,298 次），不修则 111 条 `TypeError: not a function` 无法归因。判据：`parentNode` / `_attrNodes` 命中归零，`attachShadow` 等真缺项留在名单里 | T7-E |
+| T7-W-C | 跑测器接 `Host.setFrameSource`（iframe `src` 按文档目录解析） | **P1** | 待开工。`Document-createElement-namespace.html` 的 40 条全卡在 `iframe.onload` 永不派发。判据：该文件 40 条从 `timeout` 变成真跑（通过或真失败），总通过率 +≥3 个百分点 | T7-W |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**36 文件 595 行；代码 26 文件 517 行 / 41 个符号**，见本节复测） | P2 | 已完成（2026-12-20，两刀） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 已完成（结论：`-Drelease` = ReleaseSmall；新增 `-Dfast` = ReleaseFast，性能口径） | — |
 | T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |

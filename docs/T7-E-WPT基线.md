@@ -747,3 +747,54 @@ SUMMARY files=391 skipped=7 tests=2374 pass=1533 fail=841 script_err=52 rate=64.
 - §6 与 §15 里「几何要等 T7-B 上屏」的旧口径：**T7-B 已完成**（GDI 上屏 13/13、0 px 差），
   但 `getBoundingClientRect` 目前只对块级给真值，inline 元素矩形仍为 0（欠账记在 `docs/TODO.md`）。
 - §16.4 的排序（`CSS.escape`、活集合、NamedNodeMap、插入前校验、iframe）不受本次复跑影响，仍是下一步的按数排序。
+
+---
+
+## 18. 2026-12-20 复跑与失败聚类（64.57% → 64.62%）
+
+```
+SUMMARY files=391 skipped=7 tests=2374 pass=1534 fail=840 script_err=52 rate=64.62%
+```
+
+- 与 §17 对比：`tests` 2374 条不变，`pass` **1533 → 1534（+1）**，`fail` 841 → 840，
+  `script_err` 52 不变。**T7-F-A / T7-F-B 落地后没有回归**（这条是这次复跑的主要目的）。
+- 原文日志：`C:\Windows\TEMP\bg_wptfull.log`（218.7 KB，`B/F/X/R` 行齐全）。
+- 本轮额外把 840 条失败按**性质 + 主题**聚类，报告落在 `docs/T7-E-失败聚类-2026-12-20.md`。
+
+### 18-1 三条主簇（这是接下来排期的依据）
+
+| 簇 | 条数 | 关键事实 |
+|---|---|---|
+| `TypeError` | 213（25.4%） | 其中 **111 条是 `TypeError: not a function`，没有函数名**（QuickJS 原始消息不带属性名） |
+| `assert_equals` | 204（24.3%） | 其中 **65 条是"该返回节点却返回 null/undefined"**（`[object Object]` vs `null`） |
+| `timeout` | 97（11.5%） | **40 条来自同一个文件** `Document-createElement-namespace.html`，原因见 18-2 |
+
+### 18-2 40 条 timeout 的根因（已定位，未修）
+
+`Document-createElement-namespace.html` 第 105–113 行：一个 `async_test` 里 `createElement("iframe")`、
+设 `src` 指向子资源、`iframe.onload = t.step_func_done(...)`、`appendChild` 后等 `load`。
+
+- `load` 的派发链（`g.__frameLoad`）T7-F-A 已经通了，但它需要**接入方主动喂内容**。
+- `tools/wpt_run.zig` **没有接 `Host.setFrameSource`** → `src` 永远不加载 → `load` 永远不派 → 用例永不结束。
+- 结论：这不是 DOM 缺陷，是跑测器缺接线。**接一次 = 40 条（4.8%）从 timeout 变成真跑。**
+- 接线的部件已经现成：`wpt_run.zig` 里的 `dirOf()` / `joinPath()` 就是按文档目录解析相对 URL 用的。
+
+### 18-3 `__missing` 记录器失真（前 6 名全是噪音）
+
+`g.__missing` 在 389 个文件里累计 11,005 次命中，但 Top6 是 `Node.parentNode`（6,298）、`Node._attrNodes`（1,631）、
+`Node._ln`（1,002）、`Node._prefix`（645）、`Node.toJSON`（406）、`Node._ns`（307）——全是**有的**东西。
+
+- 原因：记录条件 `v === undefined && !(k in t)` 里的 `t` 是当前对象，不是整条原型链。
+  "沿原型链取到 `undefined`、当前对象没有自有属性"就全被记成缺失。
+- 影响：**在修好之前，任何"缺哪个 API"的统计都不能用**，包括 18-1 那 111 条 `not a function` 的归因。
+- 真缺的成员（从 Top7 起）：`attachShadow`(45)、`focus`/`form`(16)、`firstElementChild`/`parentElement`/
+  `insertAdjacentElement`(14)、`lastElementChild`/`insertAdjacentText`(12)、`offsetTop`(9)、`isEqualNode`(9)、
+  `isSameNode`(8)、`defaultView`(8)、`content`(5)、`createTreeWalker`(5)、`childElementCount`(5)。
+
+### 18-4 判卷器 / 宿主侧合计约 117 条（13.9%）
+
+`timeout` 97 + `EventWatcher`(4) + `format_value`(4) + `assert_greater_than`(3) + `test_driver`(3) +
+`garbageCollect`(2) + `trusted_click`(2) + `trusted_request`(2) ≈ **117 条**。
+
+**所以 64.62% 这个分数目前是低估的**：其中至少一部分是"判卷器不会判"，不是"我们没做对"。
+T7-W 的活优先于继续补 DOM API，理由就是这个。
