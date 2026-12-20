@@ -949,9 +949,14 @@ pub const Prelude =
     \\  });
     \\  Object.defineProperty(Node.prototype, 'isConnected', {
     \\    get: function(){
-    \\      var n = this;
-    \\      while (n.parentNode) n = n.parentNode;
-    \\      return n.nodeType === 9;
+    \\      var n = this, guard = 0;
+    \\      while (n && guard++ < 100000) {
+    \\        // 影子根的 parentNode 是 null，连接性必须经 host 往上问
+    \\        if (n.nodeType === 9) return true;
+    \\        if (n.nodeType === 11 && n.host) { n = n.host; continue; }
+    \\        n = n.parentNode;
+    \\      }
+    \\      return false;
     \\    }
     \\  });
     \\  Node.prototype.__attrKey = function(name){
@@ -1506,6 +1511,8 @@ pub const Prelude =
     \\    var guard = 0;
     \\    while (n && guard++ < 100000) {
     \\      if (n.nodeType === 9) return true;
+    \\      // 影子根没有 parentNode，连接性要经 host 往上走（批 1 的最小补丁）
+    \\      if (n.nodeType === 11 && n.host) { n = n.host; continue; }
     \\      n = n.parentNode;
     \\    }
     \\    return false;
@@ -2220,11 +2227,52 @@ pub const Prelude =
     \\    }
     \\    return null;
     \\  };
-    \\  Node.prototype.getRootNode = function(){
+    \\  Node.prototype.getRootNode = function(opts){
+    \\    var composed = !!(opts && opts.composed);
     \\    var n = this;
     \\    while (n.parentNode) n = n.parentNode;
+    \\    // 我们的树模型里 document 不在 parentNode 链上（html 的 parentNode 是 null），
+    \\    // 所以爬到 html 时按规范补一步回 document；detached 元素必须返回它自己，
+    \\    // 用 documentElement === n 区分，不要拿 _doc 乱判。
+    \\
+    \\    // html.parentNode 就是那个裸 doc 节点，爬到 doc 自然停；但 WPT 比的是 JS 里
+    \\    // 被 wrapRec 包过的 document，裸 doc !== document（实测 el.getRootNode()===document 为 false），
+    \\    // 所以终局把裸 doc 换回 JS 那层。下面的 composed 循环也走这条收尾。
+    \\    while (composed && n && n.host) {
+    \\      n = n.host;
+    \\      while (n.parentNode) n = n.parentNode;
+    \\    }
+    \\    if (n && n.nodeType === 9 && n === g.__rawDoc) n = g.document;
     \\    return n;
     \\  };
+    \\  // ---- 影子 DOM（T7-W-SHADOW 批 1：最小闭环）----
+    \\  // children 是每个节点上的普通数组，影子树挂在 ShadowRoot 自己的 children 上，
+    \\  // 所以 childNodes / firstChild / querySelectorAll 天然看不到影子内容，不需要改遍历。
+    \\  function ShadowRootCtor(){}
+    \\  ShadowRootCtor.prototype = Object.create(Node.prototype);
+    \\  ShadowRootCtor.prototype.constructor = ShadowRootCtor;
+    \\  g.ShadowRoot = ShadowRootCtor;
+    \\  Node.prototype.attachShadow = function(init){
+    \\    if (!init || typeof init !== 'object') throw new TypeError('attachShadow: init is required');
+    \\    var mode = String(init.mode);
+    \\    if (mode !== 'open' && mode !== 'closed') {
+    \\      domError('attachShadow: mode must be "open" or "closed"', 'TypeError');
+    \\    }
+    \\    if (this.__shadow) domError('attachShadow: the element already hosts a shadow root', 'NotSupportedError');
+    \\    var sr = new Node('#document-fragment', false, '', 11);
+    \\    Object.setPrototypeOf(sr, ShadowRootCtor.prototype);
+    \\    sr.host = this;
+    \\    sr.mode = mode;
+    \\    sr.delegatesFocus = !!init.delegatesFocus;
+    \\    sr.slotAssignment = init.slotAssignment ? String(init.slotAssignment) : 'named';
+    \\    sr._doc = this._doc || __docOfNode(this);
+    \\    this.__shadow = sr;
+    \\    return sr;
+    \\  };
+    \\  Object.defineProperty(Node.prototype, 'shadowRoot', {
+    \\    configurable: true,
+    \\    get: function(){ return this.__shadow && this.__shadow.mode === 'open' ? this.__shadow : null; }
+    \\  });
     \\  // ---- 命名空间查询（DOM 规范的 "locate a namespace"）----
     \\  // 两个坑：
     \\  // ① xml / xmlns 的兜底**只在元素上下文里生效**——DocumentFragment、doctype、detached 注释
@@ -3744,7 +3792,7 @@ pub const Prelude =
     \\  // document 也套一层（原型已在上面对 doc 的创建之前换好了）
     \\  // 文档对象是 Object.create(Node.prototype) 出来的裸对象，不走 Node 构造，
   \\  // 所以这里补一次登记，否则 body/head/documentElement 这类会被记成缺 API。
-  \\  if (g.__wpt) { g.__noteOwn(doc); g.document = doc = g.__wrapRec(doc, 'document'); }
+  \\  if (g.__wpt) { g.__noteOwn(doc); g.__rawDoc = doc; g.document = doc = g.__wrapRec(doc, 'document'); }
     \\
     \\  // 探针用：这一点下面是哪个元素（返回 'TAG@ptr'，没命中返回 '#none'）
     \\  g.__fun_hit = function(x, y){

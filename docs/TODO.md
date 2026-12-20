@@ -1148,6 +1148,33 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 - 27 个文件里 21 个有失败的，先做「`attachShadow` 能挂上 + 影子树不进 `children`」，再看这 21 个文件翻几个；
 - 每步都要逐文件对账，`DOWN` 必须为空——影子树最容易把 `childNodes` 口径搞坏，那是全量通吃的风险点。
 
+### 批 1 已落地（2026-12-21，最小闭环，DOWN 0）
+
+范围：`attachShadow` / `shadowRoot` / `ShadowRoot` 节点（`nodeType 11`）/ `getRootNode()` / `isConnected` 走 host。
+`<slot>` 分配、flat tree、影子树 id 映射、form 关联留批 2/3。
+
+29 文件清单（`wpt_shadow1.txt`，含 `rootNode.html`）三巡实测：
+
+| 轮次 | 通过 | 相对上一巡 |
+|---|---|---|
+| 基线（`wfull1` 里这 29 个文件） | 47 | — |
+| `sh1`（attachShadow + shadowRoot + ShadowRoot） | 59 | +12 |
+| `sh2`（`isConnected` 经 host） | 61 | DOWN 0 / UP 2 |
+| `sh3`（`getRootNode` 第一版补丁） | 61 | DOWN 0 / UP 0 |
+| `sh4`（`getRootNode` 改回 JS 层 `document`） | **63** | DOWN 0 / UP 2（`rootNode.html` 3→5） |
+
+合计 **47 → 63 = +16**，DOWN 始终为 0。
+
+**`rootNode.html` 两版补丁的教训（值得记一笔）**：第一版按「爬到 `html` 且 `parentNode` 为空」判，
+但实测 `document.documentElement.parentNode` **就是那个裸 doc 节点**（不是 `null`），条件永不成立，
+所以 3/5 一动不动。第二版用 `probe_root.html` 打出身份才看清：`getRootNode()` 返回的是**裸 doc**，
+而 WPT 比较的是 JS 里那个被 `__wrapRec` 包过的 `document`——`el.getRootNode() === document` 为 false。
+改法是收尾一句「裸 doc === `g.__rawDoc` 就换回 `g.document`」，两处（普通 + composed）共用。
+
+**探针踩坑**：探针自己的 `id()` 辅助函数对 document 取 `.id` 会抛 `TypeError: cannot read property 'id' of undefined`
+（`document.id` 走 Node 原型的 getter，裸 doc 上没有 `__p`）。探针里一切取属性都得 `try/catch` 包起来，
+否则探针报的错和被测代码无关，白跑一轮。
+
 ---
 
 ## T7-W-STYLE　跑测器不跑样式级联，页内 `<style>` 对计算样式无效（2026-12-21 立单）

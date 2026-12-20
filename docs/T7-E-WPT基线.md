@@ -1465,3 +1465,54 @@ body 依然由 `injectBody` 重建；head 里的样式活到最后，`append_chi
 按钮被插进容器后，litehtml 只对**新子节点** `apply_stylesheet`，**不会重新匹配容器自身**的
 `:has(button)`，容器的 computed 仍是 `block` → 焦点没有理由被丢。要修必须让上游在插入后重算祖先选择器，
 属「上游零改动」约定的例外，单独立项。
+
+### 25-8 影子树批 1：`attachShadow` / `getRootNode`，全量 +16，DOWN 0（2026-12-21）
+
+批 1 的范围只有 DOM 语义最小闭环：`attachShadow` / `shadowRoot` / `ShadowRoot`（`nodeType 11`）/
+`getRootNode({composed})` / `isConnected` 经 host。`<slot>` 分配、flat tree、影子 id 映射、form 关联没动。
+
+先按 §8.3 抽样：29 文件 157 断言（`wpt_shadow1.txt`，由 `wfull1` 里含 `TypeError: not a function` 的文件名反查生成）。
+
+| 轮次 | 通过 | 相对上一巡 |
+|---|---|---|
+| 基线（`wfull1` 的这 29 个文件） | 47 | — |
+| `sh1`：attachShadow + shadowRoot + ShadowRoot 构造 | 59 | +12 |
+| `sh2`：`isConnected` / `__isConnectedJs` 经 host | 61 | DOWN 0 / UP 2 |
+| `sh3`：`getRootNode` 第一版补丁 | 61 | DOWN 0 / UP 0 |
+| `sh4`：`getRootNode` 改回 JS 层 `document` | 63 | DOWN 0 / UP 2 |
+
+`sh3` 是这次唯一一次「改了但零变化」，值得记住原因：补丁判据是「爬到 `html` 且 `parentNode` 为空」，
+而实测 `document.documentElement.parentNode` **就是那个裸 doc 节点**，条件永不成立。用 `probe_root.html`
+打出身份后才看清第二层：`getRootNode()` 返回裸 doc，WPT 比的却是被 `__wrapRec` 包过的 `document`，
+`el.getRootNode() === document` 为 false。收尾加一句「裸 doc === `g.__rawDoc` 就换回 `g.document`」即通。
+
+**全量实测（`wfull2`，391 文件 4350 断言）：**
+
+| 块 | 通过/总数 | 变化（对 `wfull1`） |
+|---|---|---|
+| chunk1 | 701/842 | +1 |
+| chunk2 | 164/333 | +3 |
+| chunk3 | 332/509 | +9 |
+| chunk4 | 2556/2666 | +3 |
+| 合计 | **3753/4350 = 86.32%** | **+16** |
+
+对账（`wfull1` -> `wfull2`）：**DOWN 0**，UP 11 文件：
+
+| 文件 | 前 | 后 |
+|---|---|---|
+| `Node-isConnected-shadow-dom` | 0 | 2 |
+| `rootNode` | 3 | 5 |
+| `moveBefore-shadow-root` | 0 | 1 |
+| `moveBefore-shadow-host-id-map` | 0 | 2 |
+| `moveBefore-disconnected-id-map` | 1 | 3 |
+| `moveBefore-id-map` | 1 | 3 |
+| `moveBefore-radio-groups` | 0 | 1 |
+| `moveBefore-parent-slot-changed-detach` | 0 | 1 |
+| `form-owner-after-move` | 12 | 13 |
+| `DocumentFragment-getElementById` | 3 | 4 |
+| `ParentNode-querySelector-shadowroot-nth-child` | 0 | 1 |
+
+断言总数从 4348 涨到 4350，是 `rootNode.html` 那两条原本在 `test()` 里就抛早退、没计入的断言现在跑完了。
+
+**结论**：按 §8.4（DOWN 必须 0）成立，批 1 收。剩下的 `TypeError: not a function` 仍是 `<slot>` /
+flat tree 一族（`dialog-moveBefore-shadow-root` 7 条、`form-owner-after-move` 11 条等），进批 2。
