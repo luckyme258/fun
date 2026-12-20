@@ -126,13 +126,19 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 | T7-W | WPT 跑测器（判卷器）语义对齐 | 🚧 进行中。已修三处：`setup()` 同步执行回调、`async_test(fn)` 把 `t` 传进回调、`__finalize()` 把未结束用例记 timeout（防 tests 分母缩水）。`docs/TODO.md` §T7-W |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | ⬜ 待开工（P1）。挡住 `Document-createElement-namespace` 等 40 条用例。`docs/TODO.md` §T7-F |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml） | ✅ 完成，`onlyeuro`（Shopify，内联 CSS 后 871.7 KB）首屏 **≈441 ms**（建树 424 ms / 布局 13.2 ms / 绘制 3.8 ms），页高 5,765 px，522 条文字指令；删 CSS 后页高 30,499 px（**CSS 压缩 5.3×**，flex/grid 生效）。**纠正**：litehtml 其实支持 `var()`（最小样例像素精确）。真实短板是**宿主没加载图片**：适配层的 `load_image` / `get_image_size` / `draw_image` 三个回调都已转发（`src/platform/litehtml_adapter.cpp`），是 `src/page/host.zig` 的 `cbLoadImage` 只登记 URL 并直接 `return 0`，所以 `image_id` 恒 0。`docs/T7-SITE-真实站点体检.md` |
-| T10 | 时间仪表（六段分档 + JSON 基线） | 已完成：`zig build bench -Dfast`，基线 s 51.0 / m 83.7 / l 265.0 / script 42.9 ms，`docs/PERF-口径.md` |
+| T10 | 时间仪表（六段分档 + JSON 基线） | 已完成：`zig build bench -Dfast`，基线（20 轮中位，commit `3474ac2`）s **36.5** / m 81.5 / l 261.1 / script 44.4 ms；`s` 抖动大（36.5–51.0），对外只报中位 + p95。`docs/PERF-口径.md` |
 | T10-B | 资源仪表（内存 / 分配 / CPU / 体积 + JSON 基线） | 已完成：`zig build bench-res -Dfast -Dalloc-perf=true`。实测每元素 **18.7 KB 存活 + 62.5 次分配**（四夹具线性拟合误差 <1%），单页固定成本仅 147 KB/文档；l 页 rss 34.2 MB、CPU 234 ms。`docs/PERF-资源.md` §11 |
 
 跑法：`zig build check`（一把梭：外壳层单测 10/10 + 脏矩形单测 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK`；热缓存 7.12 秒跑完）。
-单跑分别是 `zig build test` / `zig build adapter` / `zig build smoke`（出 `zig-out\t3_offscreen.bmp`）/ `zig build t4`（出 `zig-out\t4_drawlist.bmp`）/ `zig build t2`（出 `zig-out\t2_text.bmp`）/ `zig build t5`（出 `zig-out\t5_image.bmp`）/ `zig build t6`（出 `zig-out\t6_damage.bmp`，并打印 240p/720p/1080p 三段全量 vs 增量的耗时）/ `zig build t7c`（整页重建分段计时，加 `-Drelease=true` 看出货形态）/ `zig build t7d`（可变树验证：改文本/样式/追加/清空 + 重排时段 + 指令对账）/ `zig build t7e-rect`（`getBoundingClientRect` 视口坐标 + `getComputedStyle` 13 属性对账）/ `zig build t7site`（出 `zig-out\bin\probe_site.exe`，用法 `probe_site.exe <页面.html> [视口宽] [out.bmp]`，第三个参数出 GDI 粗绘结构图）/ **`zig build bench -Dfast -Dbench-runs=20`**（时间仪表：canvas/parse/layout/script/draw/raster 六段分档 + `zig-out\bench.json`，口径见 `docs/PERF-口径.md`；`-Dfast` = 全局 ReleaseFast，`-Drelease` 是 ReleaseSmall 体积档，两者别混）/ **`zig build bench-res -Dfast -Dalloc-perf=true -Dbench-runs=10`**（资源仪表：rss / 分配次数 / 存活字节 / CPU 时间 / exe 体积 + `zig-out\bench_res.json`，口径见 `docs/PERF-资源.md`；不给 `-Dalloc-perf` 也能跑，但分配与存活两列恒 0）。
+单跑清单（分五类，**完整 29 个 step 与 14 个选项以 `zig build --help` 为准**，列表见 `docs/项目梳理-2026-12-19.md` §3）：
 
-待办与工单统一记在 **`docs/TODO.md`**（T1–T7-B/D/S 已完成；T7-E 进行中 64.57%；T7-W 进行中；T7-C 已完成；T7-F 待开工；T8 改名已完成（2026-12-20）；T9 待复验）。仓库整体盘点见 `docs/项目梳理-2026-12-19.md`。
+- **单层探针**：`test` / `adapter` / `smoke` / `t2` / `t4` / `t5` / `t6` / `t7c` / `t7c-page` / `t7d` / `t7site`——大多各自落一张 `zig-out\*.bmp`（`t3_offscreen` / `t4_drawlist` / `t2_text` / `t5_image` / `t6_damage`）；`t6` 另打印 240p/720p/1080p 三段全量 vs 增量耗时，`t7c` 加 `-Drelease=true` 看出货形态，`t7site` 出 `zig-out\bin\probe_site.exe`（用法 `probe_site.exe <页面.html> [视口宽] [out.bmp]`）。
+- **DOM 绑定**：`t7e` / `t7e-dom` / `t7e-style` / `t7e-rect` / `t7e-script` / `t7e-react` / `t7e-event` / `t7e-range` / `t7e-vue` / `t7e-hit` / `t7e-mount`。
+- **WPT**：`wpt`（跑测器）/ `wpt-run`（全量跑，清单走 `-Dwpt-list`）。
+- **仪表**：`bench -Dfast -Dbench-runs=20`（时间，六段分档 + `zig-out\bench.json`，口径 `docs/PERF-口径.md`）；`bench-res -Dfast -Dalloc-perf=true -Dbench-runs=10`（资源，rss/分配/存活/CPU/体积 + `zig-out\bench_res.json`，口径 `docs/PERF-资源.md`；不给 `-Dalloc-perf` 也能跑，但分配与存活两列恒 0）。`-Dfast` = 全局 ReleaseFast，`-Drelease` 是 ReleaseSmall 体积档，两者别混。
+- **其他**：`parse-split`（解析分段）、`t7b`（真窗口联调）。
+
+待办与工单统一记在 **`docs/TODO.md`**（T1–T7-B/D/S 已完成；T7-E 进行中 64.57%；T7-W 进行中；T7-C 已完成；T7-F 待开工；T8 改名已完成（2026-12-20）；T9 已定案：`-Doptimize` 不存在，`-Drelease`=ReleaseSmall）。已完成的实施记录在 `docs/TODO-归档.md`，仓库整体盘点见 `docs/项目梳理-2026-12-19.md`。
 
 ## 里程碑（草案）
 
