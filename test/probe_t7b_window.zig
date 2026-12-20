@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! T7-B 探针：真窗口 + DXGI swapchain + 事件驱动脏区。

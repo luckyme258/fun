@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! 图片管线（T16）：抓字节 → 解码即缩放 → 上传纹理 → LRU 缓存 → 贴图槽。

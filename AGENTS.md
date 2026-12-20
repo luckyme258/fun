@@ -29,6 +29,7 @@
 6. 中断后先核对，再决定是否重跑：进程还在吗？`.done` 有了吗？**禁止盲目重跑**。
 7. 发现残留 `zig` 进程：**等它自己退出**（它会把缓存写完），不要 `Stop-Process`——杀掉会留下半写缓存，下一次编译报的错跟真因无关。
 8. 后台任务一起来，**必须在同一条回复里给出"现在能并行做什么"**（见 §7）：不许只回"在跑了，等吧"。
+9. **文本文件一律 UTF-8 无 BOM**（`.md` / `.zig` / `.cpp` / `.h` / `.py` / `.js`），换行交给 git（`core.autocrlf=true`，库里存 LF）。例外只有两类，都是有理由的：**含中文的 `.ps1` 必须带 BOM**（PowerShell 5.1 按 ANSI 读无 BOM 文件，中文会乱、引号会被吃掉）；`third_party/` 与 `ref/` 原样保上游字节，方便日后同步对比。写文件时用 `UTF8Encoding($false)` / `encoding="utf-8"`，别用 PS 的 `Out-File` 默认（会加 BOM）。查：`python tools\check_text.py`（干净 exit 0，发现 BOM exit 1 并列出文件）。2026-12-20 一次扫出 13 个带 BOM 的文件（README / build.zig / bridge.zig / host.zig / images.zig / probe_images.zig / probe_t7b_window.zig 等），都是不同工具写进去的。
 
 ## 3　模板：起一个后台任务
 

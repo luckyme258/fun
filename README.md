@@ -1,4 +1,4 @@
-﻿# fun
+# fun
 
 用 **Zig + D3D11** 打造的低性能电脑友好的轻量级浏览器。
 
@@ -192,6 +192,7 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 │  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，3,446 行）+ script.zig（页面脚本宿主：内联 script + 微任务抽干）
 │  └─ page/                    # page.zig（文档 + 容器 + 滚动 + draw + 子文档挂载）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）/ frames.zig（T7-F-B 子文档上屏）/ images.zig（图片 LRU 纹理槽）/ url.zig / address.zig
 ├─ test/                       # 32 个文件（27 .zig + 4 .c + wpt_harness.js）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
+├─ tools/                      # wpt_run.zig（WPT 跑测器）+ check_text.py（文本编码自检：全项目 UTF-8 无 BOM）
 └─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、T7-D 可变树验证、T7-S 真实站点体检、T7-JS与DOM 资产盘点与路线、T7-E DOM 绑定规格、T7-E WPT 基线与失败聚类、壳层来源清单、TODO.md（待办工单）
 ```
 

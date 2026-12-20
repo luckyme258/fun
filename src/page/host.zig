@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! 真页面宿主：把 litehtml 的 30 个容器回调翻成 DrawList 图元。
