@@ -562,6 +562,10 @@ pub const Prelude =
     \\      this.children.splice(i, 1);
     \\    }
     \\    n.parentNode = null;
+    \\    // 摘下来的节点不再留在 this.children 里，__rewrite 的 forgetTree 扫不到它，
+    \\    // 它的 __p 会变成指向已释放元素的野指针（WPT moveBefore 用例就是这么崩的）。
+    \\    // 规范里摘下的节点仍然活着，只是「暂无原生位置」，所以指针清 0，等重新插入时 relink 再贴。
+    \\    forgetTree(n);
     \\    this.__syncUp();
     \\    return n;
     \\  };

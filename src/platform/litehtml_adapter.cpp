@@ -16,6 +16,9 @@
 
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -674,9 +677,24 @@ fun_node fun_doc_hit_test(void* doc, int32_t x, int32_t y)
     return as_node(el.get());
 }
 
+// 调试钩子：FUN_DBG_CHILDAT=1 时把每次调用的句柄打出来（只用于定位悬垂指针，
+// 默认关闭，不进产品路径）。
+static bool dbg_childat_on()
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char* e = getenv("FUN_DBG_CHILDAT");
+        v = (e && e[0] == '1') ? 1 : 0;
+    }
+    return v == 1;
+}
+
 fun_node fun_node_element_child_at(void* doc, fun_node node, int32_t index)
 {
     (void)doc;
+    if (dbg_childat_on())
+        fprintf(stderr, "[childat] node=0x%llx idx=%d\n", (unsigned long long)(uintptr_t)node, (int)index);
     element* e = as_el(node);
     if (!e || index < 0) return 0;
     int32_t seen = 0;

@@ -12,7 +12,7 @@
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 已完成（17/17） | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
-| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.36%**、`dom/ranges` 46.59%，均为 C13 时点、C16/C17 后未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
+| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.57%** = 2374 / 1533 过 / 841 失败，2026-12-20 在 C17 之后全量复跑，较 C13 的 1528 多 5 条；`dom/ranges` 46.59% 仍是 C13 时点未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；仍缺 iframe load、真实定时器、超时机制） | T7-E |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | P1 | 待开工（挡住 WPT 40 条 `Document-createElement-namespace` 与一批 iframe 用例） | T7-E |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**36 文件 595 行；代码 26 文件 517 行 / 41 个符号**，见本节复测） | P2 | 已完成（2026-12-20，两刀） | T7-C |
@@ -548,6 +548,14 @@ WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`
 - 2026-12-19：**产品名定为 `fun`**（最终名，不再候选）。同日完成第一层改名：本地目录 `E:\codes\zigfly` → `E:\codes\fun`；
   README 标题改 `# fun` 并在开头标注「代码前缀仍为 `zigfly_*`」；`docs/壳层移植与来源清单.md` 三处「Zigfly」改「fun」。
   代码/ABI 层未动，归 T8，且 T8 已升级为「必须做」并加了强制重启点。
+- 2026-12-20：**T8 完成（两刀）**。第一刀 `9981ae9`：`include/zigfly` → `include/fun`，41 个 C ABI 符号 `zigfly_*`→`fun_*`、宏 `ZIGFLY_*`→`FUN_*`（26 文件），文档审计同步；第二刀 `402490a`：模块名 `zf_canvas`→`fun_canvas`（15 处 `@import` + `build.zig` 定义）、README 与 docs 剩余文案。`check` 全绿，`t7c-page` 17/17，`t7e-script|mount|react|vue` 全 PASS。唯一保留：T2 度量样本 `"Zigfly 中文渲染"`。
+- 2026-12-20：`t7c-page` 的「滚动帧 < 16.6ms」判据改为优化构建才判死、debug 只记录 + 100ms 冒烟上界（`68df91e`）。依据：改名前的 `752c06e` worktree 对照在同样负载下同样 FAIL（最快 17.52ms），机器空下来后同代码降到 11.30ms，确认是负载抖动不是回归。
+- 2026-12-20：**WPT 在 C17 之后全量复跑，并抓修一个致命崩溃**。结果 `dom/nodes` 2374 条 / **1533 过** / 841 失败 / script_err 52 = **64.57%**（C13 基线 1528 过 / 64.36%，+5 条），日志归档 `.git/wpt_c20.log`（436 KB）。
+  复跑在第 251 个文件 `dom/nodes/moveBefore/relevant-mutations.html` 段错误中断（`Segmentation fault at address 0xffffffffffffffff`），整个跑测停在那里。
+  定位：给 `fun_node_element_child_at` 加 `FUN_DBG_CHILDAT=1` 钩子打印每次句柄，崩溃前三次是同一个句柄的 idx=0、idx=1、idx=0（前两次成功、第三次炸）→ 该元素已被释放。
+  根因：`removeChild` 先把节点从 `this.children` splice 掉再 `__syncUp`，`__rewrite` 里的 `forgetTree` 只扫剩下的子节点，**被摘掉的节点 `__p` 仍指向被 litehtml 重解析释放的元素**，成野指针。单文件跑不崩是因为那块内存恰好还没被复用，属静默 use-after-free。
+  修法：`removeChild` 里对被摘节点调 `forgetTree(n)` 把 `__p` 清 0（规范里摘下的节点仍活着，只是暂无原生位置），重新插入时 `relinkChildren` 再贴新指针。
+  验证：修后前 251 文件跑完不崩（`files=251 tests=1247 pass=751 rate=60.22%`），全量 391 文件跑到底；`zig build check` 全绿；`t7e-dom|event|hit|style|mount|range` 全 PASS。
 - 2026-12-19：T7-A 完成——litehtml 固定进 `third_party` 并接进 `zig build check`，`build_probe.bat` 删除。
 - 2026-12-19：JS 路线评估完成（不是工单，是 T7-D 的前置论证）——新增探针 `test/probe_t7c_rebuild.c`
   与 `zig build t7c`，实测整页重建 ReleaseSmall 下 16.25 / 53.63 / 189.40 ms（S/M/L），否决 A 方案；
