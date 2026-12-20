@@ -1,0 +1,133 @@
+# 性能口径（bench 仪表）
+
+> 一句话：`zig build bench -Dfast -Dbench-runs=20` 出六段分档耗时 + 一份机器可读 JSON。
+> **口径定义在这份文档里，代码只是执行者。改口径必须回来改这份文档，否则历史数据不可比。**
+
+---
+
+## 1　为什么要有这台仪器
+
+没有固定口径的「我们快/慢」都是拍脑袋。要跟 Chrome / Edge 同台比，必须先做到三件事：
+
+1. 把「打开一个页面」拆成**能对得上浏览器内核阶段**的几段，而不是一个总秒数；
+2. 每段有**明确的起止锚点**（在代码里能指到行），不是估的；
+3. 每次出数都带**构建档、提交号、视口、驱动类型**，让不同时间点的数据可比、可追。
+
+---
+
+## 2　跑法
+
+```powershell
+# 正式口径（速度优先，对外报数用这个）
+zig build bench -Dfast -Dbench-runs=20
+
+# 发布档顺手看一眼（体积优先，不是对比口径）
+zig build bench -Drelease -Dbench-runs=20
+
+# 加测一份真实页面
+zig build bench -Dfast -Dbench-file=C:\path\page.html
+```
+
+| 选项 | 默认 | 说明 |
+|---|---|---|
+| `-Dfast` | 关 | 全局 `ReleaseFast`；**性能口径必须带**，见 §3 |
+| `-Drelease` | 关 | 全局 `ReleaseSmall`（发布体积档） |
+| `-Dbench-runs` | 20 | 每页热态轮数（上限 64）；第 1 轮单独记作冷启动 |
+| `-Dbench-file` | 空 | 额外测一份外部 HTML（追加一行 `file`） |
+| `-Dbench-out` | `zig-out/bench.json` | JSON 落盘路径 |
+| `-Dbench-width` / `-Dbench-height` | 960 / 600 | 视口 |
+
+产物：`zig-out/bench.json` + stdout 一张表。不进 `zig build check`——它要真开 D3D11、跑几十轮，属于度量工具，不是门禁。
+
+---
+
+## 3　构建档：`-Drelease` 不是 ReleaseFast（T9 结论）
+
+`build.zig` 用的是 `standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseSmall })`，所以：
+
+- `zig build -Drelease` → **ReleaseSmall**（发布体积优先）；
+- 没有 `-Doptimize` 这个选项（Zig 0.17 的构建系统只认 `-Drelease` 这个开关，传 `-Doptimize=...` 会直接报 `invalid option`）；
+- 于是新增 `-Dfast`，把**所有模块**（含 gfx / page / script）一起提到 ReleaseFast。只给 bench 提档没意义，混编量出来的数不能用。
+
+JSON 里 `"mode"` 字段记录实际档位，别把它看成装饰。
+
+---
+
+## 4　六段定义
+
+计时锚点全部在 `src/page/page.zig` 的 `openTimed`，以及 `test/bench.zig` 的 `runOnce`；时钟统一 `gfx.nowNs()`（`QueryPerformanceCounter` 级）。
+
+| 段 | 起止锚点 | 包含什么 | **不含**什么 |
+|---|---|---|---|
+| `canvas` | `fun_canvas_create` + `set_viewport` | 建画布、设视口 | 建 D3D11 设备（进程级，只建一次） |
+| `parse` | `fun_doc_create` | gumbo 解析 HTML + 建 DOM 对象 | 样式计算、布局 |
+| `layout` | `fun_doc_render` | 首次样式计算 + 布局 | 重排（属于交互路径，另测） |
+| `script` | `Script.init` + `runInline` | 建 QuickJS 运行时、装 DOM 绑定、跑内联脚本、抽干微任务 | 定时器回调（宿主还是假的） |
+| `draw` | `Page.draw` | Document → DrawList 的指令生成（含 `list.reset`） | GPU 提交 |
+| `raster` | `Renderer.clear` + `submitList` | 清屏 + 把指令提交给 D3D11（CPU 侧） | GPU 执行完成（`present()` 在 Session 0 直接返回 0；`readback` 的 PCIe 回传**不进合计**，只在每页跑完卡一次同步） |
+
+两点必须记住：
+
+- **`draw` 量的是「视口内一次绘制」**。litehtml 自己按文档视口高度裁剪，滚出屏幕的内容不产指令——实测三种规模的页面指令数都锁在 93 条，所以别把 `draw` 当成「整页绘制成本」。
+- **`script` 每页都从零起一个 QuickJS 运行时**，所以它天然含一段固定开销（约 25–30 ms，见 §7），不是纯脚本执行时间。
+
+---
+
+## 5　与 Chrome 的指标映射
+
+| 我们 | Chrome（CDP / tracing） | 能不能直接比 |
+|---|---|---|
+| `parse` | `PerformanceTiming` 的 `ParseHTML` / `ParseHTMLDuration` | 能，口径接近 |
+| `layout` | `RecalcStyleDuration` + `LayoutDuration` | **半比**：我们这一段样式和布局没拆开，Chrome 拆两段，只能比两者之和 |
+| `script` | `ScriptDuration` | **半比**：我们含运行时 boot（约 25 ms 固定成本），且没有 V8 JIT；拿它和 JIT 后的 V8 比会严重低估对方 |
+| `draw` + `raster` | `Paint`（tracing）/ `LayerTreeHostImpl` 提交 | 只能比趋势，不能比绝对值 |
+| — | `FCP` / `LCP` / `DCL` | **不比**。那些是含网络、含图片解码、含渲染管线的端到端指标；我们的图片和网络还没接（T5 的 WIC 能力尚未接进 litehtml 的 `image_id`，`<script src>` 全跳过） |
+
+结论：**现阶段比引擎阶段，不比端到端体验指标。**
+
+---
+
+## 6　对比协议（跟 Chrome / Edge 同口径的前提）
+
+1. **同机同电**：同一台机器、同一个电源方案（高性能），间隔不超过一天；跨机对比要标机器指纹。
+2. **同一份 HTML**：本地内联，禁用网络（`<script src>`、`<link>`、图片一律不加载，否则两边加载的东西不一样）。
+3. **同一构建档**：我们 `-Dfast`（ReleaseFast），Chrome / Edge 用官方稳定版二进制。
+4. **轮数与统计**：≥20 轮取 **中位数**，同时看 **p95**；分数不用 avg（尾部延迟才是用户能感知到的）。
+5. **视口固定** 960×600，滚动位置 0；散热条件、后台进程尽量一致。
+6. **记录三元组**：`commit`（JSON 里自动带）+ `mode` + `driver_type`，缺一样这份数据就不进对比表。
+
+---
+
+## 7　基线（2026-12-20，ReleaseFast，960×600，20 轮，commit `3474ac2`）
+
+合成夹具（`test/bench.zig` 的 `Workload`，按字节目标撑出来的块状页面），单位 ms，**中位数**：
+
+| 页面 | 字节 | 页高 px | canvas | parse | layout | script | draw | raster | 合计 |
+|---|---|---|---|---|---|---|---|---|---|
+| s | 2,948 | 690 | 0.007 | 12.4 | 0.9 | 21.8 | 1.3 | 0.05 | **36.5** |
+| m | 11,524 | 2,726 | 0.006 | 31.4 | 6.8 | 42.0 | 1.4 | 0.04 | **81.5** |
+| l | 42,089 | 10,019 | 0.006 | 111.2 | 26.9 | 120.8 | 2.1 | 0.04 | **261.1** |
+| script | 4,438 | 1,034 | 0.007 | 12.8 | 1.9 | 28.4 | 1.3 | 0.04 | **44.4** |
+
+p95（同轮）：`s` parse 21.4 / script 35.6；`m` parse 40.3 / script 54.0；`l` parse 141.2 / script 146.8；`script` parse 15.0 / script 36.6。`layout` 的 p95 在 `l` 上是 27.7，`draw` 全程 < 6 ms。
+
+冷启动（第 1 轮）波动很大：同一份代码两轮分别测出 `s` 合计 133 ms 和 201 ms，`l` 稳定在 262 ms 左右——首轮的钱主要花在字体图集与首帧纹理上传（`draw` 段从 64.6 ms 掉到 1.3 ms 就是证据）。**冷启动数字只当量级参考，不进对比表。**
+
+**这台机器噪声不小**：同一份代码连跑，`s` 合计在 36.5–51.0 ms 之间跳，`l` 的 `parse` 在 83–118 ms 之间跳。所以对外只报「≥20 轮中位数 + p95」，单次数字不下结论；跨版本对比要同一天、交替跑。
+
+### 三个从基线里直接看出来的待查项
+
+1. **`parse` 是最大头**：`l` 42 KB 要 111 ms，约 **2.6 ms/KB**（≈0.06 ms/节点）；Chrome 解析同等 HTML 是毫秒级。方向：gumbo 或 adapter 里找 O(n²)，或压每节点固定开销。性能优化第一顺位。
+2. **`script` 随页面规模涨**：`s` 21.8 → `l` 120.8 ms，而这三种夹具里**根本没有 `<script>`**。除固定 boot（约 20–25 ms）外，`Script.init` / `runInline` 还按节点数在花钱，值得单独查。
+3. **`draw` 的指令数恒为 93**：不是 bug，是 §4 说的视口裁剪；但意味着「长页面绘制成本」这台仪器量不到，要量得另开「滚到某位置画一帧」的用例（T6 的增量路径已在测）。
+## 8　仪表自证（不许凭感觉相信数字）
+
+- JSON 里每个页面除 `min/median/p95` 外还落 **`raw_ms`**（逐轮原始样本），可以拿 Excel / PowerShell 独立复算中位数——2026-12-20 已复算 4 页 × 6 段 **24 格全部一致**。
+- 代码里断言 `min ≤ median ≤ p95`（Debug 构建下不成立就 panic），防止统计写错还静默出数。
+- 每页跑完做一次 `readback` 同步，避免上一页的 GPU 命令堆到下一页。
+
+---
+
+## 9　历史数据怎么记
+
+每次接入新能力（图片、网络、真定时器）各跑一次 `-Dfast -Dbench-runs=20`，把「日期 / commit / mode / 各段中位数」追加到本文档的基线表下方，**只追加不覆盖**，方便看趋势。真实站点与 Chrome 的同口径对比，等网络与图片接通后再做（协议见 §6）。

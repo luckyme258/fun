@@ -31,16 +31,47 @@ pub const Page = struct {
     /// 页面脚本宿主（一份文档一个 QuickJS 运行时）。doc 一建好就装上 DOM 绑定。
     script: script_mod.Script = .{},
 
+    /// 一次 open 的分段耗时（纳秒）。只给性能仪表读，正常路径不填（全 0）。
+    ///
+    /// 口径（`docs/PERF-口径.md` §2）：
+    ///   canvas = 建画布 + 设视口；parse = litehtml 建树（gumbo 解析 + DOM 对象）；
+    ///   layout = 首次样式计算 + 布局；script = 建 QuickJS 运行时 + 跑内联脚本。
+    pub const PhaseNs = struct {
+        canvas: i64 = 0,
+        parse: i64 = 0,
+        layout: i64 = 0,
+        script: i64 = 0,
+    };
+
     pub fn open(host: *host_mod.Host, url: []const u8, html: []const u8, width: i32, height: i32) !Page {
+        var sink: PhaseNs = .{};
+        return openTimed(host, url, html, width, height, &sink);
+    }
+
+    /// 同 `open`，但把四段耗时写进 `out`。两条路径共用同一段实现，避免计量版和产品版跑出两种行为。
+    pub fn openTimed(
+        host: *host_mod.Host,
+        url: []const u8,
+        html: []const u8,
+        width: i32,
+        height: i32,
+        out: *PhaseNs,
+    ) !Page {
         const alloc = host.alloc;
+        const t_canvas = gfx.nowNs();
         const canvas = zf.fun_canvas_create(host.abi()) orelse return error.CanvasCreateFailed;
         errdefer zf.fun_canvas_destroy(canvas);
         zf.fun_canvas_set_viewport(canvas, width, height);
+        out.canvas += gfx.nowNs() - t_canvas;
 
+        const t_parse = gfx.nowNs();
         const doc = zf.fun_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.DocCreateFailed;
+        out.parse += gfx.nowNs() - t_parse;
         errdefer zf.fun_doc_destroy(doc);
 
+        const t_layout = gfx.nowNs();
         const h = zf.fun_doc_render(doc, width);
+        out.layout += gfx.nowNs() - t_layout;
         const url_copy = try alloc.dupe(u8, url);
         errdefer alloc.free(url_copy);
 
@@ -56,8 +87,10 @@ pub const Page = struct {
             .renders = 1,
         };
         // 页面脚本：真站点全靠它，探针也走这条路径，不另开一条假路。
+        const t_script = gfx.nowNs();
         p.script = script_mod.Script.init(doc);
         _ = p.script.runInline(html);
+        out.script += gfx.nowNs() - t_script;
         p.script.setScroll(0, p.scroll_y);
         return p;
     }

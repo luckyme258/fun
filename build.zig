@@ -24,9 +24,17 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{
         .default_target = .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu },
     });
-    const optimize = b.standardOptimizeOption(.{
-        .preferred_optimize_mode = .ReleaseSmall,
-    });
+    // 优化档：默认走 standardOptimizeOption（-Drelease → ReleaseSmall，发布体积优先）。
+    // 性能测量要的是速度优先，所以另给一个 -Dfast 开关，把「所有模块」一起提到 ReleaseFast
+    // —— 只给 bench 自己提档没意义，page/gfx/script 模块也得同档，否则量出来的是混编。
+    const optimize = blk: {
+        if (b.option(bool, "fast", "用 ReleaseFast 构建（性能口径，只用于 bench/对比）") orelse false) {
+            break :blk std.builtin.OptimizeMode.ReleaseFast;
+        }
+        break :blk b.standardOptimizeOption(.{
+            .preferred_optimize_mode = .ReleaseSmall,
+        });
+    };
 
     // 外壳层：只依赖 std + libc（history/bookmarks 用 C 的 stdio 做 TSV 落盘）
     const shell_mod = b.createModule(.{
@@ -905,4 +913,47 @@ pub fn build(b: *std.Build) void {
     const wpt_install = b.addInstallArtifact(wpt_run, .{});
     b.step("wpt", "T7-E C4：编出 WPT 跑测器（需要先准备 -Dwpt-list 指向的清单）").dependOn(&wpt_install.step);
     b.step("wpt-run", "T7-E C4：跑清单里的 WPT 用例并把结果打到 stdout").dependOn(&b.addRunArtifact(wpt_run).step);
+    // ------------------------------------------------------------------
+    // T10：性能仪表（bench）——六段计时 + JSON，口径见 docs/PERF-口径.md
+    // 不进 check：它要真开 D3D11、跑几十轮，属于「度量工具」不是门禁。
+    // ------------------------------------------------------------------
+    const bench_runs = b.option(u32, "bench-runs", "每页热态轮数（默认 20）") orelse 20;
+    const bench_file = b.option([]const u8, "bench-file", "可选：额外测一份真实 HTML 的绝对路径") orelse "";
+    const bench_out = b.option([]const u8, "bench-out", "JSON 输出路径") orelse "zig-out/bench.json";
+    const bench_w = b.option(u32, "bench-width", "视口宽（默认 960）") orelse 960;
+    const bench_h = b.option(u32, "bench-height", "视口高（默认 600）") orelse 600;
+    const bench_opts = b.addOptions();
+    bench_opts.addOption(usize, "runs", bench_runs);
+    bench_opts.addOption([]const u8, "file", bench_file);
+    bench_opts.addOption([]const u8, "out", bench_out);
+    bench_opts.addOption(u32, "width", bench_w);
+    bench_opts.addOption(u32, "height", bench_h);
+
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("test/bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "page", .module = page_mod },
+        },
+    });
+    bench_mod.link_libc = true;
+    bench_mod.link_libcpp = true;
+    bench_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| bench_mod.addSystemIncludePath(lh_root.path(b, p));
+    bench_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    bench_mod.linkLibrary(qjs_lib);
+    bench_mod.linkLibrary(litehtml_lib);
+    bench_mod.addImport("bench_opts", bench_opts.createModule());
+
+    const bench_exe = b.addExecutable(.{ .name = "bench", .root_module = bench_mod });
+    b.installArtifact(bench_exe);
+    const bench_run = b.addRunArtifact(bench_exe);
+    bench_run.step.dependOn(b.getInstallStep());
+    b.step("bench", "T10：性能仪表（canvas/parse/layout/script/draw/raster 六段 + JSON）").dependOn(&bench_run.step);
 }

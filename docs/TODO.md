@@ -1,7 +1,7 @@
 # 待办 / 工单
 
 状态取值：`待开工` · `进行中` · `阻塞` · `待复验` · `已完成`
-最后更新：2026-12-19
+最后更新：2026-12-20
 
 ## 状态总览
 
@@ -16,7 +16,8 @@
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；仍缺 iframe load、真实定时器、超时机制） | T7-E |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | P1 | 待开工（挡住 WPT 40 条 `Document-createElement-namespace` 与一批 iframe 用例） | T7-E |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**36 文件 595 行；代码 26 文件 517 行 / 41 个符号**，见本节复测） | P2 | 已完成（2026-12-20，两刀） | T7-C |
-| T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 待复验 | — |
+| T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 已完成（结论：`-Drelease` = ReleaseSmall；新增 `-Dfast` = ReleaseFast，性能口径） | — |
+| T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |
 
 > T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
 > 不先把「改树 + 重排」验干净，JS 绑定层无从下手。详见 `docs/T7-JS支持路线评估.md`。
@@ -523,7 +524,7 @@ WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`
 
 ## T9　构建优化级别：`-Doptimize` 为何被拒
 
-**状态**：待复验　**优先级**：P2
+**状态**：已完成（2026-12-20 收口）　**优先级**：P2
 
 ### 现象
 
@@ -535,12 +536,32 @@ WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`
 
 所以：**这不是 build.zig 的缺陷，是命令行用法错误。** 原先记的「build.zig 没有 -Doptimize 选项」这条要更正。
 
-### 待办
+### 收口（2026-12-20）
 
-- 确认 `-Drelease` 能否落到 `ReleaseFast`（性能测试要的不是 ReleaseSmall）。若不能，在 README 里写明手工 `build-exe -OReleaseFast` 的确切命令，避免下次再踩。
+- 确认了：**`-Drelease` 落的是 ReleaseSmall**（`standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseSmall })`），不是 ReleaseFast。
+- 处置：`build.zig` 新增 `-Dfast`（bool），命中则把 `optimize` 整体提为 `ReleaseFast`，所有模块同档，避免混编。
+- 用法与理由写进 `docs/PERF-口径.md` §3；bench 的 JSON 里 `mode` 字段记录实际档位，历史数据不会串档。
 
 ---
 
+## T10　性能仪表（bench）
+
+**状态**：已完成（2026-12-20）　**优先级**：P1　**口径文档**：`docs/PERF-口径.md`
+
+一条命令出六段分档，机器可读 + 人读：
+
+```powershell
+zig build bench -Dfast -Dbench-runs=20          # 正式口径
+zig build bench -Dfast -Dbench-file=C:\x.html   # 追加一份真实页面
+```
+
+- 实现在 `test/bench.zig`；`Page.openTimed`（`src/page/page.zig`）负责 canvas/parse/layout/script 四段，`draw`/`raster` 在 bench 里夹。
+- 产物 `zig-out/bench.json`：`schema/zig/mode/commit/driver_type/viewport/runs` + 每页 `cold_ms`/`raw_ms`/`min/median/p95`。
+- 基线（ReleaseFast，960×600，20 轮，中位）：`s 51.0` / `m 83.7` / `l 265.0` / `script 42.9` ms，`l` 的 `parse` 114.3 ms 为大头。
+- 自证：`raw_ms` 可独立复算（已对 24 格复算一致），代码内断言 `min ≤ median ≤ p95`。
+- 待查（基线里直接看出来的，不等同于工单）：① `parse` 约 2.7 ms/KB；② `script` 随页面规模涨（夹具里并没有 `<script>`）；③ `draw` 指令数恒 93 是视口裁剪，长页面绘制成本这台仪器还没量到。
+
+---
 ## 调试钩子清单（长期保留）
 
 **纪律**：钩子一律长期保留，不随功能提交删除。新增钩子必须满足三条：① 默认关闭（环境变量或开关）；② 只在调试路径打日志，不进产品收益路径；③ 在本节登记。
