@@ -537,6 +537,56 @@ pub fn build(b: *std.Build) void {
     probe7cpage_run.step.dependOn(b.getInstallStep());
     b.step("t7c-page", "T7-C：真页面 + 地址栏 + 滚动 + 前进/后退（像素与内存对账）").dependOn(&probe7cpage_run.step);
 
+    // ------------------------------------------------------------------
+    // T13：网络（WinHTTP GET + 字符集）
+    //
+    // `net` 要联网，所以不挂进 check；单测（URL 解析 / Content-Type / 字符集）
+    // 不碰网络，挂进 check。
+    // ------------------------------------------------------------------
+    const net_mod = b.createModule(.{
+        .root_source_file = b.path("src/net/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    net_mod.link_libc = true;
+
+    const net_unit = b.addTest(.{ .root_module = net_mod });
+    const net_unit_run = b.addRunArtifact(net_unit);
+    check_step.dependOn(&net_unit_run.step);
+
+    const probe_net_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_net.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "page", .module = page_mod },
+            .{ .name = "net", .module = net_mod },
+        },
+    });
+    probe_net_mod.link_libc = true;
+    probe_net_mod.link_libcpp = true;
+    probe_net_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p| probe_net_mod.addSystemIncludePath(lh_root.path(b, p));
+    probe_net_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe_net_mod.linkLibrary(qjs_lib);
+    probe_net_mod.linkLibrary(litehtml_lib);
+
+    const probe_net = b.addExecutable(.{
+        .name = "probe_net",
+        .root_module = probe_net_mod,
+    });
+    b.installArtifact(probe_net);
+
+    const probe_net_run = b.addRunArtifact(probe_net);
+    probe_net_run.step.dependOn(b.getInstallStep());
+    // 本版 Build 没有 b.args，URL 走环境变量：set FUN_NET_URL=https://... && zig build net
+    b.step("net", "T13：WinHTTP 抓真网页 + 字符集转换 + 排版（需要联网）").dependOn(&probe_net_run.step);
+
     const probe7edom_mod = b.createModule(.{
         .root_source_file = b.path("test/probe_t7e_dom.zig"),
         .target = target,

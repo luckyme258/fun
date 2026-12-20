@@ -23,6 +23,7 @@
 1. 前台只跑 **≤30 秒** 的命令：查状态、读日志、`git status`、`zig ast-check 单个文件`、`Get-Process`。
 2. 预计 >30 秒的一律后台：`zig build check`、`-Dfast` 首次全量编译、`bench` / `bench-res` 多轮、`wpt-run`、任何冷缓存下的 `zig build <step>`。
 3. 后台任务必须凑齐三件套：**`.cmd` 包装 + `.log` + `.done`**，`.done` 里写退出码。
+3b. 起后台任务优先用 **`E:\codes\CPUControl\cc.ps1 run -Name x -Cmd "..." -Cpu 40 -Dir E:\codes\fun`**：同样的三件套契约，外加 CPU 硬上限（Job Object 限速），免得编译把机器顶到峰值。查状态用 `cc.ps1 status -Name x`。该工具已独立成项目，本仓库不再自带副本。
 4. 判断成败**只看 `.done` 的退出码**；`.log` 只用来读细节。
 5. **日志 0 字节 ≠ 失败**。前台被打断时日志必然丢，这是句柄问题，不是命令问题。
 6. 中断后先核对，再决定是否重跑：进程还在吗？`.done` 有了吗？**禁止盲目重跑**。
