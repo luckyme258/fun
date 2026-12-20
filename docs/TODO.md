@@ -1182,6 +1182,32 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 ---
 
+## T7-W-MO　MutationObserver（批 1 / 批 2 已收，2026-12-21）
+
+**诊断结论（推翻路线图旧判断「回调不派发」）**：4 个 MO 文件单跑 63/88，25 条失败 = 13 条 timeout + 12 条记录不匹配。
+`tools/wpt_run.zig` 主流程是 `drainJobs(256)` → `__runQueued()` → 循环 drain → `drainJobs(64)` → `__finalize()`，
+而 `g.__moFlush` 挂在 `Promise.resolve().then` 上，所以**回调确实会到**；真因是**记录没生成 / 字段不全 / 粒度不对**
+（最典型：`textContent` 设值只写 `_text`，不产生 addedNodes → 没有 `__moNotify` → 不调度 → async_test 永不 done）。
+
+**批 1（提交 `d06bbdb`，全点层）**
+- `__moNotify`：attributes 记录就地查 `_attrNodes`，报真 `localName` 与 `namespaceURI`（之前 `attributeNamespace` 恒 null、名字恒 qname）
+- `Attr.value`：普通数据属性 → 访问器（写 `_value`、同步 `ownerElement._attrs`、上屏、发 attributes 记录）
+- `classList`：空串 `SyntaxError`、含 `\t\n\f\r` 或空格 `InvalidCharacterError`（**写之前**抛）、`toggle(x, force)` 支持 force 且无变化不写、补 `length`/`item`、类名按 `[\t\n\f\r ]+` 切
+- 抽样 9 文件 194 断言 125 pass；全量 `wfull5` **3767/4350 = 86.60%**（`wfull4→wfull5` DOWN 0 / UP 4 文件 **+6**）
+
+**批 2（提交 `8f909ec`，记录粒度）**
+- `g.__moMute` 静音闸：内层逐个搬孩子时不发记录
+- 片段整体搬运：片段上一条 `removedNodes`、父节点上一条 `addedNodes`（带 prev/next），不再是「一个孩子一条」
+- `replaceChild(n, n)`：先 `removed` 再 `added` 两条（之前直接 return，什么都不发）
+- `replaceChildren`：折成一条 replace all（`removed` = 全部旧孩子，`added` = 新参数，参数里本就是这个父节点的孩子时两边都出现）
+- 抽样 132/194（`MutationObserver-childList` 31→38）；全量 `wfull6` **3774/4350 = 86.76%**（DOWN 0 / UP 1 文件 **+7**）；哨兵 `sent4` 三绿（event/vue/mount，mount count 0→1 height=181）
+
+**批 3 起的待办（按条数）**
+- `textContent` 设值要留一个真 Text 子节点（4 条 timeout + childList 2 条）：等于改「元素文本存储模型」，面/环境层，必须开关 + 抽样
+- `Element.attributes.value` 记录重复（expected 1 got 3 / got 2）：`Attr.value` 与 `setAttribute` 两条路都在发
+- `setAttributeNS` 的 `attributeNamespace` 仍 null：记录出口只补了「查 `_attrNodes`」，命名空间在 `setAttributeNS` 自己那条路上没传下去
+- `relevant-mutations` 2 条（`<img>` / `<picture>` / `<source>` 的 relevant mutation）未分析
+
 ## T7-W-ROAD　下一段路线（2026-12-21，按 `wfull2` 失败分布排序，不按喜好）
 
 **口径**：只统计 `wfull2`（3753/4350 = 86.32%）那一轮 597 条失败的**根因类型**，不按文件数，数字都从日志现算。
@@ -1190,7 +1216,7 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 | 簇 | 断言数 | 文件数 | 层 | 一句话根因 |
 |---|---|---|---|---|
-| MutationObserver 回调不触发（timeout） | **11** | 4 | 面 | `MutationObserver-childList/textContent/attributes`、`relevant-mutations` 全等回调超时，说明微任务端没派发 |
+| MutationObserver 记录缺失/粒度不对 | **25**（13 timeout + 12 不匹配） | 4 | 面 | 回调是能到的（`drainJobs` 在 `__finalize` 之前），真因是记录没生成、字段不全、一次操作拆成多条 —— 见 `T7-W-MO` |
 | realm 一族：`contentWindow.document` 为 null | **34** | 6 | 环境 | `attr-realm-preserved-across-adoption-cases` 12、`node-creation-realm` 8、`node-realm-preserved-across-adoption` 5 …未连接 iframe 拿不到最小 window |
 | `<slot>` / flat tree / 模态焦点 | **7** | 1 | 面 | `dialog-moveBefore-shadow-root` 7 条全部卡 slotted / no matching slot |
 | 单进程挂死（timeout） | 待测 | — | 环境 | `T7-W-HANG` 至今没跑过 bisect，`ParentNode-querySelector-All.html` 会挂 |

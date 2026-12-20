@@ -1557,3 +1557,60 @@ flat tree 一族（`dialog-moveBefore-shadow-root` 7 条、`form-owner-after-mov
 **结论**：点层这批收。抽样里另外三个文件（`dialog-moveBefore-shadow-root` 7 条、`moveBefore-name-map` 剩 2 条、
 `moveBefore-nodeiterator` 1 条）暴露的不是点层问题：`<slot>`/flat tree、命名访问属性、NodeIterator pre-remove 钩子，
 已分别拆单（SHADOW 批 2 / `T7-W-NAMED` / `T7-W-ITER-HOOK`），下一段路线见 `docs/TODO.md` 的 `T7-W-ROAD`。
+
+## 25-10 第十三轮：`T7-W-MO` 批 1 / 批 2（2026-12-21）
+
+### 25-10-1 先证伪「回调不派发」
+
+4 个 MO 文件单跑 `bg_mo1.log`：63/88，25 条失败 = **13 timeout + 12 记录不匹配**。
+读码：`tools/wpt_run.zig` 主流程 `drainJobs(256)` → `__runQueued()` → 循环 drain → `drainJobs(64)` → `__finalize()`，
+`g.__moFlush` 挂在 `Promise.resolve().then` 上，**回调能到**。真因是**记录没生成 / 字段不全 / 粒度不对**。
+最硬的一条证据：`textContent` 设值只写 `_text`，不产生 addedNodes → 没有 `__moNotify` → 不调度 → `async_test` 永不 done（表现为 timeout，不是派发故障）。
+
+### 25-10-2 批 1（`d06bbdb`）
+
+| 改动 | 层 | 修掉什么 |
+|---|---|---|
+| `__moNotify` 就地查 `_attrNodes` 报 `localName`/`namespaceURI` | 面 | `attributeNamespace didn't match` / `attributeName didn't match` |
+| `Attr.value` 数据属性 → 访问器 | 点 | `attr.value = x` 之前既不通知也不上屏 |
+| `classList` token 规则 + `toggle(x, force)` + 无变化不写 | 点 | 空白/空串不抛、force 被忽略、无变化也发记录 |
+
+抽样 9 文件（4 MO + `attributes` / `attributes-namednodemap` / `Element-classlist` / `namespaced-attribute-mutations` / `attributes-are-nodes`）：194 断言 125 pass。
+全量 `wfull5`：**3767/4350 = 86.60%**。
+
+对账（`wfull4` -> `wfull5`）：**DOWN 0**，UP 4 文件 **+6**：
+
+| 文件 | 前 | 后 |
+|---|---|---|
+| `MutationObserver-attributes` | 32 | 35 |
+| `attributes` | 46 | 47 |
+| `Document-getElementById` | 16 | 17 |
+| `Element-classlist` | 1 | 2 |
+
+### 25-10-3 批 2（`8f909ec`，记录粒度）
+
+一次结构操作只排一条记录，我们是「一个孩子一条」，所以 `expected 1 got 2/4`：
+
+- 加 `g.__moMute` 静音闸，内层逐个搬孩子时不发记录
+- `appendChild` / `insertBefore` / `replaceChild` 收片段：片段上一条 `removedNodes`、父节点上一条 `addedNodes`（带 prev/next）
+- `replaceChild(n, n)`：先 `removed` 再 `added` 两条（之前 `if (n === old) return old;` 什么都不发）
+- `replaceChildren`：折成一条 replace all
+
+抽样同 9 文件：194 断言 **132 pass**（`MutationObserver-childList` 31→38，一次拿 7 条）。
+全量 `wfull6`：**3774/4350 = 86.76%**。
+
+对账（`wfull5` -> `wfull6`）：**DOWN 0**，UP 1 文件 **+7**：
+
+| 文件 | 前 | 后 |
+|---|---|---|
+| `MutationObserver-childList` | 31 | 38 |
+
+**哨兵**（`sent4`）：`t7e-event` PASS（click → useState → re-render → 1）、`t7e-vue` PASS、`t7e-mount` PASS（count 0→1, height=181）——记录粒度改动没碰坏真框架。
+
+### 25-10-4 剩下的（批 3 起）
+
+`textContent` 要留真 Text 子节点（4 条 timeout + childList 2 条）→ 改文本存储模型，面/环境层，需开关；
+`Element.attributes.value` 记录重复（got 3 / got 2，两条写属性路径都在发）；
+`setAttributeNS` 的 `attributeNamespace` 仍 null（记录出口只补了「查 `_attrNodes`」，命名空间没在 `setAttributeNS` 那条路上传下去）；
+`relevant-mutations` 2 条未分析。
+
