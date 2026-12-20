@@ -41,7 +41,7 @@ const limit_alloc_per_elem: f64 = 2.0;
 const limit_live_kb_per_elem: f64 = 1.5;
 const limit_cpu_ms: f64 = 200.0;
 
-const atlas_px: u32 = 1024; // text.Atlas.init(..., 1024)：1024² RGBA = 4 MB 常驻
+const atlas_px: u32 = 1024; // text.Atlas.init(..., 1024)：1024² × 1 字节（R8_UNORM）= 1 MB 常驻
 
 // ---------------------------------------------------------------------------
 // Windows 资源读数
@@ -292,7 +292,7 @@ pub fn main() !void {
 
     const commit = readCommit();
     const exe_bytes = selfExeBytes();
-    const atlas_mb = @as(f64, @floatFromInt(atlas_px * atlas_px * 4)) / (1024.0 * 1024.0);
+    const atlas_mb = @as(f64, @floatFromInt(atlas_px * atlas_px * text.atlas_format_bytes)) / (1024.0 * 1024.0);
 
     std.debug.print("[bench-res] mode={s} runs={d} 视口 {d}x{d} alloc_perf={} commit={s}\n", .{
         @tagName(builtin.mode), run_count, viewport_w, viewport_h, opts.alloc_perf, commit,

@@ -72,6 +72,12 @@ extern "gdi32" fn GetGlyphOutlineW(
 ) callconv(.winapi) u32;
 
 // ---- 图集 ----------------------------------------------------------------
+
+/// 图集像素格式的字节数：R8_UNORM = 1。字形只要覆盖率，不需要 RGB。
+/// 常驻大小口径的唯一出处——`test/bench_res.zig` 的 atlas 统计从这里取，
+/// 以后改格式（比如 A8 + 另一张彩色图集）只改这一处，避免仪表和代码各写一个数字对不上。
+pub const atlas_format_bytes: u32 = 1;
+
 pub const AtlasRect = struct {
     x: u32,
     y: u32,
@@ -161,7 +167,7 @@ pub const Atlas = struct {
                 .height = self.size,
                 .mip_levels = 1,
                 .array_size = 1,
-                .format = dx.DXGI_FORMAT_R8_UNORM,
+                .format = dx.DXGI_FORMAT_R8_UNORM, // 必须与 atlas_format_bytes 一致（1 字节/像素）
                 .sample_count = 1,
                 .sample_quality = 0,
                 .usage = dx.D3D11_USAGE_DEFAULT,
