@@ -204,10 +204,11 @@ pub const Prelude =
     \\      var recName = kind === 'attributes' ? d.name : null;
     \\      var recNs = null;
     \\      if (kind === 'attributes') {
+    \\        if (d.ns !== undefined) recNs = d.ns;
     \\        var anAttr = target._attrNodes && target._attrNodes[recName];
     \\        if (anAttr) {
     \\          if (anAttr.localName) recName = anAttr.localName;
-    \\          recNs = anAttr.namespaceURI ? anAttr.namespaceURI : null;
+    \\          if (d.ns === undefined) recNs = anAttr.namespaceURI ? anAttr.namespaceURI : null;
     \\        }
     \\      }
     \\      sub.records.push({
@@ -1021,7 +1022,8 @@ pub const Prelude =
     \\      a.ownerElement = this;
     \\      this._attrNodes[key] = a;
     \\    }
-    \\    this._attrNodes[key].value = this._attrs[key];
+    \\    // 直接写 _value：走 Attr.value 访问器会当成一次写入，读一次就发一条假记录
+    \\    this._attrNodes[key]._value = this._attrs[key];
     \\    return this._attrNodes[key];
     \\  };
     \\  Node.prototype.__findNS = function(ns, local){
@@ -1064,15 +1066,17 @@ pub const Prelude =
     \\    var key = prevKey !== null ? prevKey : this.__attrKey(qname);
     \\    var moOld = Object.prototype.hasOwnProperty.call(this._attrs, key) ? this._attrs[key] : null;
     \\    this._attrs[key] = String(value);
-    \\    if (g.__moNotify) g.__moNotify(this, 'attributes', { name: key, oldValue: moOld });
     \\    if (!this._attrNodes) this._attrNodes = {};
     \\    var a = this._attrNodes[key];
     \\    if (!a) {
     \\      a = makeAttr(this._doc, norm, key, String(value));
     \\      this._attrNodes[key] = a;
     \\    }
-    \\    a.value = String(value);
+    \\    // 直接写 _value（写 .value 会再发一条重复记录）；先建节点再发记录，
+    \\    // 这样 __moNotify 查 _attrNodes 能拿到真 namespaceURI（setAttributeNS 那条一直报 null 就是这个顺序问题）
+    \\    a._value = String(value);
     \\    a.ownerElement = this;
+    \\    if (g.__moNotify) g.__moNotify(this, 'attributes', { name: key, oldValue: moOld, ns: norm });
     \\    if (key === 'style') this._styleStore = {};
     \\    if (this.__p) __zf_setattr(this.__p, key, String(value)); else this.__syncUp();
     \\  };
@@ -2630,6 +2634,9 @@ pub const Prelude =
     \\    return out;
     \\  }
     \\  Object.defineProperty(Node.prototype, 'classList', {
+    \\    // [PutForwards=value]：el.classList = 'x' 等价于 el.classList.value = 'x'（写 class 属性），
+    \\    // 严格模式下没有 setter 会抛 TypeError，WPT 明着测这条。
+    \\    set: function(v){ this.setAttribute('class', String(v)); },
     \\    get: function(){
     \\      var self = this;
     \\      function cur(){
