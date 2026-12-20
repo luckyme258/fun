@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 性能仪表（bench）：把「一次页面加载」切成六段，跑多轮，落 JSON。
 //!
 //! 口径定义在 `docs/PERF-口径.md` —— **改定义必须同步改文档**，代码只是执行者。

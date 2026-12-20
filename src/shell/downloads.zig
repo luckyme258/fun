@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 下载项表：只维护"有哪些下载、进度多少、落哪"，不碰网络。
 //!
 //! 来源：**改造移植**自 QuickShark `zig/src/core/downloads.zig`

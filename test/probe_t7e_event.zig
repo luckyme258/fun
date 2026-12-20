@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E C2 探针：事件通了没有 —— React 的 onClick + useState 能不能真的把数字改掉
 //
 // 用法：zig build t7e-event

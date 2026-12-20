@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-SITE 探针：把真实抓下来的网页塞进 litehtml，看它到底能渲染出多少东西。
 //
 // 输出两类东西：

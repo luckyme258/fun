@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! WIC 解图（手写 COM 绑定，和 dx.zig 一个路子：只用 extern 声明，不碰 @cImport）。
 //!
 //! 只做一件事：把磁盘上的图片文件解成 **32bppBGRA**（straight alpha 的 BGRA8，

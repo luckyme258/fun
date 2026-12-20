@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! D3D11 最小 COM 绑定（手写 extern，不用 @cImport —— 0.17.1 已移除它）。
 //!
 //! 来源：**移植自 MyZig（zcat）** `D:\codes\myzig\src\d3d11_backend\dx.zig`

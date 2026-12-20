@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 一个页面 = 一份 litehtml 文档 + 它的容器 + 滚动位置。
 //!
 //! 这里刻意不做「下载」「导航」「地址栏」——那些在 `nav.zig`。Page 只回答三件事：

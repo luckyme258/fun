@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! T4 探针：DrawList → 一次提交 → 读回 → 逐点像素对账。
 //!
 //! 验的是「T4 新增的四件事」，每件都有能翻车的具体坐标，不靠肉眼：

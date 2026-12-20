@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E DOM 探针（A 级）：JS 建树 -> 真实排版 -> 出字
 //
 // 判定标准（docs/T7-E-DOM绑定规格.md 第 9 节 A 级）：

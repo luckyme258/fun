@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! T4：DrawList —— CPU 侧的绘制列表，把「一个矩形一次 Draw」泛化成可批处理的图元流。
 //!
 //! 三个设计决定（都是为了让 T2 的字形、T5 的图片能直接挂进来）：

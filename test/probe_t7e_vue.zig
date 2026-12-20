@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E 诊断探针：Vue 3.5 能不能在我们这套东西上起来（**只诊断，不改主线**）
 //
 // 用法：probe_t7e_vue.exe  （vue.global.prod.js 的路径由 build option 编进二进制）

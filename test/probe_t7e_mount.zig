@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E 本轮里程碑探针：真页面里挂 React 18.2（C16 初始树镜像的实战验收）
 //
 // 和 `probe_t7e_react.zig` 的区别：那一个用 `document.createElement` 自己造 root，

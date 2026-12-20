@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //!
 //! 验的东西全有数字：
 //!   1. WIC 真把文件解开了（尺寸、像素数、通道序 —— 红色象限取出来必须是 R 高 B 低）

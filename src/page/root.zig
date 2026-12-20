@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 页面层模块根：宿主回调、页面、导航、地址栏。
 //!
 //! 为什么单独一层：`src/gfx` 只认 DrawList（不认 HTML），`src/js` 只认 DOM（不认像素）。

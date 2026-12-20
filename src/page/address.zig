@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 地址栏：一个能编辑、能提交、能画的输入框模型。
 //!
 //! 故意不碰窗口/键盘/导航——它只吃 `Key`，吐 `Action`，所以能脱离 GUI 单元测，

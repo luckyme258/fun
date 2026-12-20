@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 历史记录：只管"记下来 + 存盘"，不认任何 UI 类型。
 //!
 //! 来源：**原样移植**自 QuickShark `zig/src/core/history.zig`

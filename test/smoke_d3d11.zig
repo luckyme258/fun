@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! T3 探针：D3D11 离屏渲染 → 读回 → 像素对账 → 存 BMP。
 //!
 //! 验收逻辑（数字说话，不靠眼睛）：

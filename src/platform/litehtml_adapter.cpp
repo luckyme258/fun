@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // litehtml -> C ABI 适配器
 //
 // 这一层唯一的职责是「类型转换 + 回调转发」：

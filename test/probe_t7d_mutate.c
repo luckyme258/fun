@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-D 探针：litehtml 的树改了之后，重排到底认不认？
 //
 // 背景（见 docs/T7-JS支持路线评估.md）：

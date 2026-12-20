@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 解析阶段对照实验（诊断，不是门禁）。
 //!
 //! 回答：`l` 夹具 42 KB 的 `parse` 要 ~110 ms，钱花在哪？

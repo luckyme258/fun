@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 文档级脚本注入登记表：只管"要注入什么"，不碰标签生命周期。
 //!
 //! 来源：**改造移植**自 QuickShark `zig/src/core/scripts.zig`

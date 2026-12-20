@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E 探针 1：QuickJS-ng 能不能编进来、能不能求值。
 //
 // 只验三件事，不碰 DOM：

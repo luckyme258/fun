@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! T3/T4：D3D11 离屏渲染器。不开窗口，只做「渲染到纹理 → 读回 CPU → 存盘」。
 //!
 //! 为什么先离屏：窗口一进来就同时引入消息循环、DPI、交换链 resize、垂直同步、

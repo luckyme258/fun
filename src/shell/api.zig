@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! fun 外壳契约层：外壳（UI/渲染）与内核（litehtml 文档 + QuickJS）之间唯一的公共面。
 //!
 //! 来源：移植自 QuickShark `zig/src/api.zig`（E:\codes\QuickShark，提交 fb1be4d）。

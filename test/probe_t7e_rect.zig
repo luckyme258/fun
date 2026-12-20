@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E 探针：Element.getBoundingClientRect + window.getComputedStyle
 //
 // 验收：

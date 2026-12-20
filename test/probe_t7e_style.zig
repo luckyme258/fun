@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E B 级探针：样式真的生效吗
 //
 // 验收（docs/T7-E-DOM绑定规格.md 第 9 节 B 级）：

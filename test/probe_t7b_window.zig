@@ -1,4 +1,7 @@
-﻿//! T7-B 探针：真窗口 + DXGI swapchain + 事件驱动脏区。
+﻿// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! T7-B 探针：真窗口 + DXGI swapchain + 事件驱动脏区。
 //!
 //! 全流程走真实消息：PostMessage(WM_LBUTTONDOWN) → WndProc → InvalidateRect → WM_PAINT →
 //! 只提交那一块脏区 → blit → Present。不直接调画函数，避免"测的是我自己的调用顺序"。

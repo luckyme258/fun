@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E 探针：页面脚本宿主（Script）+ 初始树镜像（C16）
 //
 // 验收：

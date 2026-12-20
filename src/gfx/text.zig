@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! T2：字体层 —— DirectWrite 出「字形索引 + 设计单位度量」，GDI 出「8 位灰度字形位图」，
 //! 合成一张 R8 图集，最后按 DrawList 的文本图元（mode=1）发出去。
 //!

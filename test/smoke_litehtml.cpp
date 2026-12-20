@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // litehtml 最小验证桩容器
 // 目的：只验证「Zig 工具链能编、能链、API 能跑通」，所有绘制回调只打计数，不做真实绘制。
 // 真实容器（对接 D3D11）在 src/render/ 下另写。

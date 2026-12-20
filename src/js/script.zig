@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 页面脚本宿主：一份文档配一个 QuickJS 运行时 + 一个装好 DOM 绑定的 context。
 //!
 //! 为什么不建在 `page.zig` 里：Page 还扛着 gfx / 宿主窗口，而「跑脚本」这件事

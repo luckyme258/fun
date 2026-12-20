@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 真页面宿主：把 litehtml 的 30 个容器回调翻成 DrawList 图元。
 //!
 //! 与探针里那些"只计数不画"的 stub host 的区别：

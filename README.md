@@ -184,6 +184,10 @@ fun/                           # 本地目录 E:\codes\fun（原 zigfly）
 
 ## 许可证
 
-- **项目自身采用 MIT**（见根目录 `LICENSE`，Copyright (c) 2026 luckyme258），与作者自研的 MyZig 保持一致。理由：最宽松简单、允许商用闭源、与现有依赖全部兼容（QuickJS/zig-quickjs-ng MIT、gumbo Apache-2.0、litehtml BSD-3、z2d MPL-2.0 等）；不选 GPL 是因为其传染性会把整个项目锁成 GPL，限制后续使用。
-- 第三方声明（**已入库、参与构建**）：gumbo（Apache-2.0，随 litehtml 入库）、litehtml（BSD-3）、QuickJS-NG（MIT）、zig-quickjs-ng（MIT，Copyright (c) 2026 Mitchell Hashimoto）。
-- 备选未引入（将来若用再补声明）：z2d（MPL-2.0）、SheenBidi（Apache-2.0）、nanovg / nanosvg（Zlib）、NetSurf 各库（MIT）、Lexbor（Apache-2.0，仅 `ref/` 阅读）。
+- **项目自身采用 GPL-3.0-or-later**（全文见根目录 `LICENSE`，Copyright (C) 2026 luckyme258）。本项目不走商业化，取 GPL 的目的是让改动回流：任何人分发修改版都必须一并开源，堵住“闭源套壳”。
+- **为什么是 v3 不是 v2**：gumbo 是 Apache-2.0，它与 GPLv2 不兼容、与 GPLv3 兼容。这一条就把 v2 排除了。
+- **GPL 不禁收费**，只要求随分发提供源码。只自己编译自己用，没有任何义务；一旦把 `fun.exe` 发给别人，就要同时给源码。
+- 第三方组件、版本、许可证与版权人见 [`THIRD-PARTY.md`](THIRD-PARTY.md)；各库 LICENSE 在 `third_party/` 下原样保留，未裁剪。
+- 我方源文件统一带 SPDX 头：`SPDX-License-Identifier: GPL-3.0-or-later`。
+- `ref/` 下的 lexbor / litehtml / quickjs 参考副本已 gitignore，不入库、不参与构建、不随产物分发。
+- 备选未引入（将来若用再登记）：z2d（MPL-2.0）、SheenBidi（Apache-2.0）、nanovg / nanosvg（Zlib）、NetSurf 各库（MIT）。

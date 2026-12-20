@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 最小 Win32 窗口（T7-B）。手写 extern，不用 @cImport（0.17.1 已移除）。
 //!
 //! 只做一件事：把系统消息翻译成 Event 交给调用方。

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E C12 诊断探针：Range（cloneContents / extractContents / deleteContents / 活体边界）
 //
 // 用法：zig build t7e-range

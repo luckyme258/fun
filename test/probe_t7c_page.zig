@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! T7-C 验收探针：真页面 + 上屏 + 滚动 + 地址栏 + 前进/后退/刷新。
 //!
 //! 六段验收（全部拿数字，不靠眼看）：

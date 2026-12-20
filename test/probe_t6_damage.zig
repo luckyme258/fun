@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //!
 //! 验的东西全有数字：
 //!   1. 脏矩形合并：相交的并成一块、离得远的两块留着、越界裁进画布、块数超限退化整屏

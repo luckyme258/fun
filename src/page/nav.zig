@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 导航层：历史栈 + **已解析文档复用** + 前进/后退/刷新。
 //!
 //! 分工很清楚：

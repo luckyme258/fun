@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! T2 探针：DirectWrite 度量 + GDI 灰度字形 → 图集 → DrawList 文本图元 → 像素对账。
 //!
 //! 验的东西都有数字，不靠肉眼：

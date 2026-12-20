@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 收藏夹：只管"存/删/查 + 落盘"，不认 UI 类型。
 //!
 //! 来源：**原样移植**自 QuickShark `zig/src/core/bookmarks.zig`

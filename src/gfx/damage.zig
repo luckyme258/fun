@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 脏矩形（damage region）：把「这一帧哪些地方变了」攒成尽量少的矩形。
 //!
 //! 为什么不搞保留场景树：现在图元是 litehtml 每次 paint 回调现发的（immediate mode），

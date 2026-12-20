@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E C3 探针：点哪儿打哪儿 —— 按真实坐标命中，派发到最近的已登记节点
 //
 // 用法：zig build t7e-hit

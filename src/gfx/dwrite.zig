@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! T2 第一步：DirectWrite 手写绑定（只留度量与字形索引这条链）。
 //!
 //! 为什么不 `@cImport`：Zig 0.17.1 已删除它。为什么手写而不 `translate-c`：

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-C 决策探针：litehtml「整页重建」到底多贵？
 //
 // 背景：我们要接 JS。litehtml 的树不是 W3C DOM，唯一入口是 document::createFromString，

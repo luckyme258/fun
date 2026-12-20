@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 夹具（合成页面）生成器：bench 与 parse 对照实验共用一份，
 //! 免得「测量用的页面」在两处各写一遍然后慢慢长歪。
 //!

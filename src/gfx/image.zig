@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 图片 → D3D11 纹理。解图交给 wic.zig，这里只管「BGRA 像素 → Texture2D + SRV」。
 //!
 //! 为什么用 B8G8R8A8_UNORM：WIC 的 32bppPBGRA 内存序就是 B,G,R,A，

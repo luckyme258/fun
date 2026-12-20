@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // JS 世界与 C++ 树之间的桥（T7-E A/B 级）
 //
 // 两条路，代价完全不同，别混：

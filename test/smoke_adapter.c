@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // 纯 C 驱动探针：验证 fun 的 C ABI 能被非 C++ 代码（= Zig）直接使用。
 // 所有绘制回调只打计数，不做真实绘制。
 #include "fun/canvas.h"

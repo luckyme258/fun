@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 只给「解析阶段对照实验」用的 gumbo 薄壳。不改上游，也不进产品路径。
 //!
 //! 目的：把 `fun_doc_create`（litehtml 的 createFromString）拆成

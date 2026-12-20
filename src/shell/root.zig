@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! 外壳层出口。外部只通过这里看 `src/shell/`，不直接点文件名。
 //!
 //! 分层（照 QuickShark 定下的规矩）：

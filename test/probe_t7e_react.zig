@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // T7-E 哨兵探针：真 React 18.2 能不能在我们这套东西上起来
 //
 // 用法：probe_t7e_react.exe <react.js> <react-dom.js>
