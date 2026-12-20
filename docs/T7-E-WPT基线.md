@@ -782,11 +782,13 @@ SUMMARY files=391 skipped=7 tests=2374 pass=1534 fail=840 script_err=52 rate=64.
   （回调里字符串谁分配谁释放要先定）②跑测器按文档目录解析 `iframe.src`（`dirOf()` / `joinPath()`
   已经现成）再喂进去。做完 = 40 条（4.8%）从 timeout 变成真跑。
 
-### 18-3 `__missing` 记录器失真（前 6 名全是噪音）
+### 18-3 `__missing` 记录器失真（已于 2026-12-20 修好，见 18-3b）
+
+> **这一节是修之前的现场记录，保留作对照。修好后的数字见 18-3b。**
 
 `g.__missing` 在 389 个文件里累计 11,005 次命中，按「标签.成员」分开共 62 个名字（按成员名合并 49 个）。
-Top6 是 `Node.parentNode`（6,298）、`Node._attrNodes`（1,631）、`Node._ln`（1,002）、`Node._prefix`（645）、
-`Node.toJSON`（406）、`Node._ns`（307）——全是**有的**东西。噪音合计 **10,741 次（97.6%）**，
+Top6 是 `Node.parentNode`（6,303）、`Node._attrNodes`（1,631）、`Node._ln`（1,002）、`Node._prefix`（645）、
+`Node.toJSON`（415）、`Node._ns`（307）——全是**有的**东西。噪音合计 **10,741 次（97.6%）**，
 真缺只有 **37 个名字、合计 264 次**。
 
 - 原因（原先写的「`t` 不是整条原型链」是错的：`t` 就是 `Node.prototype`，`k in t` 本来就走链）：
@@ -800,6 +802,39 @@ Top6 是 `Node.parentNode`（6,298）、`Node._attrNodes`（1,631）、`Node._ln
   `insertAdjacentElement`(14)、`lastElementChild`(13)、`insertAdjacentText`(12)、`pic`(12)、`defaultView`(11)、
   `createTreeWalker`(10)、`offsetTop`(9)、`isEqualNode`(9)、`isSameNode`(8)、`close`(7)、
   `childElementCount`/`fullscreenElement`(6)、`content`/`previousElementSibling`(5)。
+
+### 18-3b 修好之后：命中从 11,005 次降到 264 次，噪音清零
+
+改法（`src/js/bridge.zig` Prelude，3 处）——判「缺 API」要三层，缺一层就会把「这个对象此刻没有」
+记成「实现里没有」：
+
+1. **原型链上有没有**：`k in t`（`t` 就是 `Node.prototype`，`in` 本来就沿链）——原来只有这一层；
+2. **实例自有属性有没有**：`parentNode`/`children`/`nodeType` 这些真实 DOM 里挂实例上、从不在原型上。
+   `Node` 构造末尾调 `g.__noteOwn(this)`，用 `Object.getOwnPropertyNames` 把名字登记进 `KNOWN`；
+   文档对象是 `Object.create(Node.prototype)` 出来的裸对象、不走构造，所以在 `__wpt` 的 wrap 之前单独补登记一次；
+3. **内部字段不算缺 API**：`_text`/`_attrs`/`_attrNodes`/`_ln`/`_ns`/`_prefix`/`__p`/`__on`/`_ls`/`__mainDoc`
+   一律 `_` 开头，`k.charCodeAt(0) !== 95` 直接跳过；`toJSON`/`then`/`toPrimitive`/`inspect`/`constructor`
+   这类是 JS 机器探的，列进 `NON_API` 也不记。
+
+实测（2026-12-20 23:5x 全量跑，清单 398 行 / 391 个文件）：
+
+| 指标 | 修之前 | 修之后 |
+|---|---|---|
+| MISS 总次数 | 11,005 | **264** |
+| 名字数（标签.成员） | 62 | **45** |
+| 噪音（`parentNode`/`_xxx`/`toJSON` 等） | 10,741（97.6%） | **0** |
+| 上报 MISS 的文件数 | 389 | **78** |
+
+全部噪音项归零：`parentNode` 6,303→0、`_attrNodes` 1,631→0、`_ln` 1,002→0、`_prefix` 645→0、
+`toJSON` 415→0、`_ns` 307→0、`__p` 149→0、`__mainDoc` 126→0、`__on` 65→0、`_ls` 64→0、
+`_text` 19→0、`_attrs` 15→0。真缺项一个没掉，次数分毫未变：`attachShadow` 45、`focus`/`form` 16、
+`firstElementChild`/`parentElement` 15、`insertAdjacentElement` 14、`lastElementChild` 13。
+
+**并且成绩没动**：pass=1,534 / fail=840 / rate=64.62%，与修之前逐条一致——说明记录器只在读不到时记一笔，
+不参与任何行为，这次改的是「怎么归类」，不是「给人看的数据」。
+
+顺带一个可用的结论：现在这 45 个名字就是**当前真实的 DOM API 缺口清单**（`src` 侧能补的都在这张表上），
+`not a function` 那 111 条终于可以按名字归因了。
 
 ### 18-4 判卷器 / 宿主侧合计约 117 条（13.9%）
 

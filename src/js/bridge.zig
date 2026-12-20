@@ -89,6 +89,9 @@ pub const Prelude =
     \\    this._styleProxy = null;
     \\    this._doc = null;
     \\    this.__p = 0;
+    \\    // WPT 跑测模式下把自己挂的成员名登记出去：判「缺 API」时这些算已知，
+    \\    // 否则 parentNode / children 这类实例自有属性会被误记成「实现里没有」。
+    \\    if (g.__noteOwn) g.__noteOwn(this);
     \\  }
     \\  Node.prototype.__cssName = function(k){
     \\    return String(k).replace(/[A-Z]/g, function(ch){ return '-' + ch.toLowerCase(); });
@@ -1829,13 +1832,27 @@ pub const Prelude =
     \\  // 还是旧对象，`document.body instanceof Node` 会变成 false（实测掉了 7 条通过）。
     \\  if (g.__wpt) {
     \\    var miss = g.__missing = {};
+    \\    // 判「缺 API」要三层，缺一层就会把「这个对象此刻没有」记成「实现里没有」：
+    \\    //   ① 原型链上有没有 —— `k in t`（t 就是 Node.prototype，`in` 本来就沿链）；
+    \\    //   ② 实例自有属性有没有 —— parentNode / children / nodeType 这些真实 DOM 里挂实例上，
+    \\    //      从不在原型上；构造时用 __noteOwn 把名字登记进 KNOWN；
+    \\    //   ③ 内部字段不算缺 API —— _text / _attrNodes / __p 一律 `_` 开头，直接跳过。
+    \\    // 2026-12-20 之前的旧判据只有 ①：11,005 次命中里 10,741 次（97.6%）是噪音，
+    \\    // 光 Node.parentNode 就 6,298 次 —— 那是「这个节点没有父节点」，不是「没实现 parentNode」。
+    \\    var KNOWN = g.__known = {};
+    \\    var NON_API = { toJSON: 1, then: 1, toPrimitive: 1, inspect: 1, constructor: 1 };
+    \\    g.__noteOwn = function(o){
+    \\      var n = Object.getOwnPropertyNames(o);
+    \\      for (var i = 0; i < n.length; i++) KNOWN[n[i]] = 1;
+    \\    };
     \\    function wrapRec(o, tag){
     \\      return new Proxy(o, {
     \\        get: function(t, k, r){
     \\          // 必须把 receiver 传进去：直接写 t[k] 会让 getter 里的 this 变成裸对象，
     \\          // 少数用例（textContent 之类）的行为会跟着变（实测通过数 36 -> 29）。
     \\          var v = Reflect.get(t, k, r);
-    \\          if (v === undefined && typeof k === 'string' && !(k in t)) {
+    \\          if (v === undefined && typeof k === 'string' && !(k in t) && !KNOWN[k]
+    \\              && !NON_API[k] && k.charCodeAt(0) !== 95) {
     \\            var key = tag + '.' + k;
     \\            miss[key] = (miss[key] || 0) + 1;
     \\          }
@@ -2909,7 +2926,9 @@ pub const Prelude =
     \\  doc.activeElement = doc.body;
     \\  if (doc.body.__p) g.__byPtr[doc.body.__p] = doc.body;
     \\  // document 也套一层（原型已在上面对 doc 的创建之前换好了）
-    \\  if (g.__wpt) g.document = doc = g.__wrapRec(doc, 'document');
+    \\  // 文档对象是 Object.create(Node.prototype) 出来的裸对象，不走 Node 构造，
+  \\  // 所以这里补一次登记，否则 body/head/documentElement 这类会被记成缺 API。
+  \\  if (g.__wpt) { g.__noteOwn(doc); g.document = doc = g.__wrapRec(doc, 'document'); }
     \\
     \\  // 探针用：这一点下面是哪个元素（返回 'TAG@ptr'，没命中返回 '#none'）
     \\  g.__fun_hit = function(x, y){
