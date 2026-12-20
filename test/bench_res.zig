@@ -75,6 +75,16 @@ extern fn fun_dbg_alloc_reset() void;
 extern fn fun_dbg_alloc_snapshot(out: *AllocSnap) void;
 extern fn fun_dbg_reset_calls() void;
 extern fn fun_dbg_create_element_count() c_long;
+extern fn fun_dbg_style_stats(doc: ?*anyopaque, out: *StyleStats) void;
+extern fn fun_dbg_sizeof_css_properties() u64;
+extern fn fun_dbg_sizeof_element() u64;
+
+/// 样式拆解口径：unique_css = 去重后的 css_properties 对象数（文本节点共享父节点那份）
+const StyleStats = extern struct {
+    nodes: u64,
+    unique_css: u64,
+    css_bytes: u64,
+};
 
 const AllocSnap = extern struct {
     allocs: u64,
@@ -131,6 +141,9 @@ const Sample = struct {
     rss_delta: i64 = 0, // 私有字节增量（字节，可能为负：开了页反而回收了缓存）
     private_bytes: usize = 0,
     elements: u64 = 0,
+    nodes: u64 = 0,
+    style_objs: u64 = 0,
+    style_bytes: u64 = 0,
 };
 
 const PageResult = struct {
@@ -164,6 +177,10 @@ fn sampleOnce(st: *State, html: []const u8) !Sample {
     var a: AllocSnap = undefined;
     fun_dbg_alloc_snapshot(&a);
 
+    // 样式拆解：必须在 p 还开着的时候量
+    var ss: StyleStats = .{ .nodes = 0, .unique_css = 0, .css_bytes = 0 };
+    fun_dbg_style_stats(p.doc, &ss);
+
     return .{
         .cpu_ms = c1 - c0,
         .wall_ms = @as(f64, @floatFromInt(w1 - w0)) / 1e6,
@@ -174,6 +191,9 @@ fn sampleOnce(st: *State, html: []const u8) !Sample {
         .rss_delta = @as(i64, @intCast(after.pagefile)) - @as(i64, @intCast(p0)),
         .private_bytes = after.pagefile,
         .elements = @intCast(fun_dbg_create_element_count()),
+        .nodes = ss.nodes,
+        .style_objs = ss.unique_css,
+        .style_bytes = ss.css_bytes,
     };
 }
 
@@ -376,7 +396,10 @@ pub fn main() !void {
     }
 
     // ---- stdout 表 ----
-    std.debug.print("\n页面     字节   元素   rss+MB  分配次数  /元素  存活KB  /元素  peakMB  CPU ms  wall ms\n", .{});
+    const css_sz = fun_dbg_sizeof_css_properties();
+    const el_sz = fun_dbg_sizeof_element();
+    std.debug.print("\nsizeof(css_properties) = {d} B   sizeof(element) = {d} B\n", .{ css_sz, el_sz });
+    std.debug.print("\n页面     字节   元素   rss+MB  分配次数  /元素  存活KB  /元素  peakMB  CPU ms  wall ms  样式KB  样式/元素  对象数  objKB  nodes\n", .{});
     var i: usize = 0;
     while (i < n_results) : (i += 1) {
         const res = &results[i];
@@ -392,7 +415,8 @@ pub fn main() !void {
         const wall = if (warm.len > 0) medianF64(warm, "wall_ms") else res.cold.wall_ms;
 
         const elems: f64 = if (res.elements == 0) 1 else @floatFromInt(res.elements);
-        std.debug.print("{s:<8} {d:>6} {d:>5} {d:>7.2}  {d:>8.0}  {d:>5.1}  {d:>6.1}  {d:>5.2}  {d:>6.2}  {d:>6.1}  {d:>7.1}\n", .{
+        const objs = res.cold.style_objs;
+        std.debug.print("{s:<8} {d:>6} {d:>5} {d:>7.2}  {d:>8.0}  {d:>5.1}  {d:>6.1}  {d:>5.2}  {d:>6.2}  {d:>6.1}  {d:>7.1}  {d:>8.2}  {d:>5.2}  {d:>6}  {d:>5.1}  {d:>5}\n", .{
             res.name,
             res.bytes,
             res.elements,
@@ -404,6 +428,11 @@ pub fn main() !void {
             peak / (1024.0 * 1024.0),
             cpu,
             wall,
+            @as(f64, @floatFromInt(res.cold.style_bytes)) / 1024.0,
+            @as(f64, @floatFromInt(res.cold.style_bytes)) / 1024.0 / elems,
+            objs,
+            @as(f64, @floatFromInt(res.cold.style_bytes)) / 1024.0 / @as(f64, if (objs == 0) 1 else @floatFromInt(objs)),
+            res.cold.nodes,
         });
     }
 
@@ -426,6 +455,8 @@ pub fn main() !void {
     try jw.print("  \"runs\": {d},\n", .{run_count});
     try jw.print("  \"exe_bytes\": {d},\n", .{exe_bytes});
     try jw.print("  \"atlas_mb\": {d:.3},\n", .{atlas_mb});
+    try jw.print("  \"sizeof_css_properties\": {d},\n", .{fun_dbg_sizeof_css_properties()});
+    try jw.print("  \"sizeof_element\": {d},\n", .{fun_dbg_sizeof_element()});
     try jw.print("  \"rss_10pages_mb\": {d:.3},\n", .{rss_10_mb});
     try jw.print("  \"rss_10pages_delta_mb\": {d:.3},\n", .{rss_10_delta_mb});
     try jw.writeAll("  \"limits\": { \"rss_mb\": 30.0, \"alloc_per_elem\": 2.0, \"live_kb_per_elem\": 1.5, \"cpu_ms\": 200.0 },\n");
@@ -458,6 +489,11 @@ pub fn main() !void {
             try jw.print(", \"peak_live_mb\": {d:.3}", .{peak / (1024.0 * 1024.0)});
             try jw.print(", \"cpu_ms\": {d:.2}", .{cpu});
             try jw.print(", \"wall_ms\": {d:.2}", .{wall});
+            try jw.print(", \"nodes\": {d}", .{res.cold.nodes});
+            try jw.print(", \"style_objs\": {d}", .{res.cold.style_objs});
+            try jw.print(", \"style_bytes\": {d}", .{res.cold.style_bytes});
+            try jw.print(", \"style_kb_per_elem\": {d:.2}", .{@as(f64, @floatFromInt(res.cold.style_bytes)) / 1024.0 / elems});
+            try jw.print(", \"style_kb_per_obj\": {d:.2}", .{@as(f64, @floatFromInt(res.cold.style_bytes)) / 1024.0 / @as(f64, if (res.cold.style_objs == 0) 1 else @floatFromInt(res.cold.style_objs))});
             // 超线标记：真值进 JSON，判读交给看的人
             try jw.print(", \"over\": {{ \"rss\": {s}, \"alloc\": {s}, \"live\": {s}, \"cpu\": {s} }}", .{
                 if (@as(f64, @floatFromInt(res.cold.rss_delta)) / (1024.0 * 1024.0) > limit_rss_mb) "true" else "false",

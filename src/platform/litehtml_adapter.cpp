@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -179,6 +180,58 @@ extern "C" void fun_dbg_alloc_snapshot(fun_alloc_snapshot* out)
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// 诊断：拆「一个元素的样式占多少字节」（H1 用；只读，不改行为、不进产品路径）
+// 口径：css_properties 是每个元素算出来的整份样式对象，这里数「有几个」和「每个多大」。
+// 文本节点共享父节点的那份，所以 nodes 与 unique_css 两个数都要报，只报一个会算错。
+// ---------------------------------------------------------------------------
+struct fun_style_stats
+{
+    unsigned long long nodes;      // 递归走到的节点数（含文本）
+    unsigned long long unique_css; // 去重后的 css_properties 对象数
+    unsigned long long css_bytes;  // unique_css x sizeof(css_properties)
+};
+
+extern "C" unsigned long long fun_dbg_sizeof_css_properties()
+{
+    return sizeof(css_properties);
+}
+
+extern "C" unsigned long long fun_dbg_sizeof_element()
+{
+    return sizeof(element);
+}
+
+namespace
+{
+    void walk_css(element* e, std::vector<const void*>& seen, unsigned long long& nodes)
+    {
+        if (!e)
+            return;
+        ++nodes;
+        seen.push_back(static_cast<const void*>(&e->css()));
+        for (const auto& ch : e->children())
+            walk_css(ch.get(), seen, nodes);
+    }
+}
+
+extern "C" void fun_dbg_style_stats(void* doc, fun_style_stats* out)
+{
+    if (!out)
+        return;
+    out->nodes      = 0;
+    out->unique_css = 0;
+    out->css_bytes  = 0;
+    if (!doc)
+        return;
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    std::vector<const void*> seen;
+    walk_css(d->root().get(), seen, out->nodes);
+    std::sort(seen.begin(), seen.end());
+    seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+    out->unique_css = static_cast<unsigned long long>(seen.size());
+    out->css_bytes  = out->unique_css * sizeof(css_properties);
+}
 namespace
 {
     inline int32_t to_i(pixel_t v)
