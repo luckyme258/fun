@@ -13,6 +13,7 @@ const std = @import("std");
 const gfx = @import("gfx");
 const zf = @import("fun_canvas");
 const host_mod = @import("host.zig");
+const frames_mod = @import("frames.zig");
 const script_mod = @import("script");
 
 const drawlist = gfx.drawlist;
@@ -33,6 +34,10 @@ pub const Page = struct {
     renders: u32 = 0,
     /// 页面脚本宿主（一份文档一个 QuickJS 运行时）。doc 一建好就装上 DOM 绑定。
     script: script_mod.Script = .{},
+
+    /// iframe 子文档（T7-F-B）：同一 canvas 上的第二份/第 N 份文档，画在父文档之后、裁到各自盒子里。
+    /// 内容来源由宿主给（`Host.frame_source`）；没给就一个都不挂。
+    frames: frames_mod.Frames = undefined,
 
     /// 一次 open 的分段耗时（纳秒）。只给性能仪表读，正常路径不填（全 0）。
     ///
@@ -100,6 +105,14 @@ pub const Page = struct {
         _ = p.script.runInline(html);
         out.script += gfx.nowNs() - t_script;
         p.script.setScroll(0, p.scroll_y);
+
+        // T7-F-B：子文档挂载。source 为空就是空表，一行都不画（默认行为不变）。
+        p.frames = frames_mod.Frames.init(alloc, canvas);
+        p.frames.source = host.frame_source;
+        p.frames.source_ctx = host.frame_ctx;
+        p.frames.clip_sink = &hostClipSink;
+        p.frames.clip_ctx = host;
+        _ = p.frames.scan(doc);
         return p;
     }
 
@@ -109,6 +122,7 @@ pub const Page = struct {
     }
 
     pub fn close(self: *Page) void {
+        self.frames.deinit();
         self.script.deinit();
         zf.fun_doc_destroy(self.doc);
         zf.fun_canvas_destroy(self.canvas);
@@ -125,6 +139,7 @@ pub const Page = struct {
         self.height = if (h > 0) @intFromFloat(@ceil(h)) else 0;
         self.layout_gen = zf.fun_doc_layout_generation(self.doc);
         self.renders += 1;
+        _ = self.frames.relayout(self.doc);
         self.clampScroll();
     }
 
@@ -167,6 +182,24 @@ pub const Page = struct {
         });
         defer self.host.setPageClip(null);
         zf.fun_doc_draw(self.doc, 0, self.content_top - self.scroll_y, &clip);
+        // T7-F-B：子文档在父文档之后画（不参与父页面层叠上下文，见 frames.zig 第 3 条决定）。
+        // frames 会自己切宿主裁剪（盒子 ∩ 内容区），画完复位。
+        _ = self.frames.draw(self.doc, self.content_top, self.scroll_y, clip);
         return self.host.list.shapeCount() - before;
     }
 };
+
+/// 把 frames 的整数裁剪矩形转成宿主 scissor（drawlist.Rect 是 f32）。
+fn hostClipSink(ctx: ?*anyopaque, clip: ?zf.fun_rect) void {
+    const h: *host_mod.Host = @ptrCast(@alignCast(ctx orelse return));
+    if (clip) |c| {
+        h.setPageClip(.{
+            .x = @floatFromInt(c.x),
+            .y = @floatFromInt(c.y),
+            .w = @floatFromInt(c.w),
+            .h = @floatFromInt(c.h),
+        });
+    } else {
+        h.setPageClip(null);
+    }
+}

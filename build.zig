@@ -601,6 +601,37 @@ pub fn build(b: *std.Build) void {
     probe_net_run.step.dependOn(b.getInstallStep());
     // 本版 Build 没有 b.args，URL 走环境变量：set FUN_NET_URL=https://... && zig build net
     b.step("net", "T13：WinHTTP 抓真网页 + 字符集转换 + 排版（需要联网）").dependOn(&probe_net_run.step);
+    // --- T7-F-B：iframe 子文档真上屏（多文档 + 盒子裁剪）---
+    const probe_frames_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_frames.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
+            .{ .name = "page", .module = page_mod },
+            .{ .name = "gfx", .module = gfx_mod },
+        },
+    });
+    probe_frames_mod.link_libc = true;
+    probe_frames_mod.link_libcpp = true;
+    probe_frames_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |p3| probe_frames_mod.addSystemIncludePath(lh_root.path(b, p3));
+    probe_frames_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    probe_frames_mod.linkLibrary(qjs_lib);
+    probe_frames_mod.linkLibrary(litehtml_lib);
+
+    const probe_frames = b.addExecutable(.{
+        .name = "probe_frames",
+        .root_module = probe_frames_mod,
+    });
+
+    const probe_frames_run = b.addRunArtifact(probe_frames);
+    b.step("frames", "T7-F-B：iframe 子文档真上屏（多文档 + 盒子裁剪 + 命中翻译）").dependOn(&probe_frames_run.step);
+    check_step.dependOn(&probe_frames_run.step);
 
     // ------------------------------------------------------------------
     // T15：外链 CSS（<link> + @import + 四道闸）

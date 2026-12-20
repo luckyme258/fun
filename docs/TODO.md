@@ -13,8 +13,9 @@
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
 | T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT `dom/nodes` **64.57%** = 2374 / 1533 过 / 841 失败，2026-12-20 在 C17 之后全量复跑，较 C13 的 1528 多 5 条；`dom/ranges` 46.59% 仍是 C13 时点未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
-| T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；仍缺 iframe load、真实定时器、超时机制） | T7-E |
-| T7-F | iframe / 子文档加载（多文档模型 + load 事件） | P1 | **T7-F-A 已完成（2026-12-20）**：`contentDocument` / `contentWindow` / `load` 三条通，`t7e-iframe` A1–A22 全过，check exit=0；子文档暂不上屏，T7-F-B 待开工（挡住 WPT 40 条 `Document-createElement-namespace` 与一批 iframe 用例） | T7-E |
+| T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；**iframe 的 `load` 派发 JS 侧已有（T7-F-A）**，缺的是 harness 侧把 iframe 文档接进来；仍缺真实定时器、超时机制） | T7-E |
+| T7-F | iframe / 子文档加载（多文档模型 + 上屏） | P1 | **T7-F-A / T7-F-B 都已完成（2026-12-20）**：DOM/事件（`contentDocument`/`contentWindow`/`load`）+ 真上屏（同一 canvas 第二份文档、画在父文档之后、裁到 iframe 盒子）；`t7e-iframe` A1–A22、`frames` B1–B9 全过，check exit=0。未做：层叠顺序、点击穿透、嵌套、网络内容来源 | T7-E |
+| T7-F-C | iframe 跨文档对账 + 点击穿透 + 嵌套 | P2 | 待开工（父改子/子改父出字对账、shell 命中接 `Frames.hitTest`、嵌套一层） | T7-F |
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**36 文件 595 行；代码 26 文件 517 行 / 41 个符号**，见本节复测） | P2 | 已完成（2026-12-20，两刀） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 已完成（结论：`-Drelease` = ReleaseSmall；新增 `-Dfast` = ReleaseFast，性能口径） | — |
 | T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |
@@ -375,7 +376,7 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
 
 ## T7-F　iframe / 子文档加载（多文档模型）
 
-**状态**：T7-F-A **已完成（2026-12-20）**，T7-F-B（子文档真上屏）待开工　**优先级**：P1　**前置**：T7-E
+**状态**：T7-F-A（DOM/事件层）与 T7-F-B（子文档真上屏）**都已完成（2026-12-20）**　**优先级**：P1　**前置**：T7-E
 
 ### 为什么单独立项
 
@@ -439,21 +440,73 @@ WPT 里有一批用例长这样：页面里放一个 `<iframe src="empty.html">`
 
 **已知限制（明写的，不是 bug）**：
 
-- 子文档不上屏：几何全 0；`contentWindow` 只是最小对象（`document` / `frameElement` / `parent` / `top` / 事件三件套），没有独立 realm、没有 `postMessage`。
+- ~~子文档不上屏：几何全 0~~ —— **已被 T7-F-B 覆盖**（`src/page/frames.zig` 把子文档真画出来，几何来自 `fun_doc_render` 的排版高）。仍然成立的部分：`contentWindow` 只是最小对象（`document` / `frameElement` / `parent` / `top` / 事件三件套），**没有独立 realm、没有 `postMessage`**。
 - `instanceof HTMLIFrameElement` 仍不区分标签（所有 `HTML*Element.prototype` 都指 `Node.prototype`，T7-E 遗留）。
 - 嵌套 iframe 没探针（同一套代码理论上能用）。
 - 一次 `__frameLoad` 重建整个子文档，不做增量导航（本阶段没有导航语义）。
 
-### 下一步：T7-F-B（子文档真上屏）
+### T7-F-B 落地记录（2026-12-20，同日完成）
 
-要动 litehtml 侧而不是 JS 侧：给每个 iframe 建**第二个 `fun_doc`**，把它的 DrawList 按 iframe 的盒子裁剪后叠进父页面 DrawList。
-需要新增 ABI（子文档渲染 + 裁剪），或者复用 `fun_node_placement` 拿盒子自己裁。**未排期，未开工。**
+**做了什么**：新增 `src/page/frames.zig`（子文档表 + 排版 + 裁剪绘制 + 命中翻译），接进 `Page`，**没有动 C ABI 一行**——
+`fun_doc_create` / `fun_doc_render` / `fun_doc_draw` 本来就以 `doc` 为首参，同一个 canvas 上能并存多份文档。
 
+- `Frames.scan(parent_doc)`：遍历父文档里所有 `<iframe>`，带 `src` 的向宿主要内容（`Host.frame_source`），
+  在同一 canvas 上建第二份文档，按 iframe 盒子宽排版。
+- `Frames.draw(parent_doc, content_top, scroll_y, page_clip)`：屏幕 y = 文档 y + content_top − scroll，
+  裁剪 = 盒子 ∩ 内容区，画在父文档**之后**。
+- `Frames.hitTest(...)`：屏幕坐标 → (子文档, 子文档内坐标)，父页面自己的 `fun_doc_hit_test` 不认 iframe 内部。
+- `Host` 加 `setFrameSource(fn, ctx)`：内容来源由宿主给，没给就一个都挂不上（默认行为不变）。
+- 预算（都在 `Frames.Cap` 里）：最多 8 帧、单帧 HTML ≤ 1 MB、子文档宽夹在 [64, 2048]、一次最多扫 64 个 `<iframe>`，
+  超了一条都不画并记 `skipped`。
+
+**顺手纠正的一个实测事实（会误导以后所有帧相关工作）**：`fun_doc_draw(doc, x, y, &clip)` 传进去的 clip
+**不会**进到容器回调的 `clipping` 链里（实测子文档回调的 `clip.count` 恒为 0），litehtml 拿它只做可见性跳过。
+所以「裁剪生效」在 fun 里一直是**宿主**的事（scissor / `Host.setPageClip`）。子文档要裁，就必须显式把裁剪
+交给宿主——`Frames.clip_sink` 就是为这个留的注入点，别指望引擎。
+
+**实测（2026-12-20，本机 AMD A4-5300）**：`zig build frames` 全过（B1–B9），`zig build check` exit=0。
+
+| 项 | 数字 |
+| --- | --- |
+| 父页面 4 个 iframe | 挂上 2、跳过 2（无 src 1 + 源拿不到 1） |
+| 子文档盒子 | `(0,19,400,200)` / `(0,219,300,150)`，与 `fun_node_placement` 逐项一致 |
+| 子文档排版高度 | 59 / 2000（后者故意超高） |
+| 每帧交给宿主的裁剪 | 逐帧等于「盒子 ∩ 内容区」，不匹配 0 次 |
+| 2000px 高的填充 | 矩形 `(0,219,300,2000)`，裁出来 `(0,219,300,150)` —— 正好等于盒子高 |
+| 子文档文字 | `child-one-text` 进绘制流，y=59（盒子 19..219 内） |
+| 父页面自己的回调 | 两轮都是 1 条（子文档不掺进来） |
+| 滚到 5000px 后 | culled +2、回调 0（没画就不算） |
+| 命中翻译 | 盒子内 (10,10) → 子文档内 (10,10)；盒子外 → null |
+| 子文档绘制耗时 | 两帧合计 727 µs（400×200 + 300×150） |
+
+**已知限制（明写）**：
+
+- **不参与父页面层叠上下文**：子文档统一画在父文档之后。绝对定位元素盖在 iframe 上是错的（顺序反了）。
+  真要修得么让 litehtml 支持 iframe 绘制回调，要么自己排绘制顺序——不在本阶段。
+- **内容来源是宿主回调**，没有网络：尚未把 `net` 接到 `Host.frame_source`（网络层是 T13 的活）。
+- **点击还没穿透**：`Frames.hitTest` 有了，但 shell 的命中路径还没接（点进 iframe 目前仍是父文档的元素）。
+- **嵌套 iframe 不支持**：子文档里的 `<iframe>` 不扫（`scan` 只扫父文档，且没有深度参数）。
+- 改窗口宽度会重排所有子文档（没有按需/节流），单帧重排成本没量过。
 ### 验收
 
-- `zig build t7e-dom` / `t7e-react` / `t7e-vue` / `t7e-range` 全绿，`zig build check` 34/34。
+- `zig build t7e-dom` / `t7e-react` / `t7e-vue` / `t7e-range` 全绿，`zig build check` exit=0。
+  （注：`34/34` 是 T7-D 可变树探针的**断言条数**，不是 check 的 step 数；check 现在挂 15 个 step。）
 - WPT `Document-createElement-namespace` 从 11/51 提到 ≥45/51（剩下的是 SVG/MathML 文件 MIME 的限制）。
-- 新探针 `t7e-iframe`：父子文档各建一棵树，父改子、子改父都能出字对账。
+- 新探针 `t7e-iframe`：父子文档各建一棵树，父改子、子改父都能出字对账。**（只做到「各建一棵树 + 边界作证」；
+  「父改子、子改父出字对账」没做，转 **T7-F-C**）**
+
+### T7-F-C　跨文档对账 + 点击穿透（待开工）
+
+**状态**：待开工　**优先级**：P2　**前置**：T7-F-B（已完成）
+
+1. **父改子 / 子改父对账**：父文档 `iframe.contentDocument` 里 `appendChild` 一个字 → 子文档重排后进 DrawList；
+   子文档里改节点 → 父文档重排时盒子高跟着变（现在子文档排版高是死的 2000/59，不回收给父布局）。
+   判据：两向各一条 `[PASS]`，且父页面回调条数在子文档改动前后一致（不掺流）。
+2. **点击穿透**：shell 命中路径先问 `Frames.hitTest`（返回子文档 + 子文档内坐标），命不中再落到父文档。
+   现在 `hitTest` 有了但没接线——点进 iframe 仍是父文档的元素。判据：探针里模拟点击 `(10,10)` 落到子文档元素，
+   `(780,590)` 落到父文档；shell 侧一次真窗口点击打进子文档的 `addEventListener`。
+3. **嵌套 iframe**：`scan` 只扫父文档一层。要支持得给 `Frames` 加深度（或递归建），并防环。
+   判据：两层嵌套各画一次，第 3 层被 `max_frames` 挡住并记 `skipped`。
 
 ---
 ## T8　C ABI 与命名空间改名 `zigfly` → `fun`

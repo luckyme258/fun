@@ -15,6 +15,7 @@ pub const page_mod = @import("page.zig");
 pub const nav_mod = @import("nav.zig");
 pub const address = @import("address.zig");
 pub const images = @import("images.zig");
+pub const frames_mod = @import("frames.zig");
 
 pub const Host = host_mod.Host;
 pub const Page = page_mod.Page;
@@ -22,6 +23,8 @@ pub const Nav = nav_mod.Nav;
 pub const Address = address.Address;
 pub const Action = address.Action;
 pub const normalize = address.normalize;
+
+pub const Frames = frames_mod.Frames;
 
 pub const max_fonts = host_mod.max_fonts;
 pub const max_image_urls = host_mod.max_image_urls;

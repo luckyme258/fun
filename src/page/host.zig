@@ -86,6 +86,9 @@ const FontEntry = struct {
     size: f32,
 };
 
+/// iframe 子文档的内容来源（T7-F-B）。宿主给什么就渲染什么，网络语义留到后面。
+pub const FrameSourceFn = @import("frames.zig").SourceFn;
+
 pub const Host = struct {
     alloc: std.mem.Allocator,
     r: *gfx.Renderer,
@@ -129,6 +132,9 @@ pub const Host = struct {
     /// 外链 CSS 的预算账本（每页 reset）与抓取器（探针可换成假的）
     css_budget: net.css.Budget = .{},
     css_fetcher: net.css.Fetcher = .{},
+    /// iframe 子文档内容来源；null = 本页不挂子文档（T7-F-B 的开关）
+    frame_source: ?FrameSourceFn = null,
+    frame_ctx: ?*anyopaque = null,
 
     /// 最近一次点击的链接（on_anchor_click）。导航层每帧取走。
     pending_nav: [512]u8 = @splat(0),
@@ -192,6 +198,12 @@ pub const Host = struct {
     }
 
     /// 相对地址的基准：网页声明的 `<base href>` 优先，否则文档自身 URL。
+    /// 宿主注入 iframe 内容来源。传 null 关闭子文档（探针/无网时就是这条）。
+    pub fn setFrameSource(self: *Host, f: ?FrameSourceFn, ctx: ?*anyopaque) void {
+        self.frame_source = f;
+        self.frame_ctx = ctx;
+    }
+
     pub fn baseUrl(self: *const Host) []const u8 {
         if (self.base_url_len > 0) return self.base_url[0..self.base_url_len];
         return self.doc_url[0..self.doc_url_len];
