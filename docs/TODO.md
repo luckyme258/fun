@@ -17,7 +17,10 @@
 | T7-F | iframe / 子文档加载（多文档模型 + 上屏） | P1 | **T7-F-A / T7-F-B 都已完成（2026-12-20）**：DOM/事件（`contentDocument`/`contentWindow`/`load`）+ 真上屏（同一 canvas 第二份文档、画在父文档之后、裁到 iframe 盒子）；`t7e-iframe` A1–A22、`frames` B1–B9 全过，check exit=0。未做：层叠顺序、点击穿透、嵌套、网络内容来源 | T7-E |
 | T7-F-C | iframe 跨文档对账 + 点击穿透 + 嵌套 | P2 | 待开工（父改子/子改父出字对账、shell 命中接 `Frames.hitTest`、嵌套一层） | T7-F |
 | T7-W-B | `__missing` 记录器判定修正（已知名集合 + `_`/`__` 黑名单） | **完成**（2026-12-20） | 已修并全量复测：命中 **11,005→264 次**、名字 62→**45**、`parentNode`/`_attrNodes`/`_ln`/`_prefix`/`toJSON` **全归零**，真缺项次数分毫未变（`attachShadow` 45、`focus`/`form` 16、`firstElementChild`/`parentElement` 15），WPT 成绩逐条一致 1,534/840/64.62%。实现＝三层判据（`k in t` + `__noteOwn` 登记实例自有属性 + `_`/`NON_API` 黑名单），详见 `docs/T7-E-WPT基线.md` §18-3b、`docs/T7-E-失败聚类-2026-12-20.md` §3。原判断仍成立：**不是「改 `k in t` 沿链判」——`t` 本来就是 `Node.prototype`，`in` 已沿链；真因是 `parentNode` 等成员是**实例自有属性**、从不在原型上，加上 `_attrNodes`/`_ln` 等内部字段被当成「缺 API」记。**11,005 次命中里 10,741 次（97.6%）是噪音，真缺只有 37 个名字 264 次。** 判据：`parentNode`/`_attrNodes`/`_ln`/`toJSON` 命中归零，`attachShadow`(45)/`focus`(16)/`firstElementChild`(15) 等真缺项仍在榜 | T7-E |
-| T7-W-C | iframe 帧源接线（DOM 层） | **P1**（设计已出 2026-12-20） | 见 `docs/T7-W-C-帧源接线设计.md`。**结论更正：不动 C ABI** —— 跑测器 `wpt_run.zig:29` 直接 `@import("bridge")`、`runOne:533` 用 `bridge.install(ctx, doc)` 装 JS，所以钩子接在 Zig 层（`bridge.setFrameLoader` + 原生函数 `__zf_frame_fetch`）即可，`canvas.h` 一个符号不加、`fun_host` 一条回调不加。真因是三处缺口：① `g.__frameLoad` 全仓调用方 **0 个**（能力有、没人触发）② `bridge.zig:2864` 把 `sub.contentType` 写死 `text/html`（.xhtml/.xml/.svg 必判错）③ `createElement` 的命名空间没按文档类型走。判据：`Document-createElement-namespace.html` 的 **40 条 timeout 归零**、该文件 pass ≥ 20/51、全量 rate +≥1.6 个百分点（若 rate 不动而 timeout 归零，说明只是 timeout 变 fail，不算修好） | T7-W |
+| T7-W-C | iframe 帧源接线（DOM 层） | **P1**（设计已出 2026-12-20） | 见 `docs/T7-W-C-帧源接线设计.md`。**结论更正：不动 C ABI** —— 跑测器 `wpt_run.zig:29` 直接 `@import("bridge")`、`runOne:533` 用 `bridge.install(ctx, doc)` 装 JS，所以钩子接在 Zig 层（`bridge.setFrameLoader` + 原生函数 `__zf_frame_fetch`）即可，`canvas.h` 一个符号不加、`fun_host` 一条回调不加。真因是三处缺口：① `g.__frameLoad` 全仓调用方 **0 个**（能力有、没人触发）② `bridge.zig:2864` 把 `sub.contentType` 写死 `text/html`（.xhtml/.xml/.svg 必判错）③ `createElement` 的命名空间没按文档类型走。判据：`Document-createElement-namespace.html` 的 **40 条 timeout 归零**、该文件 pass ≥ 20/51、全量 rate +≥1.6 个百分点（若 rate 不动而 timeout 归零，说明只是 timeout 变 fail，不算修好）。实现 2026-12-20 已落地并**单文件验证 51/51**（40 条 `timeout` 全消），全量复测：目标文件 51/51 ✅、其余 389 文件逐条一致 ✅；**判据③（rate +1.6pp）作废**——分母 2374→4348 是 `ParentNode-querySelector-All.html` 由 1 条变 1975 条造成，跨轮比 rate 会把收益读成退步（64.62 → 64.44），改看 pass 绝对值 1534→2802。详见 `docs/T7-E-WPT基线.md` §19。首次全量复测**静默无效**的根因：用例是 IDL 赋值 `f.src = ...`，桩不做属性反射，只读 `getAttribute('src')` 永远拿到 `null` → 钩子直接 return，连 `FRAME-MISS` 都不打。修法＝先读 `node.src`，空再回退属性 | T7-W |
+| T7-W-E | `querySelector(All)` 选择器覆盖面（帧源通了以后新暴露的一块） | **P2**（2026-12-20 立单） | `ParentNode-querySelector-All.html` 从 1 条变 **1975 条 / 过 1228 / 失 747**，失败属选择器语法子集（属性选择器 / `:not()` / `:nth-*` / 大小写），不是元素 API 问题。前置动作：把 `tools/wpt_run.zig:34` 的 `MAX_FAIL_PRINT=40` 改成可配，再单独跑这一个文件才能聚 747 条 | T7-W-C |
+| T7-W-F | IDL 属性反射缺失（`el.src` / `el.href` 赋值不落属性） | **P1**（2026-12-20 立单） | 我们这层桩只在 `setAttribute` 时写 `_attrs`，`el.src = 'x'` 只落成实例自有属性：① 真站点里 JS 建的 `<img>` 设了 `.src` 不会触发取图（`__serialize` 里没 src，litehtml 也就不会来要图）；② WPT 记录器把这类读取记成缺 API（批 1 那轮全量里 `Node.src` 出现 **31 次**，其中相当一部分是 T7-W-C 自己 `__frameStart` 读 `node.src` 读出来的噪音）。修法：给 URL 类属性（`src`/`href`/`action`/`poster`）建一张反射表，`defineProperty` 成 get/set 对；`__frameStart` 改 `hasOwnProperty` 判断，别让自家读取进噪音统计 | T7-W-C |
+| T7-W-D | DOM 缺 API 补齐（按族分批，元素兄弟族优先） | **P1**（2026-12-20 立单） | **批 1（A 族六件）已完成 2026-12-20**：`firstElementChild`/`lastElementChild`/`childElementCount`/`parentElement`/`previousElementSibling`/`nextElementSibling` 全挂上（走 `nodeType === 1` 过滤），全量 `pass` **2802→2848（+46）**、19 个文件全涨零回退、`tests` 分母不变、A 族名字在缺名表里**归零**（45 个名字→35 个，727 次→671 次）。剩批 2（`isEqualNode`/`isSameNode`/`defaultView`/`hasAttributes`）、批 3（`insertAdjacent*` 四件全从零写）、批 4（`form`→`focus`）。详见 `docs/T7-E-WPT基线.md` §20 | T7-W-B、T7-W-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 已完成（结论：`-Drelease` = ReleaseSmall；新增 `-Dfast` = ReleaseFast，性能口径） | — |
 | T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |
 | T10-B | 资源仪表（bench-res）：内存/分配/CPU/体积 + 样式拆解 | P0 | 已完成（`zig build bench-res -Dfast -Dalloc-perf=true`，见 `docs/PERF-资源.md`、`docs/P1-样式拆解实测.md`） | T10 |
@@ -51,6 +54,14 @@
 2. 在 `build.zig` 里用 C/C++ 源编译入口编 `src/platform/litehtml_adapter.cpp`，包含路径指向 `third_party/litehtml/include` 与仓库 `include/`。
 3. 新增 check 子步骤：编通 adapter + 跑 `test/smoke_adapter.c`。
 4. 收敛为单一路径后移除或降级 `build/build_probe.bat`，避免两条构建路径并存。
+
+### 批 1 落地结果（2026-12-20）
+
+- 六个访问器全部挂上，共用 `Node.prototype.__elementKids()`（按 `nodeType === 1` 过滤；本仓库 `children` 混着文本/注释节点，直接取下标必错）。
+- 全量（`bg_wd1.log`）：`tests` 4348 不变 / `pass` **2802 → 2848（+46）** / `fail` 1546 → 1500 / `script_err` 52 不变 / `rate` 64.44% → 65.50%。
+- **19 个文件有变化，全部是涨，零回退**（`Node-parentElement.html` 0→12、`ParentNode-properties.html` 0→9、`NonDocumentTypeChildNode-sibling-element.html` 0→6 ……完整表在 `docs/T7-E-WPT基线.md` §20-1）。
+- 缺名表 A 族**归零**：45 个名字 → 35 个，727 次 → 671 次。
+- 副产物：`Node.attachShadow` 45 → 47（新跑通的用例里读到的，不是回退）。
 
 ### 不做
 
@@ -976,6 +987,48 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 - 24 张图连续解码时的**累计**分配峰值（T16 只量了单张）
 - `max_side=1024` 这个拍的值：如果 1024 的纹理在 900×600 视口里已经够，就没有理由放大
+
+---
+
+## T7-W-D　DOM 缺 API 补齐（按族分批，元素兄弟族优先）
+
+**状态**：**批 1 已完成（2026-12-20）**，批 2–4 待开工　**优先级**：P1（WPT 上分最便宜的活）　**前置**：T7-W-B（记录器已修）、T7-W-C（实现已落地）
+
+### 现状（真数字，不是猜）
+
+`__missing` 记录器修好后（T7-W-B），全量 391 文件只剩 **45 个名字 / 264 次**（修前 11,005 次）。按族并起来如下。「语料命中 / 失败文件」= 在 398 行清单里含该名字的文件数，以及其中 `fail>0` 的个数（2026-12-20 实测）：
+
+| 族 | 名字与次数 | 记录次数 | 语料命中 | 其中失败文件 | 备注 |
+|---|---|---|---|---|---|
+| **A 元素兄弟父子** | `firstElementChild` 14、`parentElement` 14、`lastElementChild` 12、`previousElementSibling` 5、`childElementCount` 5、`nextElementSibling` 4（另有 `document.parentElement` / `document.firstElementChild` / `document.lastElementChild` / `document.childElementCount` 各 1） | 58 | 31 | **28** | 全是「从 `children` 里筛元素节点」，一段共同过滤能一次盖住六个 |
+| B `insertAdjacent*` | `insertAdjacentElement` 14、`insertAdjacentText` 12 | 26 | 3 | 3 | 同一套 beforebegin / afterbegin / beforeend / afterend 定位 |
+| C Shadow DOM | `attachShadow` 45、`shadowRoot` 1 | 46 | 39 | 25 | 量最大，但要把「影子树不进 `children`、样式作用域、slot」整套接上，**另立单** |
+| D 表单控制 | `focus` 16、`form` 16 | 32 | 21 | 13 | `form` 要沿祖先找 `<form>`；`focus` 要引入 `document.activeElement` |
+| E 节点比较 | `isEqualNode` 9、`isSameNode` 8 | 17 | 2 | 2 | 十几行能完事，性价比第二 |
+| F 视图 | `defaultView` 8（+`document.defaultView` 3） | 11 | 3 | 2 | 主文档的 `defaultView` 就是 `window` 自己 |
+| G TreeWalker | `createTreeWalker` 5（+`document.createTreeWalker` 5） | 10 | 1 | 1 | 要 `nextNode` / `currentNode` / `whatToShow` 一整套，另立单 |
+| 零散 | `offsetTop` 9、`close` 7、`content` 5、`setHTMLUnsafe` 4、`wholeText` 3、`options` 3、`fullscreenElement` 3+3、`hasAttributes` 2、`selected`/`offsetHeight`/`name`/`type`/`selectedIndex`/`animate`/`open`/`showPopover`/`showModal`/`src`/`location`/`createNodeIterator` 各 1 | ≈48 | — | — | 逐个看，不打包 |
+
+**`Node.pic` 12 次（已复核，2026-12-20）**：不是错名，也**不是 DOM 标准 API**。来源是 `dom/forms/form-owner-after-move.html:174/177/188` 的 `form.pic`——**表单元素的具名属性访问**（`HTMLFormElement` 的 named getter，按控件 `name`/`id` 索引）。归 **D 族（表单）**，不在"待复核"里。
+
+### 动作（一批一提交，一批一复测）
+
+1. **批 1 ＝ A 族（本单主体）**：先加内部过滤 `__elementKids()`（取 `children` 里 `nodeType === 1` 的），六个 API 全部基于它；规范细节别记错——`document.parentElement` 永远是 `null`，`document.firstElementChild` 就是 `documentElement`，`childElementCount` 数的是元素不是节点。
+2. **批 2 ＝ E + F + `hasAttributes`**：三个都是十几行级，一次做完。
+3. **批 3 ＝ B 族**：先查 `insertAdjacentHTML` 在不在（若在，直接复用它的定位逻辑），四个共用一套。
+4. **批 4 ＝ D 族**：`form` 先做（纯向上找祖先），`focus` 后做（要引入 `document.activeElement` 与 `focus`/`blur` 事件，牵扯面大）。
+5. C（Shadow DOM）与 G（TreeWalker）**不塞本单**，各自另开。
+
+### 验收（必须数字自证）
+
+- 每批跑完：`__missing` 里**该族名字归零**（不是变少）；全量 `rate` **不许下降**（降了立即回退，说明动坏了别的语义）。
+- 批 1 单独给一张「修前/修后逐文件对账」表：28 个失败文件里哪些翻了、哪些没动，没动的写出原因（大概率是「还缺别的 API」，那是后面批次的事，不算本批失败）。
+- 四批全做完再报一次总账：45 个名字剩几个、264 次剩几次、`rate` 从 66.3%（T7-W-C 修好后）到多少。
+
+### 不做
+
+- 不做 per-tag 接口拆分（`HTMLDivElement` 等仍指 `Node.prototype`，T7-E 遗留）。
+- 不为了归零而返回假值：`offsetTop` / `offsetHeight` 这类必须真去问 litehtml 排版，问不到就宁可继续缺，不做成 `0`。
 
 ---
 

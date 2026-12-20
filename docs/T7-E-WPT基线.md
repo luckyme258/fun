@@ -843,3 +843,88 @@ Top6 是 `Node.parentNode`（6,303）、`Node._attrNodes`（1,631）、`Node._ln
 
 **所以 64.62% 这个分数目前是低估的**：其中至少一部分是"判卷器不会判"，不是"我们没做对"。
 T7-W 的活优先于继续补 DOM API，理由就是这个。
+
+## 19. 2026-12-20 T7-W-C 帧源接线后的全量复测（判据③作废）
+
+同一 398 行清单、391 个文件、7 个 perf-guard 跳过，两轮对照：
+
+| 轮次 | 帧源状态 | tests | pass | fail | script_err | rate |
+|---|---|---|---|---|---|---|
+| 基线 `bg_wptwb1.log`（T7-W-B 之后） | 读不到 `iframe.src`，静默不生效 | 2374 | 1534 | 840 | 52 | 64.62% |
+| 本次 `bg_wc5full.log`（T7-W-C 生效） | `node.src` 先读、属性兜底 | **4348** | **2802** | 1546 | 52 | 64.44% |
+
+### 19-1 逐文件对账：只有 1 个文件改了分母，1 个文件改了成绩
+
+其余 389 个文件**逐条一致**（`tests` / `pass` / `fail` 全同），这是"没有副作用"的硬证据：
+
+| 文件 | 旧 tests/pass/fail | 新 tests/pass/fail | 说明 |
+|---|---|---|---|
+| `dom/nodes/Document-createElement-namespace.html` | 51 / 11 / 40 | 51 / **51** / **0** | 本次目标，40 条 `timeout` 全消，断言全过 |
+| `dom/nodes/ParentNode-querySelector-All.html` | 1 / 0 / 1 | **1975** / 1228 / 747 | 该文件第 15–17 行就是 `createElement("iframe")` + `onload`，以前卡在第一条就挂死；帧源通了整段选择器套件跑起来 |
+
+### 19-2 判据③（全量 rate +≥1.6pp）正式作废
+
+设计稿里写的"全量 rate +≥1.6 个百分点"**不可用**：分母 2374→4348 不是"多跑了别的用例"，而是**同一个文件从 1 条变成 1975 条**。跨轮比 rate 会把一条真收益读成"退步"（64.62 → 64.44）。
+
+以后这类改动的验收口径固定三条：
+
+1. **目标文件逐条对账**（哪条从 FAIL/timeout 变 PASS）；
+2. **全量 `pass` 绝对值**（本次 1534 → 2802，+1268）；
+3. **除目标文件外，逐文件不许有任何变化**（本次满足）。
+
+### 19-3 新暴露的一块面积：`querySelector(All)` 选择器覆盖面
+
+`ParentNode-querySelector-All.html` 由 1 条变 1975 条后，**747 条失败**。`R` 行每文件只印 40 条（`tools/wpt_run.zig:34` `MAX_FAIL_PRINT = 40` 写死），所以这批**无法据此归因**。已印出的 3 类：`AssertionError: function()...`(28)、`should throw a TypeError`(8)、`invalid 'instanceof' right operand`(4)。
+
+判断：这批属于**选择器语法子集**（属性选择器 / `:not()` / `:nth-*` / 大小写敏感等）的覆盖问题，**不是元素兄弟族 API**，因此**不进 T7-W-D**，需要另立一单；要真正聚类，得先把打印上限改成可配（`-D` 或 env），再单独跑这一个文件。
+
+### 19-4 顺手查实的两条（都已复核，不是猜）
+
+- `insertAdjacent*` 在 `src/js/bridge.zig` **全仓 0 命中**（`insertAdjacentHTML` 也没有），所以 T7-W-D 批 3 是**四件全从零写**，没有可复用的定位逻辑。
+- `Node.pic`（12 次）不是错名，也**不是 DOM 标准 API**：来源是 `dom/forms/form-owner-after-move.html:174/177/188` 的 `form.pic`——即**表单元素的具名属性访问**（`HTMLFormElement` 的 named getter，按控件 `name`/`id` 索引）。所以它归 **T7-W-D 的 D 族（表单）**，不是"待复核的怪名字"。
+
+## 20. 2026-12-20 T7-W-D 批 1 落地：元素兄弟父子六件（+46 条，19 个文件，零回退）
+
+**改了什么**（只在 `src/js/bridge.zig` prelude，未动 C ABI）：加 `Node.prototype.__elementKids()`（`children` 里按 `nodeType === 1` 过滤，因为本仓库的 `children` 混着文本/注释节点）、内部 `__elementSibling(node, dir)`，再把六个访问器一次性挂上：`firstElementChild` / `lastElementChild` / `childElementCount` / `parentElement` / `previousElementSibling` / `nextElementSibling`。`parentElement` 按规范只在父节点本身是元素时返回，父为文档/文档片段一律 `null`。
+
+### 20-1 全量对账（`bg_wd1.log` 对 `bg_wc5full.log`，同 398 行清单、391 文件）
+
+| 指标 | 修前 | 修后 | 差 |
+|---|---|---|---|
+| `tests` | 4348 | 4348 | 0（分母没动，说明没多跑/少跑） |
+| `pass` | 2802 | **2848** | **+46** |
+| `fail` | 1546 | 1500 | −46 |
+| `script_err` | 52 | 52 | 0 |
+| `rate` | 64.44% | 65.50% | +1.06pp |
+
+**19 个文件有变化，全部是涨，没有一个文件掉过**（这是"没有副作用"的判据）：
+
+| 文件 | 旧过 → 新过 |
+|---|---|
+| `Node-parentElement.html` | 0 → **12** |
+| `ParentNode-properties.html` | 0 → **9** |
+| `NonDocumentTypeChildNode-sibling-element.html` | 0 → 6 |
+| `ParentNode-querySelector-external-siblings.html` | 0 → 4 |
+| `Element-firstElementChild.html` / `Element-lastElementChild.html` / `Element-firstElementChild-namespace.html` | 0 → 1（各） |
+| `Element-childElementCount.html` / `-nochild` / `-dynamic-add` / `-dynamic-remove` | 0 → 1（各） |
+| `Element-nextElementSibling.html` / `Element-previousElementSibling.html` / `Element-siblingElement-null.html` / `Element-childElement-null.html` | 0 → 1（各） |
+| `ParentNode-querySelector-innerHTML.html` / `ParentNode-querySelector-attribute-change.html` / `ParentNode-querySelector-All-scope.html` / `moveBefore-id-map.html` | 0/6/7/0 → 1/7/8/1 |
+
+### 20-2 缺名表：45 个名字 → 35 个，727 次 → 671 次
+
+| 名字 | 修前 | 修后 |
+|---|---|---|
+| `Node.firstElementChild` | 14 | **0** |
+| `Node.parentElement` | 14 | **0** |
+| `Node.lastElementChild` | 12 | **0** |
+| `Node.previousElementSibling` | 5 | **0** |
+| `Node.childElementCount` | 5 | **0** |
+| `Node.nextElementSibling` | 4 | **0** |
+| `document.parentElement` / `document.firstElementChild` / `document.lastElementChild` / `document.childElementCount` | 各 1 | **各 0** |
+| `Node.attachShadow` | 45 | 47（多出的 2 次是这次新跑通的用例里读到的，不是回退） |
+
+A 族**归零**，符合 T7-W-D 的判据。批 2（`isEqualNode`/`isSameNode`/`defaultView`/`hasAttributes`）尚未开始。
+
+### 20-3 一条自己造的噪音，已登记待修
+
+本轮 `Node.src` 出现 56 次（上一轮 56 次，未增加）。抽查 `dom/nodes/attr-identity-preserved-across-gc.html`：第 9 行是 `<iframe></iframe>`（**没有 `src`**），但插入时仍会走 `__frameStart`，而 T7-W-C 的修法把顺序写成"先读 `node.src`、再回退属性"——读 `node.src` 会穿透到 `Node.prototype` 的代理，被记录器记成一次"缺 `src`"。**即：修读取顺序时顺手给缺名表添了噪音。** 改法（记在 T7-W-F）：`__frameStart` 先用 `Object.prototype.hasOwnProperty.call(node, 'src')` 判定，再决定读自有属性还是属性表。
