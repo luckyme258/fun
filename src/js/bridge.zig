@@ -2753,13 +2753,14 @@ pub const Prelude =
     \\  g.HTMLBodyElement = Node;
     \\  g.SVGElement = Node;
     \\  // ---- T7-F-A：iframe 子文档（DOM / 事件层）----
-    \\  // 本阶段的边界（见 docs/TODO.md 的 T7-F 节）：
-    \\  //   · 子文档 DOM 由 JS 侧分词器（parseHTML）建，**不经 litehtml 排版**；
-    \\  //   · 所以子文档不上屏、几何全 0，contentWindow 只是最小对象（document / frameElement / 父链）；
-    \\  //   · 真上屏等 T7-F-B：第二个 litehtml::document + DrawList 裁到 iframe 盒子里画。
-    \\  // 这么切的理由：能吃真 HTML 的解析器只有 litehtml，且必须挂在真树上有 __p 才生效；
-    \\  // 借真容器会让每个 iframe 在真树里多一层 display:none 子树，搬走时还得整树 forgetTree，
-    \\  // 代价比这一版高一个量级，收益（子文档也排版）要等真上屏那一步才兑现。
+    \\  // 分工（见 docs/TODO.md 的 T7-F 节）：
+    \\  //   · 这一层只管 JS 侧骨架与事件：子文档 DOM 由 JS 侧分词器（parseHTML）建，
+    \\  //     contentWindow 是最小对象（document / frameElement / 父链），没有独立 realm、没有 postMessage；
+    \\  //   · 上屏不在这层：T7-F-B 由 src/page/frames.zig 在同一 canvas 上另建一份 litehtml 文档，
+    \\  //     按其盒子宽排版、画在父文档之后、裁剪夹到盒子里（子文档真上屏已通，B1–B9）；
+    \\  //   · 于是同一份 iframe HTML 会被解析两遍（JS 侧一遍、frames.zig 一遍），这是刻意的取舍：
+    \\  //     借真容器会让每个 iframe 在真树里多一层 display:none 子树，搬走时还得整树 forgetTree，
+    \\  //     代价比拆两遍高一个量级。
     \\  g.HTMLIFrameElement = function HTMLIFrameElement(){
     \\    var n = new Node('iframe', false, '');
     \\    n.__frameDoc = null;
