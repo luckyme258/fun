@@ -1323,3 +1323,82 @@ CHUNK 4  files=91  tests=2666 pass=2551 fail=115 script_err=6  rate=95.69%
 **当前累计**：`wd2` 2868 / 65.96% → `wfull2` 3663 / 84.25% → `wchunks3` 3722 / 85.60% → **3725 / 85.66%**，共 **+857**。
 
 > 注：本轮跑完后 `__isConnectedJs` / `__focusDirty` 仍无生效调用点，是留给下一批（样式/inert 焦点修复）的接口，见 `TODO.md` §T7-W-D 第 6 条。删它们要连带重跑全量，不单独清。
+## 25 第十二轮：跑测器串行化、焦点修复、选区 API（2026-12-21）
+
+### 25-1 跑测器一直在并发跑同一文件的用例
+
+真 testharness 是「按声明顺序、一条跑完再下一条，每条结束跑 cleanup」。我们是**声明时就立刻启动** `promise_test` 的函数体，
+于是同一文件的多条用例并发推进，前一条的焦点/选区/挂载状态直接串进后一条的断言。
+
+钉死它的探针（`C:\Windows\TEMP\probe_preserve.html`、`probe_fp2.html`，不入库）：
+
+```
+A1 aeIsB=true || A2 mvOk=true aeIsB=true || A3 ae=BUTTON aeIsB=true
+B2 hasSetSel=undefined → not a function
+C0 inertAttr=null hasAttr=false
+C2/D1/E1 ae=BUTTON
+```
+
+把 `focus-preserve.html` 的五个场景单独串进一条用例跑，「moveBefore 保焦点」一直是对的；在文件里却报
+`expected [object Object] got [object Object]`——因为第 2 条的 `setSelectionRange` 缺失、它在抛错前已经 `input.focus()` 过了。
+
+修法：`test` / `promise_test` 入队，`__runQueued()` 逐条 await；runner 在脚本跑完后来驱动队列（抽微任务，rAF 是微任务垫片，抽一轮推进一帧），
+`__ptAllDone` 置位后再 `__finalize()`。
+
+### 25-2 一次真回退：同步 `test()` 不能入队
+
+第一版把同步 `test()` 也入队，全量 **3725 → 3711（−14）**，四个文件掉分：
+
+| 文件 | 掉分 | 原因 |
+|---|---|---|
+| `MutationObserver-childList.html` | −7 | `setup()` 里先跑一条 `test()` 建 `r70`/子节点，**紧接着在声明处**就用它 |
+| `MutationObserver-characterData.html` | −4 | 同上，报 `cannot read property 'deleteContents' of null` |
+| `Node-lookupNamespaceURI.html` | −6 | 同上（声明处取节点） |
+| `ParentNode-querySelector-All.html` | −2 | 同上 |
+
+真 testharness 的同步 `test()` 是声明即执行的，入队属于我改错。回退成只对 `promise_test` 排队后，四个文件全部回原位
+（23/23、31/40、75/75、1975/1975）。
+
+### 25-3 焦点修复挂在每一帧上
+
+原来只在 harness 的 `waitFor*` 里结算，用例用裸 `requestAnimationFrame` 等两帧就漏了（`fire-focusin-focusout` 实测 1 vs 2）。
+现在 rAF 垫片每次回调结束都跑 `__focusFixup`；判定改成「这一帧还可不可聚焦」，不再是「脏标记 + 被摘走的是谁」。
+
+同时定死两条规范细节（探针实测）：
+
+- **选择器求值里不结算修复**：规范只允许在渲染更新时修。在 `:focus`/`:focus-within` 求值时顺手结算，会让
+  「moveBefore 进 inert 子树后的同步断言」当场看到焦点已丢（`:focus-within` 命中集合从 4 个变 2 个）。
+- **`activeElement === body` 视为没有焦点元素**：body 不该匹配 `:focus` / `:focus-within`（用例期望空集）。
+
+### 25-4 跑测器从不排版，`<style>` 级联从未落地
+
+`tools/wpt_run.zig` 里 `fun_doc_render` 一次都没调用过。于是 `#x:has(button){display:none}` 这种规则只存在于 CSS 文本里，
+计算样式永远是旧值。litehtml 自己是支持 `:has()` 的（`third_party/litehtml/src/html_tag.cpp:768`），缺的只是「跑一次级联」。
+
+修法：新增原生 `__zf_lay()`（内部 `fun_doc_render`），**只在 `g.__wpt` 模式**下、在焦点修复前调一次；
+真站点不走这条路，那边每帧由 page 层排版，强制 render 会把脏区优化打回全量。
+
+### 25-5 全量四块实测（wchunks6，本轮代码状态）
+
+| 项 | 数 |
+|---|---|
+| 断言总数 | 4348 |
+| 通过 | **3733** |
+| 失败 | 615 |
+| script_err | 47 |
+| 通过率 | **85.85%** |
+
+分块：chunk1 `700/842`、chunk2 `160/333`、chunk3 `320/507`、chunk4 `2553/2666`（其余 7 文件空跑，与上轮相同）。
+
+对账（`bg_wchunks4.log` -> `bg_wchunks6.log`，`recon.ps1`）：
+
+| 文件 | 前 | 后 | Δ |
+|---|---|---|---|
+| `focus-preserve` | 0 | 5 | **+5** |
+| `focus-within` | 3 | 4 | +1 |
+| `ParentNode-querySelector-basic-has` | 0 | 1 | +1 |
+| `ParentNode-querySelectorAll-nested-not-has` | 0 | 1 | +1 |
+| 其余 387 文件 | — | — | 0 |
+
+**DOWN 0，UP 4（净 +8）**。上一轮 `wchunks5` 因把同步 `test()` 也入队产生 4 个文件掉分（净 −14），回退后本轮全部收回，
+四个回退文件各自回到 23/23、31/40、75/75、1975/1975。

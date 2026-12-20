@@ -451,9 +451,32 @@ draw_text: "inc" / "Count:" / " " / "2"   page height = 50
 1. **不能在 `removeChild` 里立刻发事件**——`appendChild` 移动元素内部也是「先 `p.removeChild(n)` 再插」，立刻发会让原子移动的用例挂掉。
 2. 摘节点时只记「被摘走的是哪个焦点元素」：`d.__focusLost = activeEl`（且 `activeEl` 必须在这棵被摘的子树里），置 `d.__focusDirty`。
 3. 结算 `__focusFixup(d)` 的条件**不是「元素此刻是否还在文档里」**——`append` 搬回后元素又连上了，用连通性判据会判成「没丢焦点」，于是下一次 `focus()` 命中 `prev === this` 直接 return，一条事件都不发（探针实测：`step4(focus 再来一次)=` 空）。
-4. 结算时机三处：`focus()` 入口、`:focus`/`:focus-within` 求值入口、harness 每帧（`waitForAtLeastOneFrame` / `waitForAnimationFrames` 之后）。
+4. 结算时机：**每一帧的 rAF 回调结束时**（垫片里统一调 `__focusFixup`），外加 `focus()` 入口。只在 harness 的 `waitFor*` 里结算不够——用例常用裸 `requestAnimationFrame` 等两帧，实测漏掉这类断言（`fire-focusin-focusout` 1 vs 2）。
 
 探针（不入库，`C:\Windows\TEMP\`）：
 
 - `probe_focusin.html`：`focus()` + `moveBefore` 各产生哪些事件（修前 `focusin@button,focusin@button`，修后单条）。
 - `probe_focusseq.html`：`focus → moveBefore → append 搬回 → 再 focus` 四步的事件串，用来区分上面表格的四种情况。
+
+## 16 焦点修复（渲染更新时结算）、`inert`/`hidden` 反射、文本选区
+
+### 16-1 判定：什么时候必须把焦点挪走
+
+`moveBefore` 是**原子移动**，焦点保持；但「移动之后这一帧里元素变得不可聚焦」要按渲染更新修：
+
+| 移动方向 | 同步 | 一帧后 |
+|---|---|---|
+| 普通父级之间移动 | 焦点保持 | 焦点保持 |
+| 移进 `inert` 子树 | 焦点保持（同步还是要保持） | **修到 `body`**，且发 `blur` + `focusout` |
+| 移进 `hidden`（或样式 `display:none`）子树 | 焦点保持 | 修到 `body` |
+| 移进「靠样式变 inert」的子树 | 焦点保持 | 需 `:has()` + 计算样式 |
+
+判据落在 `__focusBlocked(el)`：自身或祖先带 `inert`、带 `hidden`、内联样式 `display:none` / `visibility:hidden|collapse`、或 `disabled` 的表单控件。
+
+### 16-2 `inert` / `hidden` 是**反射属性**，不是纯属性
+
+用例写 `destinationParent.inert = true`（IDL 赋值），不是 `setAttribute`。只查 `_attrs` 会漏——`focus-preserve` 的三条焦点修复全卡在这（探针实测 `inertAttr=null hasAttr=false`）。所以 `Node.prototype.inert` / `.hidden` 都做成 getter/setter 读写属性节点。
+
+### 16-3 文本选区只做「记住并回读」
+
+`setSelectionRange(start, end, dir)` / `selectionStart` / `selectionEnd` / `selectionDirection` / `select()`：存在元素自己的 `__sel` 上，读写都按 `value.length` 夹紧，值变短自动收。**不接管 litehtml 的编辑状态**——用例断言的是「`moveBefore` 之后选区还在不在」，不是「光标画在哪」。

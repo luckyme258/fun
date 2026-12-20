@@ -698,6 +698,17 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
     }
 
     drainJobs(rt, 256);
+    // 串行跑测试队列（2026-12-21）：test / promise_test 按声明顺序一条跑完再下一条，
+    // 语义对齐真 WPT。驱动方式就是抽干微任务——rAF 是微任务垫片，抽一轮推进一帧。
+    _ = evalQuiet(ctx, "if (typeof __runQueued === 'function') __runQueued();", &g_err_buf);
+    var flag_buf: [8]u8 = undefined;
+    var q_guard: usize = 0;
+    while (q_guard < 400) : (q_guard += 1) {
+        drainJobs(rt, 256);
+        const f = evalString(ctx, "(typeof __ptAllDone !== 'undefined' && __ptAllDone) ? 'Y' : 'N'", &flag_buf);
+        if (f.len == 1 and f[0] == 'Y') break;
+    }
+    drainJobs(rt, 64);
     // 收尾：没结束的 async_test（等 iframe.onload 之类）显式记 FAIL，
     // 不许静默消失——否则分母会缩水，通过率虚高。
     _ = evalQuiet(ctx, "if (typeof __finalize === 'function') __finalize();", &g_err_buf);

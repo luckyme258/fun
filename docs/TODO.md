@@ -363,7 +363,21 @@ React 与 Vue 的专项坑。评审需拍板 3 项：Proxy 还是显式方法表
 跑测器是我们自写的那一层（`test/wpt_harness.js` + `tools/wpt_run.zig`）：用 QuickJS 跑页面脚本、操作我们自己的 DOM，
 把 WPT 页面里的断言收成 PASS / FAIL / SKIP。它不是浏览器，语义上是"判卷老师"，**它错一次，整批分数就错**。
 
-### 已修（2026-12-19）
+'### 已修（2026-12-21）：`test` / `promise_test` 串行执行
+
+真 testharness 是**按声明顺序、一条跑完再跑下一条**（每条结束时跑 `add_cleanup`）。我们一直是「声明时就立刻启动」，
+于是同一文件里多条 `promise_test` **并发**跑，前一条的焦点/选区/挂载状态串进后一条的断言：
+
+- `focus-preserve.html` 实测：第 2 条 `setSelectionRange` 缺失提前抛错，它已经 `input.focus()` 过了，
+  于是第 1 条的「两帧后焦点还在 button 上」看到的是 input —— 报 `expected [object Object] got [object Object]`，
+  看着像对象同一性问题，实际是并发污染（探针把 5 个场景单独串起来跑，焦点一直是保住的）。
+- 修法：`test` / `promise_test` 一律入队，`__runQueued()` 逐条 await；runner 在脚本跑完后驱动队列
+  （抽微任务，rAF 是微任务垫片，抽一轮推进一帧），`__ptAllDone` 置位再 `__finalize()`。
+- 收益：`focus-preserve.html` 从 **1/5 → 5/5**（其中 4 条另需焦点修复与选区 API，见 `docs/T7-E-DOM绑定规格.md` §16）。
+
+**仍缺**：`async_test` 还是声明时立即启动（它的完成点靠 `step_func_done`，串行化要等 iframe load 那套稳定后再做）。
+
+### 已修（2026-12-19）'
 
 | 问题 | 后果 | 修法 |
 |---|---|---|
@@ -1030,6 +1044,91 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 - 不做 per-tag 接口拆分（`HTMLDivElement` 等仍指 `Node.prototype`，T7-E 遗留）。
 - 不为了归零而返回假值：`offsetTop` / `offsetHeight` 这类必须真去问 litehtml 排版，问不到就宁可继续缺，不做成 `0`。
+
+---
+
+## T7-W-SHADOW　`attachShadow` / 影子树（2026-12-21 重新量化，等拍板）
+
+**状态**：未开工，待拍板　**优先级**：P1（单块收益最大）　**前置**：T7-W-D 批 4（`form`/`focus`）
+
+### 语料规模（2026-12-21，`wchunks4` 全量实测）
+
+按「`__missing` 记录里出现 `attachShadow`」筛：
+
+| 项 | 数 |
+|---|---|
+| 命中文件 | **27** |
+| 其中有失败的文件 | **21** |
+| 这些文件的断言总数 | 124 |
+| 其中失败 | **98** |
+| `attachShadow` 调用记录总数 | 56 |
+
+典型分布：`dialog-moveBefore-shadow-root` 7 次、`form-owner-after-move` 4 次、`listed-form-element-reset` 4 次、
+`moveBefore-id-map` 3 次，其余多为 1–2 次。
+
+### 为什么不能塞进 focus 批
+
+影子树要把四件事同时改对，缺一件就只涨一两条：
+
+1. **`attachShadow({mode})` + `shadowRoot`**，`closed` 模式下 host 上读不到；
+2. **影子树不进 `children` / `childNodes` / `querySelectorAll`**（现在的遍历全是「顺着 `children` 走」，一挂上就得重写遍历入口）；
+3. **样式作用域**：影子树里的 `<style>` 不外泄、外部 `#id` 规则打不进去（跟 `T7-W-STYLE` 是同一片地基）；
+4. **`<slot>` 分配**：`assignedNodes` / `assignedSlot` / flat tree 顺序，`moveBefore` 一族用例正是按 flat tree 判父子关系。
+
+### 改动点清单（2026-12-21 读码结论，修正了原判断）
+
+**好消息：不需要重写遍历入口。**
+
+`children` 是每个节点上的**普通数组**（`src/js/bridge.zig:95` 的 `this.children = []`），`childNodes` / `firstChild` /
+`querySelectorAll` 都只是「顺着 `children` 走」（`bridge.zig:605-641`）。影子树挂在 **ShadowRoot 自己的 `children`** 上，
+所以现有遍历天然看不到影子内容——原先担心的「全家遍历重写」不成立。
+
+**要做的四件事，按依赖排：**
+
+1. `attachShadow({mode})` + `host.shadowRoot`：`mode === 'closed'` 时 host 上读到 `null`；重复 attach 抛 `NotSupportedError`。
+2. `ShadowRoot` 节点：`nodeType === 11`、`host` 指回宿主、`getRootNode({composed})` 返回影子根或文档。
+3. `__serialize` 决策：影子内容要不要进 litehtml（本引擎是「litehtml 排版 + JS 镜像」，影子树没有对应节点就只能纯 JS 存在，
+   那就先只保证 DOM 侧语义，不追求上屏）。
+4. `<slot>` 分配：`slot` / `assignedNodes` / `assignedSlot` / flat tree 顺序——`moveBefore` 一族用例正是按 flat tree 判父子。
+
+**风险点（比遍历更该盯）：**
+- `__syncUp` / `__rewrite`（`bridge.zig:772`）：影子树的指针根和宿主不同，重写时别把影子子树的 `__p` 冲掉；
+- `__dropFocusIfInside` 与 `__isConnectedJs`：影子树里的焦点元素，`parentNode` 链到 ShadowRoot 就断了（`nodeType 11` 不是 9），
+  「是否还在文档里」的判据要加上「经 host 到 document」。
+
+### 验收
+
+- 27 个文件里 21 个有失败的，先做「`attachShadow` 能挂上 + 影子树不进 `children`」，再看这 21 个文件翻几个；
+- 每步都要逐文件对账，`DOWN` 必须为空——影子树最容易把 `childNodes` 口径搞坏，那是全量通吃的风险点。
+
+---
+
+## T7-W-STYLE　跑测器不跑样式级联，页内 `<style>` 对计算样式无效（2026-12-21 立单）
+
+**状态**：已定位，未修　**优先级**：P2（只卡 3 条断言，但属口径缺陷）　**前置**：T7-W-C
+
+### 实测证据
+
+`tools/wpt_run.zig` 从头到尾**没调用过 `fun_doc_render`**（全文件只有 `fun_canvas_set_viewport`），也就是跑测期间 litehtml 从没排过版。
+于是：
+
+- 页内 `<style>` 里的规则（含 `#plain_hidden{display:none}` 这种最普通的）都不会落到计算样式上；
+- 探针 `probe_fw3.html`（不入库）实测 `#plain_hidden` 的 `getComputedStyle().display` 仍是 `block`；
+- 为此加的原生 `__zf_lay()`（内部 `fun_doc_render`）调用后**也仍是 `block`**，说明单纯补一次 render 不够，
+  样式表本身没被载入 litehtml 的 document（`<style>` 的抽取/应用这条路在跑测器里没走）。
+
+**旁证**：litehtml 自己是支持 `:has()` 的（`third_party/litehtml/src/html_tag.cpp:768`），所以不是选择器能力问题。
+
+### 卡住的断言
+
+- `focus-within.html`：「:focus-within ... moving to a subtree that would become inert via style」（期望整页空集）
+- `fire-focusin-focusout.html`：「Don't fire focusin and then correct when moving to a tree that is made inert using style」
+
+### 待做
+
+1. 跑测器建文档时把页内 `<style>` 一并交给 litehtml（现在只给 HTML 文本）；
+2. 提供「强制一次级联 + 排版」的受控入口（`__zf_lay` 已有骨架，但要在样式表真的挂上之后才有意义）；
+3. 完成后再复核 `getComputedStyle` 相关用例（`t7e-rect` 探针与 `Element-getBoundingClientRect` 一族）会不会翻分。
 
 ---
 

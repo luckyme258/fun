@@ -205,7 +205,6 @@
   };
 
   // ---- 测试注册 ----
-  var pending = 0;
   // 所有活着的 t：跑测器收尾时把没结束的记成 timeout（见 g.__finalize）
   var __liveTests = [];
 
@@ -289,6 +288,16 @@
     return t;
   }
 
+  // ---- 串行执行队列（2026-12-21 修口径）----
+  // 真 WPT 是「按声明顺序，一条跑完再跑下一条」，每条结束时跑 cleanup。
+  // 早先我们是 promise_test 声明时立刻并发启动，于是前一条的焦点/选区/挂载状态
+  // 会串到下一条的断言里（focus-preserve 就是这么被冤枉的：B 提前抛错污染 A 的 activeElement）。
+  var __queue = [];
+  g.__ptAllDone = false;
+
+  // 同步 test() 必须**声明即执行**：WPT 里大量用例是「setup 里先跑一条 test() 建好 Range/节点，
+  // 紧接着在声明处就用它」（MutationObserver-* 的 r70 / n70.firstChild 就是），
+  // 塞进队列会让他们在声明时读到 null（实测四个文件 −19）。
   g.test = function (fn, name) {
     var t = makeT(name);
     try {
@@ -298,6 +307,42 @@
       return;
     }
     t.done();
+  };
+
+  // 内部：把队列里的一条真正跑掉（供 __runQueued 调用）
+  function __runOne(e) {
+    var t = e.t;
+    if (t.__done) return null;
+    var p;
+    try {
+      p = e.fn.call(t, t);
+    } catch (err) {
+      t.fail(__errText(err));
+      return null;
+    }
+    if (!e.isPromise) { t.done(); return null; }
+    if (!p || typeof p.then !== 'function') {
+      t.fail('promise_test: did not return a promise');
+      return null;
+    }
+    return p.then(
+      function () { t.done(); },
+      function (err) { t.fail(__errText(err)); }
+    );
+  }
+
+  // 逐条串行：每条的 promise 结算后（cleanup 已跑）再进下一条。
+  g.__runQueued = function () {
+    var i = 0;
+    function next() {
+      while (i < __queue.length) {
+        var r = __runOne(__queue[i++]);
+        if (r) return r.then(next, next);
+      }
+      g.__ptAllDone = true;
+      return null;
+    }
+    return next();
   };
 
   g.async_test = function (fnOrName, maybeName) {
@@ -313,24 +358,7 @@
 
   g.promise_test = function (fn, name) {
     var t = makeT(name);
-    pending++;
-    var p;
-    try {
-      p = fn.call(t, t);
-    } catch (e) {
-      pending--;
-      t.fail(__errText(e));
-      return t;
-    }
-    if (!p || typeof p.then !== 'function') {
-      pending--;
-      t.fail('promise_test: did not return a promise');
-      return t;
-    }
-    p.then(
-      function () { pending--; t.done(); },
-      function (e) { pending--; t.fail(__errText(e)); }
-    );
+    __queue.push({ t: t, fn: fn, isPromise: true });
     return t;
   };
 

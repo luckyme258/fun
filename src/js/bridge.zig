@@ -1439,8 +1439,30 @@ pub const Prelude =
     \\    if (!A) return false;
     \\    return A[el.__attrKey(name)] !== undefined;
     \\  }
+    \\  function __hiddenByStyle(el){
+    \\    // 内联样式粗判：display:none / visibility:hidden 的元素及其子树不可聚焦。
+    \\    // 不去问 litehtml 的计算样式：焦点判定要跟「这一帧的排版结果」对齐，
+    \\    // 而 __focusFixup 正好在帧末跑，问一次要跨 C ABI 回跳，成本比这高得多。
+    \\    // 先问排版层的真值：`:has(button){display:none}` 这种「靠样式变 inert」只有计算样式知道，
+    \\    // 内联 _styleStore 里根本没有这条规则（WPT 的 inert_when_not_empty_parent 就是这么写的）。
+    \\    if (el.__p && typeof __zf_computed === 'function') {
+    \\      try {
+    \\        var cd = String(__zf_computed(el.__p, 'display') || '').toLowerCase();
+    \\        if (cd === 'none') return true;
+    \\        var cv = String(__zf_computed(el.__p, 'visibility') || '').toLowerCase();
+    \\        if (cv === 'hidden' || cv === 'collapse') return true;
+    \\      } catch (e) {}
+    \\    }
+    \\    var sd = el._styleStore;
+    \\    if (!sd) return false;
+    \\    var dp = String(sd.display === undefined ? '' : sd.display).toLowerCase();
+    \\    if (dp === 'none') return true;
+    \\    var vz = String(sd.visibility === undefined ? '' : sd.visibility).toLowerCase();
+    \\    if (vz === 'hidden' || vz === 'collapse') return true;
+    \\    return false;
+    \\  }
     \\  function __focusBlocked(el){
-    \\    // 粗判：disabled 的可聚焦元素、inert 祖先（含自身）不该拿到焦点
+    \\    // 不可聚焦：disabled 的表单控件；自身或祖先带 inert；自身或祖先 hidden 属性 / 样式隐藏。
     \\    var t = String(el.tagName).toLowerCase();
     \\    if (__hasAttr(el, 'disabled')) {
     \\      if (t === 'button' || t === 'input' || t === 'select' || t === 'textarea' ||
@@ -1449,17 +1471,23 @@ pub const Prelude =
     \\    var p = el;
     \\    while (p && p.nodeType === 1) {
     \\      if (__hasAttr(p, 'inert')) return true;
+    \\      if (__hasAttr(p, 'hidden')) return true;
+    \\      if (__hiddenByStyle(p)) return true;
     \\      p = p.parentNode;
     \\    }
     \\    return false;
     \\  }
     \\  function __isFocused(el){
     \\    var d = el.ownerDocument || __docOfNode(el);
-    \\    return !!(d && d.__activeEl === el);
+    \\    if (!d || !d.__activeEl) return false;
+    \\    // __activeEl 是 body 表示「没有焦点元素」（activeElement 的兜底值），body 本身不算被聚焦。
+    \\    if (d.__activeEl === d.body) return false;
+    \\    return d.__activeEl === el;
     \\  }
     \\  function __isFocusWithin(el){
     \\    var d = el.ownerDocument || __docOfNode(el);
     \\    if (!d || !d.__activeEl) return false;
+    \\    if (d.__activeEl === d.body) return false;
     \\    var p = d.__activeEl;
     \\    while (p) { if (p === el) return true; p = p.parentNode; }
     \\    return false;
@@ -1483,16 +1511,17 @@ pub const Prelude =
     \\    return false;
     \\  }
     \\  function __focusFixup(d){
-    \\    if (!d || !d.__focusDirty) return;
-    \\    d.__focusDirty = false;
-    \\    var lost = d.__focusLost;
-    \\    d.__focusLost = null;
-    \\    if (!lost) return;
-    \\    if (d.__activeEl !== lost) return;        // 期间又换了焦点，交给下一次结算
-    \\    d.__activeEl = d.body;
-    \\    d.activeElement = d.body;
-    \\    __fireFocus(lost, 'blur', false, null);
-    \\    __fireFocus(lost, 'focusout', true, null);
+    \\    if (!d) return;
+    \\    var a = d.__activeEl;
+    \\    if (!a || a === d.body) return;
+    \\    // 帧末结算：焦点元素已经不可聚焦（被搬进 inert / hidden 子树、被摘掉、变 disabled）才修。
+    \\    // 只管「已不可聚焦」是因为 moveBefore 这种原子移动必须保焦点（focus-preserve 第 1 条）。
+    \\    if (!__isConnectedJs(a) || __focusBlocked(a)) {
+    \\      d.__activeEl = d.body;
+    \\      d.activeElement = d.body;
+    \\      __fireFocus(a, 'blur', false, null);
+    \\      __fireFocus(a, 'focusout', true, null);
+    \\    }
     \\  }
     \\  g.__focusFixup = __focusFixup;
     \\  // 普通移除/移动（remove / append / replace）会让焦点丢失：**在移除那一刻同步发事件**。
@@ -1519,7 +1548,6 @@ pub const Prelude =
     \\    if (this.nodeType !== 1) return;
     \\    var d = this.ownerDocument || __docOfNode(this);
     \\    if (!d) return;                       // 不在任何文档里：按规范不产生焦点
-    \\    __focusFixup(d);                      // 先把脏状态结算掉，否则 prev === this 会误吞掉这次 focus
     \\    var prev = d.__activeEl;
     \\    if (prev === this) return;
     \\    if (__focusBlocked(this)) return;
@@ -1538,6 +1566,88 @@ pub const Prelude =
     \\    __fireFocus(this, 'blur', false, d.body);
     \\    __fireFocus(this, 'focusout', true, d.body);
     \\  };
+    \\  // ---- 反射布尔属性：inert / hidden ----
+    \\  // 用例写的是 `destinationParent.inert = true`（IDL 属性），不是 setAttribute。
+    \\  // 只查 _attrs 会漏掉这种写法（focus-preserve 的三条焦点修复全卡在这）。
+    \\  function __boolReflect(el, name){
+    \\    if (!el || el.nodeType !== 1) return el[name];
+    \\    return __hasAttr(el, name);
+    \\  }
+    \\  function __boolReflectSet(el, name, v){
+    \\    if (!el || el.nodeType !== 1) return;
+    \\    if (v) el.setAttribute(name, '');
+    \\    else if (el.removeAttribute) el.removeAttribute(name);
+    \\  }
+    \\  Object.defineProperty(Node.prototype, 'inert', {
+    \\    get: function(){ return __boolReflect(this, 'inert'); },
+    \\    set: function(v){ __boolReflectSet(this, 'inert', v); },
+    \\    configurable: true
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'hidden', {
+    \\    get: function(){ return __boolReflect(this, 'hidden'); },
+    \\    set: function(v){ __boolReflectSet(this, 'hidden', v); },
+    \\    configurable: true
+    \\  });
+    \\  // ---- 文本控件的选区：setSelectionRange / selectionStart / selectionEnd / selectionDirection / select ----
+    \\  // 只做「记住并回读」，不接管 litehtml 的编辑状态：用例关心的是
+    \\  // 「moveBefore 之后选区还在不在」，不是「光标画在哪」。
+    \\  function __isTextField(el){
+    \\    var t = String(el.tagName || '').toLowerCase();
+    \\    if (t === 'textarea') return true;
+    \\    if (t !== 'input') return false;
+    \\    var ty = String(el.type || 'text').toLowerCase();
+    \\    return !(ty === 'button' || ty === 'checkbox' || ty === 'radio' || ty === 'file' ||
+    \\             ty === 'submit' || ty === 'reset' || ty === 'image' || ty === 'hidden');
+    \\  }
+    \\  function __selOf(el){
+    \\    var v = el.value === undefined || el.value === null ? '' : String(el.value);
+    \\    if (!el.__sel) el.__sel = { s: v.length, e: v.length, d: 'none' };
+    \\    return el.__sel;
+    \\  }
+    \\  function __selClamp(el, n){
+    \\    var v = el.value === undefined || el.value === null ? '' : String(el.value);
+    \\    n = Number(n);
+    \\    if (!isFinite(n) || n < 0) n = 0;
+    \\    if (n > v.length) n = v.length;
+    \\    return n;
+    \\  }
+    \\  Node.prototype.setSelectionRange = function(start, end, dir){
+    \\    if (!__isTextField(this)) return;
+    \\    var s = __selOf(this);
+    \\    var a = __selClamp(this, start);
+    \\    var b = __selClamp(this, end === undefined ? start : end);
+    \\    s.s = a; s.e = b;
+    \\    s.d = (dir === 'backward' || dir === 'forward') ? dir : 'none';
+    \\  };
+    \\  Node.prototype.select = function(){
+    \\    if (!__isTextField(this)) return;
+    \\    var v = this.value === undefined || this.value === null ? '' : String(this.value);
+    \\    var s = __selOf(this);
+    \\    s.s = 0; s.e = v.length; s.d = 'none';
+    \\  };
+    \\  ['selectionStart', 'selectionEnd', 'selectionDirection'].forEach(function(k){
+    \\    var f = { selectionStart: 's', selectionEnd: 'e', selectionDirection: 'd' }[k];
+    \\    Object.defineProperty(Node.prototype, k, {
+    \\      get: function(){
+    \\        if (!__isTextField(this)) return null;
+    \\        var s = __selOf(this);
+    \\        // 值变短了要跟着收，别回读到越界位置
+    \\        var v = this.value === undefined || this.value === null ? '' : String(this.value);
+    \\        if (s.s > v.length) s.s = v.length;
+    \\        if (s.e > v.length) s.e = v.length;
+    \\        return s[f];
+    \\      },
+    \\      set: function(x){
+    \\        if (!__isTextField(this)) return;
+    \\        var s = __selOf(this);
+    \\        if (k === 'selectionDirection') { s.d = (x === 'backward' || x === 'forward') ? x : 'none'; return; }
+    \\        var n = __selClamp(this, x);
+    \\        if (k === 'selectionStart') { s.s = n; if (s.e < n) s.e = n; }
+    \\        else { s.e = n; if (s.s > n) s.s = n; }
+    \\      },
+    \\      configurable: true
+    \\    });
+    \\  });
     \\  Node.prototype.getElementsByTagNameNS = function(ns, local){
     \\    // 命名空间参数：'' 与 null 都是「无命名空间」，'*' 是通配
     \\    var any = ns === '*';
@@ -1623,7 +1733,7 @@ pub const Prelude =
     \\    link:1, anyLink:1, visited:1, hover:1, active:1, focus:1, 'focus-within':1, 'focus-visible':1,
     \\    target:1, checked:1, disabled:1, enabled:1, required:1, optional:1, 'read-only':1, 'read-write':1,
     \\    'placeholder-shown':1, default:1, indeterminate:1, valid:1, invalid:1, 'in-range':1, 'out-of-range':1,
-    \\    'defined':1, 'host':1, 'lang':1, 'dir':1
+    \\    'defined':1, 'host':1, 'lang':1, 'dir':1, has:1
     \\  };
     \\  // CSS 标识符不能以数字开头（`.5cm` 这种必须报错）
     \\  function __selBadIdent(id, esc){
@@ -1942,8 +2052,31 @@ pub const Prelude =
     \\        else return false;
     \\      }
     \\      else if (nm === 'defined') { /* 本引擎里所有元素都算已定义 */ }
-    \\      else if (nm === 'focus') { __focusFixup(el.ownerDocument || __docOfNode(el)); if (!__isFocused(el)) return false; }
-    \\      else if (nm === 'focus-within') { __focusFixup(el.ownerDocument || __docOfNode(el)); if (!__isFocusWithin(el)) return false; }
+    \\      else if (nm === 'has') {
+    \\        // :has(sel)：只看后代（含子）。本引擎不解析 :has(> x) 这种相对组合器，
+    \\        // 但「:has(button)」「:has(.a)」这类简单用例够用（WPT moveBefore 那两条就靠它）。
+    \\        var hs = String(ps.arg === null ? '' : ps.arg).trim();
+    \\        if (!hs) return false;
+    \\        var hl = parseSelectorList(hs);
+    \\        if (!hl || !hl.length) return false;
+    \\        var hfound = false, hst = [];
+    \\        var hk = el.children || [];
+    \\        for (var h0 = 0; h0 < hk.length; h0++) hst.push(hk[h0]);
+    \\        while (hst.length) {
+    \\          var hc = hst.pop();
+    \\          for (var hq = 0; hq < hl.length; hq++) {
+    \\            if (matchSelectorParts(hc, hl[hq], hl[hq].length - 1, el)) { hfound = true; break; }
+    \\          }
+    \\          if (hfound) break;
+    \\          var hk2 = hc.children || [];
+    \\          for (var h1 = 0; h1 < hk2.length; h1++) hst.push(hk2[h1]);
+    \\        }
+    \\        if (!hfound) return false;
+    \\      }
+    \\      // 不在选择器求值里结算焦点修复：规范里修复只发生在渲染更新时。
+    \\      // 在这里顺手结算，会让「moveBefore 进 inert 子树后的同步断言」当场看到焦点已丢（探针实测 set 从 4 变 2）。
+    \\      else if (nm === 'focus') { if (!__isFocused(el)) return false; }
+    \\      else if (nm === 'focus-within') { if (!__isFocusWithin(el)) return false; }
     \\      else return false;  // :hover/:active/:focus-visible/:valid/:invalid… 脚本侧一律判不匹配
     \\    }
     \\    return true;
@@ -3820,7 +3953,16 @@ pub const Prelude =
     \\    return 1;
     \\  };
     \\  if (!g.clearTimeout) g.clearTimeout = function(){};
-    \\  if (!g.requestAnimationFrame) g.requestAnimationFrame = function(fn){ Promise.resolve().then(function(){ fn(0); }); return 1; };
+    \\  // rAF 垫片。每一帧回调结束都跑一次焦点修复：真浏览器在「渲染更新」时做这件事，
+    \\  // 用例常用裸 requestAnimationFrame 等两帧来断言「焦点已修好」，
+    \\  // 只在 harness 的 waitFor* 里结算会漏掉这些用例（fire-focusin-focusout 实测 1 vs 2）。
+    \\  if (!g.requestAnimationFrame) g.requestAnimationFrame = function(fn){
+    \\    Promise.resolve().then(function(){
+    \\      try { fn(0); } catch (e) {}
+    \\      try { if (typeof g.__focusFixup === 'function' && g.document) g.__focusFixup(g.document); } catch (e) {}
+    \\    });
+    \\    return 1;
+    \\  };
     \\  if (!g.cancelAnimationFrame) g.cancelAnimationFrame = function(){};
     \\  if (!g.navigator) g.navigator = { userAgent: 'fun/0.1', language: 'zh-CN', platform: 'Win32' };
     \\  if (!g.location) g.location = { href: 'about:blank', protocol: 'about:', host: '', hostname: '', pathname: 'blank', search: '', hash: '' };
