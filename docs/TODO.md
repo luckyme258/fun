@@ -18,6 +18,8 @@
 | T8 | C ABI 与命名空间改名 `zigfly` → `fun`（**36 文件 595 行；代码 26 文件 517 行 / 41 个符号**，见本节复测） | P2 | 已完成（2026-12-20，两刀） | T7-C |
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 已完成（结论：`-Drelease` = ReleaseSmall；新增 `-Dfast` = ReleaseFast，性能口径） | — |
 | T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |
+| T10-B | 资源仪表（bench-res）：内存/分配/CPU/体积 + 样式拆解 | P0 | 已完成（`zig build bench-res -Dfast -Dalloc-perf=true`，见 `docs/PERF-资源.md`、`docs/P1-样式拆解实测.md`） | T10 |
+| T11 | 下载：点链接即存（MVP）+ aria2 集成（后续） | P2 | 待开工 | T7-C |
 
 > T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
 > 不先把「改树 + 重排」验干净，JS 绑定层无从下手。详见 `docs/T7-JS支持路线评估.md`。
@@ -562,6 +564,33 @@ zig build bench -Dfast -Dbench-file=C:\x.html   # 追加一份真实页面
 - 待查（基线里直接看出来的，不等同于工单）：① `parse` 约 2.7 ms/KB；② `script` 随页面规模涨（夹具里并没有 `<script>`）；③ `draw` 指令数恒 93 是视口裁剪，长页面绘制成本这台仪器还没量到。
 
 ---
+## T11　下载：点链接即存（MVP）＋ aria2 集成（后续）
+
+**状态**：待开工　**优先级**：P2（MVP 阶段的底线只是「能存下来」）
+
+### MVP 范围（2026-12-20 定）
+
+- 点链接**直接下载**，不弹「打开/保存」询问
+- 是「下载」还是「跳转」的判定：响应头 `Content-Disposition: attachment`，或 `Content-Type` 不是 `text/html` → 存盘不渲染
+- 存到默认下载目录；文件名优先取 `Content-Disposition` 的 `filename`，否则取 URL 尾段
+- 一个极简列表：文件名 / 大小 / 状态。**不做**暂停、续传、分类、多线程、限速
+
+### aria2 集成（后续，不在 MVP）
+
+- **方式**：起 `aria2c --enable-rpc --rpc-listen-port=<随机>` 子进程，用 JSON-RPC 驱动（推荐，进程隔离干净）
+- 备选：调命令行解析输出（简单但进度粗糙）；链接 libaria2（不推荐，依赖重、体积大）
+- **许可证**：aria2 为 GPLv2+，与项目 `GPL-3.0-or-later` 兼容；仍须登记 `THIRD-PARTY.md`；「独立进程 + RPC」不涉及静态链接
+- **体积**：`aria2c.exe` 约 5 MB，比当前整个 exe（4.89 MB）还大
+- **进程管理**：启动前探测端口占用；退出时确保带走子进程；浏览器崩溃后残留的 aria2c 要能识别并清理（优雅退出，禁止 `Stop-Process -Force`）
+
+### 现在就要留的口子
+
+- `src/shell/downloads.zig` 把「真正取字节」抽成**后端接口**（函数指针 / vtable），队列、进度、列表都不感知实现
+- 以后换 aria2 只换后端，上层不动
+- 验收：MVP 能存下 zip / pdf；后端接口另有一个内存假实现跑通单测
+
+---
+
 ## 调试钩子清单（长期保留）
 
 **纪律**：钩子一律长期保留，不随功能提交删除。新增钩子必须满足三条：① 默认关闭（环境变量或开关）；② 只在调试路径打日志，不进产品收益路径；③ 在本节登记。
@@ -570,6 +599,7 @@ zig build bench -Dfast -Dbench-file=C:\x.html   # 追加一份真实页面
 |---|---|---|---|---|
 | `FUN_DBG_CHILDAT` | `src/platform/litehtml_adapter.cpp`（`fun_node_element_child_at`） | 环境变量 `FUN_DBG_CHILDAT=1` | 每次调用一行：`[childat] node=0x<句柄> idx=<N>` | 定位悬垂指针 / 句柄错位。2026-12-20 靠它抓到 WPT 段错误：同一句柄 idx=0、1 成功后第三次崩，进而查出 `removeChild` 摘下的节点 `__p` 未清空 |
 | `__stats`（脚本侧计数器，不是 env） | `src/js/bridge.zig` prelude（`g.__stats`） | 自动挂载，无需开关 | `replace`（重写次数）、`replaced`（累计重写节点数）、`maxNodes` / `maxTag`（最大一次重写的规模）、`syncUp`（向上找指针次数） | 证伪"一个小改动把整棵树重建了"这类猜测；读法示例 `test/probe_t7e_hit.zig:378` |
+| `fun_dbg_style_stats` / `fun_dbg_sizeof_css_properties` / `fun_dbg_sizeof_element` | `src/platform/litehtml_adapter.cpp` | 无 env 开关，只由 `test/bench_res.zig` 调用 | 每次取样返回：节点数、去重样式对象数、样式字节数；另两个返回 `sizeof(css_properties)=4360`、`sizeof(element)=192` | P1 拆解：量出「每元素 8 KB 样式、1.9 对象/元素、objKB 恒等于 sizeof」，结论见 `docs/P1-样式拆解实测.md` |
 
 **构建期开关**（不是运行时钩子，放这儿一起查）：`-Dreact-dir`（默认 `.zig-cache/react182`）、`-Dvue-dir`（默认 `.zig-cache/vue35`）、`-Dwpt-list`（默认 `C:/Windows/TEMP/wpt_filelist.txt`）、`-Dwpt-harness`（默认 `test/wpt_harness.js`）、`-Drelease`（走 ReleaseFast）。
 
@@ -612,3 +642,5 @@ zig build bench -Dfast -Dbench-file=C:\x.html   # 追加一份真实页面
 P1（样式共享，目标 18.66 → 6 KB/元素）→ P3（arena，目标 ≤2 次/元素）→ P2（默认样式表复用，上限 147 KB/文档）→ P5（多标签上限 + LRU）。
 （P4 图集 A8 已作废：图集本就是 R8 1 MB，原先的 4 MB 是仪表按 4 字节/像素误算。）
 四条验收线已定稿：rss ≤30 MB/页、分配 ≤2 次/元素、存活 ≤1.5 KB/元素、CPU ≤200 ms/页（详见 `docs/PERF-资源.md` §2/§11）。
+
+**样式拆解已完成（2026-12-20）**：`sizeof(css_properties)=4360 B`、`sizeof(element)=192 B`，样式占 **8.0 KB/元素**（存活 19 KB 的 43%），平均 **1.9 个样式对象/元素**，objKB 恒等于 sizeof。两条路线（共享去重 / 结构瘦身）与收益上界见 **`docs/P1-样式拆解实测.md`**。
