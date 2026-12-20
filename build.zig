@@ -554,6 +554,16 @@ pub fn build(b: *std.Build) void {
     const net_unit_run = b.addRunArtifact(net_unit);
     check_step.dependOn(&net_unit_run.step);
 
+    // T14：地址栏解析（网址 vs 关键词）。纯函数，无依赖，挂 check。
+    const url_mod = b.createModule(.{
+        .root_source_file = b.path("src/page/url.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const url_unit = b.addTest(.{ .root_module = url_mod });
+    const url_unit_run = b.addRunArtifact(url_unit);
+    check_step.dependOn(&url_unit_run.step);
+
     const probe_net_mod = b.createModule(.{
         .root_source_file = b.path("test/probe_net.zig"),
         .target = target,

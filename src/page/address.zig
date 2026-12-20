@@ -10,6 +10,7 @@
 //! 目前没有网络层，所以 `fun://` 这种本地 scheme 原样保留（探针用它喂离线页面）。
 
 const std = @import("std");
+const url_mod = @import("url.zig");
 const gfx = @import("gfx");
 const drawlist = gfx.drawlist;
 const text = gfx.text;
@@ -223,21 +224,8 @@ fn utf8Encode(cp: u21, out: *[4]u8) usize {
 }
 
 pub fn normalize(out: []u8, input: []const u8) []const u8 {
-    var s = input;
-    while (s.len > 0 and (s[0] == ' ' or s[0] == '\t')) s = s[1..];
-    while (s.len > 0 and (s[s.len - 1] == ' ' or s[s.len - 1] == '\t')) s = s[0 .. s.len - 1];
-    if (s.len == 0) return out[0..0];
-
-    if (std.mem.indexOf(u8, s, "://") != null) {
-        const n = @min(s.len, out.len);
-        @memcpy(out[0..n], s[0..n]);
-        return out[0..n];
-    }
-    // 看起来像域名就别加路径；否则补 '/'
-    const looks_domain = std.mem.indexOfScalar(u8, s, '.') != null and std.mem.indexOfScalar(u8, s, ' ') == null;
-    const need_slash = !looks_domain;
-    const n = std.fmt.bufPrint(out, "https://{s}{s}", .{ s, if (need_slash) "/" else "" }) catch return out[0..0];
-    return n;
+    // 解析规则（补协议 / 补路径 / 关键词转搜索）统一在 url.zig，那里有单测。
+    return url_mod.resolve(out, input).text;
 }
 
 

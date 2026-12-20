@@ -21,6 +21,10 @@
 | T10-B | 资源仪表（bench-res）：内存/分配/CPU/体积 + 样式拆解 | P0 | 已完成（`zig build bench-res -Dfast -Dalloc-perf=true`，见 `docs/PERF-资源.md`、`docs/P1-样式拆解实测.md`） | T10 |
 | T11 | 下载：点链接即存（MVP）+ aria2 集成（后续） | P2 | 待开工 | T7-C |
 | T12 | 地址栏真输入（WM_CHAR 字符通路 + 剪贴板粘贴） | P0 | 已完成（`zig build t7c-page` 21/21，`check` exit=0） | T7-C |
+| T13 | 网络第一刀：WinHTTP 主文档 + 字符集解码 | P0 | 已完成（`zig build net -Dfast` 7/7；example.com 200 / 577 B / 1026 ms / utf-8） | T12 |
+| T14 | 地址栏关键词搜索（不做表单，关键词转搜索引擎） | P0 | 已完成（`zig test src/page/url.zig` 8/8） | T12 |
+| T15 | 外链 CSS（`<link rel=stylesheet>` + `@import`，限量限时） | P0 | 待开工 | T13 |
+| T16 | 图片：抓取 + 解码即缩放 + 缓存上限 | P0 | 待开工 | T15 |
 
 > T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
 > 不先把「改树 + 重排」验干净，JS 绑定层无从下手。详见 `docs/T7-JS支持路线评估.md`。
@@ -630,6 +634,88 @@ zig build bench -Dfast -Dbench-file=C:\x.html   # 追加一份真实页面
 - 输入法（IMM32 / TSF）：现在中文只能靠粘贴，靠 IME 直接打字还没接
 - 地址栏横向滚动、框选、双击选词
 - 页面内 `input` / `textarea` 复用这条字符通路
+
+---
+
+## T13　网络第一刀：WinHTTP 主文档 + 字符集解码
+
+**状态**：已完成（2026-12-20）　**优先级**：P0　**提交**：`a8052e7`
+
+### 做了什么
+
+| 文件 | 内容 |
+|---|---|
+| `src/net/http.zig` | WinHTTP 同步 GET：只认 http/https，默认 443/80，路径补 `/`；读状态码与 `Content-Type`；请求头显式 `Accept-Encoding: identity`（还没有解压器）；正文上限 8 MB；`Options{timeout_ms, max_bytes, user_agent}` |
+| `src/net/encoding.zig` | 字符集判定链：HTTP 头 → `<meta charset>` 嗅探（前 8 KB）→ 默认 UTF-8；转换走系统 `MultiByteToWideChar` / `WideCharToMultiByte`（936/950/932/949/1252），**不手写 GBK 大表**；头里说 UTF-8 但字节非法时按 latin1 兜底，不吐替换符 |
+| `src/net/root.zig` | 模块出口 |
+| `test/probe_net.zig` | 7 条断言：拿到响应、字符集有出处、转码后是合法 UTF-8、GBK 往返、真页进 litehtml 排版、画面非空、不存在的域名必须报错 |
+| `build.zig` | 新增 `net` step（**需要联网，不挂 check**）；`net` 单测挂 check |
+
+### 实测（example.com，ReleaseFast，视口 1000×700）
+
+```
+HTTP 200 · 577 B · 1026.6 ms · (无 Content-Type 字符集)
+字符集 (空) → utf-8；577 B → UTF-8 577 B
+GBK 往返：UTF-8 28 B / GBK 20 B，回到原文
+排版：高 316px · 图元 132 · 字形 132 · canvas/parse/layout = 0.0/23.7/0.4 ms
+负例 no-such-host.invalid → HttpSendFailed，GetLastError=12007
+```
+
+### 两个真 bug（写进提交信息了）
+
+1. **`WinHttpSendRequestW` 的 `dwHeadersLength` 是字符数，不是字节数。** 传字节数会让它读过缓冲区尾巴，直接 `ERROR_INVALID_PARAMETER(87)`。缓冲区自带 NUL，改传 `0xFFFFFFFF` 让 WinHTTP 自己算。
+2. **排版完成 ≠ 有图元。** 探针只调 `openTimed` 不调 `p.draw`，图元恒 0，会把“页面是空的”误判成排版失败。
+
+### 没做（留给后面）
+
+- gzip/deflate 解压（现在靠 `identity`，遇到不听话的服务器会拿到压缩字节）
+- 重定向跟随以外的网络细节：代理、Cookie、超时重试、TLS 证书错误分类
+- `fetch`/XHR 暴露给 JS：第二档，跟异步化一起做
+
+---
+
+## T14　地址栏关键词搜索
+
+**状态**：已完成（2026-12-20）　**优先级**：P0
+
+MVP 明确不做表单输入，所以百度/谷歌首页的搜索框都用不了；**“输入关键词就能搜”是唯一的搜索入口**。
+
+- `src/page/url.zig`：`resolve(out, input)` → `{kind: url|search|empty, text}`。
+  - 有 `://` 原样通过；裸主机补 `https://`（端口不算主机名，`localhost:8080` 认；`1.5` 这种不认）
+  - 有空格、或看不出主机形态 → 当关键词，`percentEncode` 后拼 `https://www.bing.com/search?q=`
+  - 缓冲区不够时返回空，**绝不截断成半个 URL**
+- `address.zig` 的 `normalize` 改为委托 `url.resolve`，探针/产品路径一处生效
+- 单测 8 条，`zig test src/page/url.zig` 8/8；同时挂进 `check`
+
+### 待定
+
+- 搜索引擎是否改成可配置（现在写死 Bing）：Bing 的结果页不用 JS 也能读，换 Google 会白屏
+- 输入 `fun://` 这类本地 scheme 仍走“网址”分支（探针靠它喂离线页面）
+
+---
+
+## T15　外链 CSS（下一块）
+
+**状态**：待开工　**优先级**：P0　**前置**：T13
+
+现在的真网页全是“裸奔”的：`<link rel=stylesheet>` 一条都没加载。
+
+1. 遍历文档里的 `<link>`，取 `href`，按 base URL 拼绝对地址（相对路径 `../`、协议相对 `//`）
+2. 用 `net.http` 抓，按各自 `Content-Type` 的 charset 解码成 UTF-8
+3. 交给 litehtml 的 CSS 容器；`@import` 递归跟（限深度）
+4. 硬限：单页最多 N 个样式表、单个上限 M KB、总超时，防止一个慢站拖死整页
+
+---
+
+## T16　图片：抓取 + 解码即缩放 + 缓存上限
+
+**状态**：待开工　**优先级**：P0　**前置**：T15
+
+一条新闻页 20–50 张图，按原图解码成 RGBA 一张就 3.8 MB，会直接顶爆 30 MB 验收线。
+
+- 解码时就缩放到实际显示尺寸（WIC 自带能力，不额外分配大图）
+- LRU 缓存，上限 64 MB，超了淘汰最久未用
+- 与 T6 脏矩形配合：图片到达只重绘所在区域
 
 ---
 
