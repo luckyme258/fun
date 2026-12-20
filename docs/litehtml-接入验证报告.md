@@ -84,7 +84,7 @@ litehtml (C++)  →  zig_canvas.cpp（C++，继承 document_container，~300 行
 
 ### 4. 意外收获：UA 样式表自带
 
-`include/litehtml/master_css.h` 内置了完整的默认样式表，`createFromString` 默认就用它。**这块不用自己写了**，之前 README 里列的「基础 UA 样式表」可以划掉。
+`third_party/litehtml/include/litehtml/master_css.h` 内置了完整的默认样式表，`createFromString` 默认就用它。**这块不用自己写了**，之前 README 里列的「基础 UA 样式表」可以划掉。
 
 ## 五、还没验证的
 
