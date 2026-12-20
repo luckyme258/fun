@@ -20,6 +20,7 @@
 | T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |
 | T10-B | 资源仪表（bench-res）：内存/分配/CPU/体积 + 样式拆解 | P0 | 已完成（`zig build bench-res -Dfast -Dalloc-perf=true`，见 `docs/PERF-资源.md`、`docs/P1-样式拆解实测.md`） | T10 |
 | T11 | 下载：点链接即存（MVP）+ aria2 集成（后续） | P2 | 待开工 | T7-C |
+| T12 | 地址栏真输入（WM_CHAR 字符通路 + 剪贴板粘贴） | P0 | 已完成（`zig build t7c-page` 21/21，`check` exit=0） | T7-C |
 
 > T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
 > 不先把「改树 + 重排」验干净，JS 绑定层无从下手。详见 `docs/T7-JS支持路线评估.md`。
@@ -588,6 +589,47 @@ zig build bench -Dfast -Dbench-file=C:\x.html   # 追加一份真实页面
 - `src/shell/downloads.zig` 把「真正取字节」抽成**后端接口**（函数指针 / vtable），队列、进度、列表都不感知实现
 - 以后换 aria2 只换后端，上层不动
 - 验收：MVP 能存下 zip / pdf；后端接口另有一个内存假实现跑通单测
+
+---
+
+## T12　地址栏真输入（WM_CHAR 字符通路 + 剪贴板粘贴）
+
+**状态**：已完成（2026-12-20）　**优先级**：P0（MVP 第一块）
+
+### 改了什么
+
+- `src/platform/win32_window.zig`
+  - 新增 `WM_CHAR` / `WM_UNICHAR` → `Event.char`（wParam 是 UTF-16 码元）
+  - `Ctrl+V` 与 `WM_APP_PASTE` → `Event.paste`；`pasteFromClipboard()` 把 `CF_UNICODETEXT` 的 UTF-16 转 UTF-8（代理对合成一个码点、孤立代理项换 U+FFFD、4 KB 截断）
+  - `setClipboardUtf8()` / `postChar()` / `postPaste()` / `postKey()` 供探针造真实现场
+  - 诊断计数：`char_count`、`paste_count`
+- `src/page/address.zig`
+  - `Key` 增 `.codepoint: u21`（输入法/中文）与 `.text: []const u8`（整段粘贴）
+  - 新增 `insert()`：光标处插入、按剩余容量截断、绝不越界；`utf8Encode()` 拒绝孤立代理项
+  - 追加 7 条单元测试（ASCII / 中文 / emoji / 光标处粘贴 / 超长截断 / 控制码点 / 孤立代理项）
+- `test/probe_t7c_page.zig`：键盘改走真字符路径，并**删掉「VK 0x20..0x7F 冒充字符」的旧捷径**
+
+### 硬规矩（写下来防复发）
+
+**VK 值不是字符。** `WM_KEYDOWN` 的 wParam 是虚拟键码，只该用于控制键；字母、符号、中文一律走 `WM_CHAR`。
+老捷径在三种情况下都是错的：大写（VK 不区分大小写）、符号（VK 码与 ASCII 不一致，比如 `VK_OEM_1`）、中文（VK 根本没有对应值）。
+
+### 实测（`zig build t7c-page`，debug，GDI 上屏）
+
+| 断言 | 结果 |
+|---|---|
+| WM_CHAR 大写与符号原样落进地址栏 | OK `"ABC:/"`（5 字节） |
+| WM_CHAR 计数与投递数一致 | OK `char_count=5` |
+| WM_CHAR 中文按 UTF-8 存 | OK `"ABC:/中文"`（11 字节） |
+| Ctrl+V 粘贴整段落进地址栏 | OK `"ABC:/中文fun://docs"`（`paste=1`） |
+
+合计 **21/21**，关窗后 `left=0`；`zig build check` exit=0（含 address 7 条新单测）。
+
+### 没做（留给 T12-B）
+
+- 输入法（IMM32 / TSF）：现在中文只能靠粘贴，靠 IME 直接打字还没接
+- 地址栏横向滚动、框选、双击选词
+- 页面内 `input` / `textarea` 复用这条字符通路
 
 ---
 
