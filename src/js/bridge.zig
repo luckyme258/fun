@@ -21,6 +21,18 @@ const c = @import("quickjs_c");
 const zf = @import("fun_canvas");
 
 var g_doc: ?*anyopaque = null;
+// ---- T7-W-C：iframe 帧源（宿主提供 src 内容）----
+// 跨边界不做分配：内容写进 bridge 自己的复用缓冲，宿主只往里 append、不负责释放。
+pub const FrameLoaderFn = *const fn (ctx: ?*anyopaque, url: []const u8, out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator) bool;
+var g_frame_loader: ?FrameLoaderFn = null;
+var g_frame_loader_ctx: ?*anyopaque = null;
+var g_frame_buf: std.ArrayListUnmanaged(u8) = .empty;
+
+/// 接上/摘下 iframe 内容源。f=null 表示不加载（真浏览器走 frames.zig 的上屏路径，不受影响）。
+pub fn setFrameLoader(ctx: ?*anyopaque, f: ?FrameLoaderFn) void {
+    g_frame_loader_ctx = ctx;
+    g_frame_loader = f;
+}
 
 pub const Prelude =
     \\(function(){
@@ -323,6 +335,7 @@ pub const Prelude =
     \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
     \\    this.children.push(n);
     \\    __rangeNodeAdded(this, this.children.length - 1);
+    \\    __frameAfterInsert(n);
     \\    if (g.__moNotify) g.__moNotify(this, 'childList', { added: [n], prev: this.children.length > 1 ? this.children[this.children.length - 2] : null, next: null });
     \\    if (this.__p) {
     \\      n.__p = __zf_append_child(this.__p, n.__serialize());
@@ -375,6 +388,53 @@ pub const Prelude =
     \\    p.removeChild(this);
     \\    for (var i = 0; i < arguments.length; i++) p.insertBefore(this.__toNode(arguments[i]), next);
     \\  };
+    \\  // ---- Element 结构遍历（T7-W-D 批 1）----
+    \\  // children 是「子节点」数组（appendChild 不看 nodeType 就 push，文本/注释也在里面），
+    \\  // 所以 firstElementChild 这一族必须过 nodeType === 1 的过滤，不能直接拿 children 下标。
+    \\  // 2026-12-20：这六个 API 全缺，记录器各记 4~14 次，语料 31 个文件命中（其中 28 个失败）。
+    \\  Node.prototype.__elementKids = function(){
+    \\    var a = this.children, out = [];
+    \\    if (!a) return out;
+    \\    for (var i = 0; i < a.length; i++) if (a[i] && a[i].nodeType === 1) out.push(a[i]);
+    \\    return out;
+    \\  };
+    \\  // 兄弟方向遍历：parentNode 为空（文档、游离节点）或父节点没有 children 一律 null
+    \\  function __elementSibling(node, dir){
+    \\    var p = node.parentNode;
+    \\    if (!p || !p.children) return null;
+    \\    var a = p.children, pos = -1;
+    \\    for (var i = 0; i < a.length; i++) if (a[i] === node) { pos = i; break; }
+    \\    if (pos < 0) return null;
+    \\    for (var j = pos + dir; j >= 0 && j < a.length; j += dir) {
+    \\      if (a[j] && a[j].nodeType === 1) return a[j];
+    \\    }
+    \\    return null;
+    \\  }
+    \\  Object.defineProperty(Node.prototype, 'firstElementChild', {
+    \\    configurable: true,
+    \\    get: function(){ var k = this.__elementKids(); return k.length ? k[0] : null; }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'lastElementChild', {
+    \\    configurable: true,
+    \\    get: function(){ var k = this.__elementKids(); return k.length ? k[k.length - 1] : null; }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'childElementCount', {
+    \\    configurable: true,
+    \\    get: function(){ return this.__elementKids().length; }
+    \\  });
+    \\  // parentElement：只有父节点本身是元素才算；父节点是文档 / 文档片段一律 null（规范如此）
+    \\  Object.defineProperty(Node.prototype, 'parentElement', {
+    \\    configurable: true,
+    \\    get: function(){ var p = this.parentNode; return (p && p.nodeType === 1) ? p : null; }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'previousElementSibling', {
+    \\    configurable: true,
+    \\    get: function(){ return __elementSibling(this, -1); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'nextElementSibling', {
+    \\    configurable: true,
+    \\    get: function(){ return __elementSibling(this, 1); }
+    \\  });
     \\  // ---- CharacterData（Text / Comment 共用）----
     \\  Node.prototype.__isChar = function(){ return this.nodeType === 3 || this.nodeType === 8 || this.nodeType === 4; };
     \\  // CharacterData 混入的真实成员范围：新规范把 ProcessingInstruction 也算进来，
@@ -593,6 +653,7 @@ pub const Prelude =
     \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
     \\    this.children.splice(i, 0, n);
     \\    __rangeNodeAdded(this, i);
+    \\    __frameAfterInsert(n);
     \\    if (g.__moNotify) g.__moNotify(this, 'childList', {
     \\      added: [n],
     \\      prev: i > 0 ? this.children[i - 1] : null,
@@ -1965,7 +2026,8 @@ pub const Prelude =
     \\    d.head = new Node('head', false, '');
     \\    d.documentElement = new Node('html', false, '');
     \\    d.children = [d.documentElement];
-    \\    d.createElement = function(t){ var n = (g.HTMLIFrameElement && String(t).toLowerCase() === 'iframe') ? g.HTMLIFrameElement() : new Node(t, false, ''); n._doc = d; n._ns = __docElemNs(d); return n; };
+    \\    // __nsForCreate 只有 iframe 子文档会设（typeof 判存在，主文档仍按根元素推）
+    \\    d.createElement = function(t){ var n = (g.HTMLIFrameElement && String(t).toLowerCase() === 'iframe') ? g.HTMLIFrameElement() : new Node(t, false, ''); n._doc = d; n._ns = (d.__nsForCreate !== undefined) ? d.__nsForCreate : __docElemNs(d); return n; };
     \\    d.createElementNS = function(ns, t){
     \\      var s = String(t), parts = s.split(':');
     \\      var local = parts.length > 1 ? parts[1] : s;
@@ -2856,12 +2918,16 @@ pub const Prelude =
     \\  }
     \\  // 宿主（Zig）拿到 src 内容后调它；probe 直接调。返回子文档，参数不对返回 null。
     \\  // load 按 DOM 口径异步发，且只在这一帧真的入文档后才发（没入文档就排队重来）。
-    \\  g.__frameLoad = function(node, html, url){
+    \\  g.__frameLoad = function(node, html, url, mime){
     \\    if (!node || node.nodeType !== 1) return null;
     \\    var sub = newDocument();
     \\    sub.URL = url || 'about:blank';
     \\    sub.documentURI = sub.URL;
-    \\    sub.contentType = 'text/html';
+    \\    // 文档类型由后缀定（T7-W-C）：contentType 决定 createElement 的默认命名空间，
+    \\    // 写死 text/html 会让 .xhtml/.xml/.svg 三种用例必判错。
+    \\    sub.contentType = mime ? String(mime) : 'text/html';
+    \\    sub.__nsForCreate = (sub.contentType === 'text/html' || sub.contentType === 'application/xhtml+xml')
+    \\                        ? 'http://www.w3.org/1999/xhtml' : null;
     \\    sub.readyState = 'loading';
     \\    var box = (node._doc || doc).createElement("div");
     \\    box.innerHTML = html === undefined || html === null ? "" : String(html);
@@ -2879,6 +2945,41 @@ pub const Prelude =
     \\    setTimeout(fire, 0);
     \\    return sub;
     \\  };
+    \\  // 由后缀推 MIME。查表与 WPT 的 testExtensions 对齐：html/xhtml/xml/svg。
+    \\  function __frameMime(url){
+    \\    var u = String(url).toLowerCase();
+    \\    var q = u.indexOf('?'); if (q >= 0) u = u.slice(0, q);
+    \\    var h = u.indexOf('#'); if (h >= 0) u = u.slice(0, h);
+    \\    if (/\.xhtml$/.test(u)) return 'application/xhtml+xml';
+    \\    if (/\.svg$/.test(u)) return 'image/svg+xml';
+    \\    if (/\.xml$/.test(u)) return 'application/xml';
+    \\    return 'text/html';
+    \\  }
+    \\  // 入文档时拉一次 src 内容并建子文档。宿主没接钩子（真浏览器 / 老探针）就静默不动。
+    \\  function __frameStart(node){
+    \\    if (!node || node.__frameDoc || node.__frameLoading) return;
+    \\    // 站点和 WPT 里 iframe.src 基本是 IDL 赋值（`f.src = '...'`），我们这层桩不做属性反射，
+    \\    // 它只会落成实例自有属性、_attrs 里没有名字——只读 getAttribute 会永远拿到 null，
+    \\    // 整条帧源通路就静默不动（2026-12-20 首次全量跑测就是这么白跑的：成绩与修前逐条一致）。
+    \\    var src = node.src;
+    \\    if (src === undefined || src === null || src === '') src = node.getAttribute ? node.getAttribute('src') : null;
+    \\    if (!src) return;
+    \\    if (typeof __zf_frame_fetch !== 'function') return;
+    \\    node.__frameLoading = 1;
+    \\    var txt = null;
+    \\    try { txt = __zf_frame_fetch(String(src)); } catch (e) { txt = null; }
+    \\    node.__frameLoading = 0;
+    \\    if (typeof txt !== 'string') {
+    \\      if (g.__stats) g.__stats.frameMiss = (g.__stats.frameMiss || 0) + 1;
+    \\      return;
+    \\    }
+    \\    g.__frameLoad(node, txt, String(src), __frameMime(String(src)));
+    \\  }
+    \\  g.__frameStart = __frameStart;
+    \\  // 插入路径的公共尾巴：只对 iframe 动手（别的一律走不到下一行）。
+    \\  function __frameAfterInsert(n){
+    \\    if (n && n.nodeType === 1 && n.tagName && String(n.tagName).toLowerCase() === 'iframe') __frameStart(n);
+    \\  }
     \\  // `new Document()` 造的是**空 XML 文档**（没有 documentElement），
     \\  // 不能指到主文档上，否则 lookupNamespaceURI 会借到页面的 <html>。
     \\  g.Document = function Document(){
@@ -3228,6 +3329,20 @@ fn zfBody(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVa
     return c.JS_NewFloat64(ctx, @floatFromInt(body));
 }
 
+// iframe 内容源：JS 传 src，宿主读文件写进 g_frame_buf。
+// 返回字符串 = 读到了（空文件也是 ""）；返回 0 = 没内容（JS 侧用 typeof 判，不把 0 当空串）。
+fn zfFrameFetch(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc < 1) return c.JS_NewInt32(ctx, 0);
+    const f = g_frame_loader orelse return c.JS_NewInt32(ctx, 0);
+    const url = argStr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
+    defer c.JS_FreeCString(ctx, url);
+    g_frame_buf.clearRetainingCapacity();
+    if (!f(g_frame_loader_ctx, std.mem.span(url), &g_frame_buf, std.heap.page_allocator)) return c.JS_NewInt32(ctx, 0);
+    if (g_frame_buf.items.len == 0) return c.JS_NewStringLen(ctx, "", 0);
+    return c.JS_NewStringLen(ctx, g_frame_buf.items.ptr, @intCast(g_frame_buf.items.len));
+}
+
 fn defineFn(ctx: ?*c.JSContext, global: c.JSValue, name: [*c]const u8, f: *const c.JSCFunction) bool {
     const v = c.JS_NewCFunction(ctx, f, name, 3);
     if (c.JS_IsException(v)) return false;
@@ -3442,6 +3557,7 @@ pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     if (!defineFn(ctx, global, "__zf_child_count", &zfChildCount)) return false;
     if (!defineFn(ctx, global, "__zf_child_at2", &zfChildAt2)) return false;
     if (!defineFn(ctx, global, "__zf_now", &zfNow)) return false;
+    if (!defineFn(ctx, global, "__zf_frame_fetch", &zfFrameFetch)) return false;
 
     const r = c.JS_Eval(ctx, Prelude.ptr, Prelude.len, "prelude.js", c.JS_EVAL_TYPE_GLOBAL);
     if (c.JS_IsException(r)) {

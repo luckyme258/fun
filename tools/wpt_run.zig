@@ -549,6 +549,39 @@ fn injectBody(ctx: ?*c.JSContext, html: []const u8) ?usize {
     return n;
 }
 
+// ---- T7-W-C：iframe 帧源 ----
+// 按用例所在目录解析 iframe.src 并读文件。只认相对路径：拒 scheme、拒 //host、拒绝对路径与 ".."。
+// 读不到打一行 FRAME-MISS（不发假 load —— 发假的会把 timeout 换成 assert 失败，掩盖真因）。
+// 文件读法跟本文件其它地方一致：Zig 0.17 顶层 std.fs 没有 cwd()/readFileAlloc，直接走 libc stdio。
+const FrameCtx = struct {
+    dir: []const u8,
+    path_buf: [4096]u8 = undefined,
+};
+
+var g_frame_file_buf: [4 * 1024 * 1024]u8 = undefined;
+
+fn frameLoader(ctx: ?*anyopaque, url: []const u8, out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator) bool {
+    const fc: *FrameCtx = @ptrCast(@alignCast(ctx orelse return false));
+    var u = url;
+    if (std.mem.indexOfScalar(u8, u, '?')) |q| u = u[0..q];
+    if (std.mem.indexOfScalar(u8, u, '#')) |q| u = u[0..q];
+    if (u.len == 0) return false;
+    if (std.mem.indexOf(u8, u, "://") != null) return false;
+    if (u.len > 1 and u[0] == '/' and u[1] == '/') return false;
+    if (u[0] == '/' or u[0] == '\\') return false;
+    if (std.mem.indexOf(u8, u, "..") != null) return false;
+    const p = joinPath(fc.dir, u, &fc.path_buf);
+    const f = fopen(toCString(p), "rb") orelse {
+        std.debug.print("L FRAME-MISS {s}\n", .{u});
+        return false;
+    };
+    defer _ = fclose(f);
+    const got = fread(g_frame_file_buf[0..].ptr, 1, g_frame_file_buf.len, f);
+    out.clearRetainingCapacity();
+    out.appendSlice(alloc, g_frame_file_buf[0..got]) catch return false;
+    return true;
+}
+
 fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: *FileStat) void {
     const html = readFile(path, &g_html_buf) orelse {
         std.debug.print("F {s} cannot-read\n", .{path});
@@ -595,6 +628,10 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
     }
 
     const dir = dirOf(path, &g_dir_buf);
+    // T7-W-C：把这一例的目录交给 bridge 的 iframe 帧源（runOne 返回前一直有效）
+    var frame_ctx = FrameCtx{ .dir = dir };
+    bridge.setFrameLoader(@ptrCast(&frame_ctx), &frameLoader);
+    defer bridge.setFrameLoader(null, null);
     var script_errors: usize = 0;
 
     // 扫 <script>
