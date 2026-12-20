@@ -67,6 +67,47 @@
 
 - 不引 lexbor。litehtml 自带 `src/gumbo`，HTML 解析已经够用。
 
+### 实测结论（2026-12-21，订正了「只要调 fun_doc_render」的旧判断）
+
+**根因是两件事叠加，不是「少调一次 render」：**
+
+1. 跑测器给 litehtml 的文档是**空骨架** `"<html><head></head><body></body></html>"`（`tools/wpt_run.zig` 的 `runOne`）；
+2. 源文件的 `<style>` 被 `stripBlock()`（`tools/wpt_run.zig:415`）连同 `script/title/head` **一起剥掉**，
+   注释里写的是「对 DOM 断言无意义」—— 对 DOM 确实无意义，对计算样式是全灭。
+
+**litehtml 侧的机制（读 `third_party/litehtml/src/document.cpp` 得到）：**
+
+- 样式只能进 `m_styles` 一次：文档解析阶段的 274–293 行把 `m_css` 队列逐条 `parse_css_stylesheet`；
+- `append_children_from_string()`（片段插入）只 `apply_stylesheet(m_styles)`，**不再解析**新来的 `<style>`；
+- `el_style` 只是把文本塞进 `m_css` 队列（`el_style.cpp:17` → `add_stylesheet`），**没人消费**。
+
+所以「运行时 `document.head.appendChild(<style>)`」在我们这里永远不生效，除非给上游打补丁（属 §8.2 的环境层改动，暂不做，
+`third_party/litehtml/SOURCE.txt` 记着「上游零改动」的约定）。
+
+**探针矩阵（`probe_style.html`，四变体一次跑完）：**
+
+| 变体 | 做法 | 开关关 | 开关开 |
+|---|---|---|---|
+| V1 | 源文件顶层 `<style>` | 红（`block`） | **绿（`none`）** |
+| V2 | 运行时 `createElement('style')` 进 head | 红 | 红 |
+| V3 | 内联 `el.style.display='none'` | 绿 | 绿 |
+| V4 | 运行时 style 进 body | 红 | 红 |
+| V0 | 无规则对照应 `block` | 绿 | 绿 |
+
+V3 一直是绿的，这条本身就是证据：**计算样式这条路是通的**（`getComputedStyle` → `__zf_computed(el.__p)` → litehtml），
+缺的只是「样式规则从哪进来」。
+
+**落地方式：开关 `FUN_WPT_FULLDOC`（默认关）**
+
+- 关：走老空骨架，主干分数不动；
+- 开：`docHtml()` 只剥 `<script>`、保留 `<style>`，整篇交给 `fun_doc_create`。
+
+**为什么还不能默认开（§8.3 / §8.4 的实测数据）：**
+
+- chunk1 抽样：**700/842、script_err 21，与上一轮逐字一致 —— 零变化**，纯 DOM 用例不受影响；
+- 但焦点批 `focus-within` **4/5 → 2/5**（三条失败全是「样式改了要让 `:focus-within` 集合跟着变」），
+  净 −2，按门槛不许进主干。
+
 ### 验收
 
 - 一条 `zig build check` 能编通 adapter 并跑过 smoke，不需要手工 bat。

@@ -385,6 +385,10 @@ var g_dir_buf: [1024]u8 = undefined;
 var g_full_buf: [1024]u8 = undefined;
 var g_err_buf: [2048]u8 = undefined;
 var g_inject_buf: [MAX_JS + 64]u8 = undefined;
+// T7-W-STYLE：给 litehtml 的「整篇文档」文本。只剥 <script>，<style> 必须留下——
+// 样式规则只能在 document 创建时（parse 阶段 274-293 行）进 m_styles，
+// 之后追加的 <style> 只会进 m_css 队列，没人解析。
+var g_docbuf: [MAX_HTML]u8 = undefined;
 
 // 小工具：raw[i..] 是不是 "<name" 且 name 后面跟的是属性分隔符或 '>'
 fn tagAt(raw: []const u8, i: usize, name: []const u8) bool {
@@ -426,6 +430,35 @@ fn stripBlock(raw: []const u8, i: usize) ?usize {
 fn skipToGt(raw: []const u8, i: usize) usize {
     if (std.mem.indexOfScalarPos(u8, raw, i, '>')) |e| return e + 1;
     return raw.len;
+}
+
+// 只剥 <script>…</script>（那是单独执行的），<style> 原样保留：
+// 计算样式要它，而 DOM 断言看的是 JS 侧自己那份（injectBody 那份仍然剥掉 style）。
+// 环境层开关（AGENTS.md §8.2）：默认关，走老的空骨架。
+// 开了才把整篇 HTML（含 <style>）交给 litehtml —— 那时计算样式才真的成立，
+// 但它是「所有用例的地基」，必须由抽样/对账证明 DOWN=0 才能进主干。
+fn fullDocEnabled() bool {
+    // Zig 0.17 没有 std.posix.getenv；std.c.getenv 要 NUL 结尾的字面量，直接给。
+    return std.c.getenv("FUN_WPT_FULLDOC") != null;
+}
+
+fn docHtml(raw: []const u8) []const u8 {
+    var n: usize = 0;
+    var i: usize = 0;
+    const cap = g_docbuf.len;
+    while (i < raw.len and n < cap) {
+        if (raw[i] == '<' and tagAt(raw, i, "script")) {
+            if (findCloseTag(raw, i + 1, "script")) |e| {
+                i = e;
+                continue;
+            }
+            break;
+        }
+        g_docbuf[n] = raw[i];
+        n += 1;
+        i += 1;
+    }
+    return g_docbuf[0..n];
 }
 
 fn startsWithAtIgnoreCase(s: []const u8, i: usize, p: []const u8) bool {
@@ -628,8 +661,11 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
         return;
     }
 
-    const empty = "<html><head></head><body></body></html>";
-    const doc = zf.fun_doc_create(canvas, empty.ptr, @intCast(empty.len));
+    const doc_src = if (fullDocEnabled())
+        docHtml(html)
+    else
+        "<html><head></head><body></body></html>";
+    const doc = zf.fun_doc_create(canvas, doc_src.ptr, @intCast(doc_src.len));
     if (doc == null) return;
     defer zf.fun_doc_destroy(doc);
 
