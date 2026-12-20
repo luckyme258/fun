@@ -2681,12 +2681,32 @@ pub const Prelude =
     \\      return s;
     \\    },
     \\    set: function(v){
+    \\      var str = String(v);
+    \\      // 文本类节点：等价于改 data（不能把 children 清空那套用到自己身上）
+    \\      if (this.nodeType === 3 || this.nodeType === 4 || this.nodeType === 7 || this.nodeType === 8) { this.data = str; return; }
     \\      var old = this.children.slice();
     \\      var o = this._text || '';
     \\      this.children = [];
-    \\      this._text = String(v);
-    \\      __rangeChar(this, 0, o.length, this._text.length);
-    \\      if (g.__moNotify && old.length) g.__moNotify(this, 'childList', { removed: old, prev: null, next: null });
+    \\      var added = [];
+    \\      // 规范：清空后要留**一个真 Text 子节点**。早先把文字存在元素自己的 _text 里，
+    \\      // 结果 MutationObserver 拿不到 addedNodes，async_test 永远等不到回调（4 条 timeout）。
+    \\      // g.__moTextChild === false 可退回老口径（出 DOWN 时的止损开关）。
+    \\      if (g.__moTextChild === false) {
+    \\        this._text = str;
+    \\      } else {
+    \\        this._text = '';
+    \\        if (str !== '') {
+    \\          var tn = new Node('#text', true, str, 3);
+    \\          tn._doc = this._doc;
+    \\          tn.parentNode = this;
+    \\          this.children.push(tn);
+    \\          added.push(tn);
+    \\        }
+    \\      }
+    \\      __rangeChar(this, 0, o.length, str.length);
+    \\      if (g.__moNotify && (old.length || added.length)) {
+    \\        g.__moNotify(this, 'childList', { removed: old, added: added, prev: null, next: null });
+    \\      }
     \\      this.__syncUp();
     \\    }
     \\  });
