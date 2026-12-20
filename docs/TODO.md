@@ -1202,11 +1202,52 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 - `replaceChildren`：折成一条 replace all（`removed` = 全部旧孩子，`added` = 新参数，参数里本就是这个父节点的孩子时两边都出现）
 - 抽样 132/194（`MutationObserver-childList` 31→38）；全量 `wfull6` **3774/4350 = 86.76%**（DOWN 0 / UP 1 文件 **+7**）；哨兵 `sent4` 三绿（event/vue/mount，mount count 0→1 height=181）
 
+**批 5（提交 `aa1bbb1` 之后，classList 同一对象 + 同值也写）**
+- `classList` getter 缓存同一个 token 列表对象（`SameObject`）：`el.classList === el.classList` 之前恒 false
+- `add` / `remove` 的 update steps 改成**无条件写回** class 属性：同值 add、删不存在的 token 浏览器都会留一条记录（`toggle` 的 force 命中现状仍然真不动）
+- 抽样 145/194（`MutationObserver-attributes` 41/42、`Element-classlist` 3/3）；全量 `wfull9` **3789/4350 = 87.10%**（DOWN 0 / UP 2 文件 +3）
+- **踩坑（已修，未入库）**：第一版补丁把「缓存 + `var api = {`」插到了 `__adjTarget` 的第一个 `return {` 上（同文件里有多个 `return {`，只凭缩进不唯一），
+  `insertAdjacent*` 的 beforebegin/afterend 直接退化成返回 undefined；是 `classList` 仍不同一 + 读码才发现的。教训记进 `AGENTS.md` §8.9 的姐妹条：**锚点必须带唯一上下文**。
+
 **批 3 起的待办（按条数）**
 - `textContent` 设值要留一个真 Text 子节点（4 条 timeout + childList 2 条）：等于改「元素文本存储模型」，面/环境层，必须开关 + 抽样
 - `Element.attributes.value` 记录重复（expected 1 got 3 / got 2）：`Attr.value` 与 `setAttribute` 两条路都在发
 - `setAttributeNS` 的 `attributeNamespace` 仍 null：记录出口只补了「查 `_attrNodes`」，命名空间在 `setAttributeNS` 自己那条路上没传下去
 - `relevant-mutations` 2 条（`<img>` / `<picture>` / `<source>` 的 relevant mutation）未分析
+
+## T7-W-Q　批次队列（2026-12-21 立，按 `wfull7` 的 568 条失败排）
+
+口径：一行 = 一批 = 一次编译 + 一次抽样 + 一次全量 + 一次对账 + 一次提交推送（`AGENTS.md` §7.5）。
+「预估」是该簇当前失败条数的上限，**不当收益承诺**；层按 §8.1 判。**同一时刻只允许一批在飞**（一个 `zig build`）。
+
+| # | 批次 | 预估 | 层 | 风险 | 备注 |
+|---|---|---|---|---|---|
+| Q0 | `T7-W-HANG` bisect（322/161/80 清单早备好，从没跑过） | 0（止损） | 环境 | 低 | 只跑不改；先确认 568 这个分母是真的 |
+| Q1 | 类名/标签名匹配：`getElementsByClassName` 空白分隔 20 + `getElementsByTagName` HTML 大小写不敏感 / XML 敏感 24 | 44 | 点 | 低 | 纯匹配函数，一处收口 |
+| Q2 | `Node-replaceChild` 15 / `insertBefore` 13 / `removeChild` 10 的异常与顺序 | 38 | 点 | 中 | 先探针列每条断言的期望，别一把改 |
+| Q3 | `attributes` 有序 NamedNodeMap + `getAttributeNames` 顺序 + own property names（`attributes` 20 / `namednodemap` 5 / `are-nodes` 1） | 26 | 面 | 中高 | 动属性存储顺序，必须全量对账 |
+| Q4 | `ChildNode.before/after/replaceWith`（`ChildNode-after` 12） | 12 | 点 | 低 | |
+| Q5 | `getSelection` 最小选区模型 6 + `createTreeWalker` 10 调用 | 16 | 点 | 低 | 两个小批合一次编译 |
+| Q6 | 命名空间属性隔离：`namespaced-attribute-mutations` 20（带命名空间的同名 `style`/事件/`slot`/`src`/`type`/`selected` 不该影响 HTML 语义） | 20 | 面 | 中 | 与 Q3 同族，Q3 收完接着做 |
+| Q7 | form 关联（`form-owner-after-move` 15） | 15 | 面 | 中 | |
+| Q8 | realm 一族：未连接 iframe 的 `contentWindow.document`（34，6 文件） | 34 | 环境 | 高 | 带开关，先抽 6 文件 |
+| Q9 | SHADOW 批 2：`<slot>` 分配 / flat tree | 7+ | 面 | 中 | 牵扯选择器与序列化 |
+| Q10 | `relevant-mutations`（`<img>` / `<picture>` / `<source>`） | 2 | 面 | 低 | 要引入 relevant mutation |
+| Q11 | `HTMLInputElement.type` 反射与净化 | 1 | 点 | 低 | 顺手 |
+
+**不做（写死，别再来回讨论）**：Custom Elements 全族（11）；`test_driver` / `EventWatcher` / `format_value` / `trusted_request` / `frames` 等 harness 依赖（约 40）；依赖真实布局的 `offsetTop` / `offsetHeight`。
+
+**里程碑**（按现在每批 +6~+8 的实测收益估）：
+
+| 阶段 | 通过/总 | 率 |
+|---|---|---|
+| 现在（`wfull8`） | 3786/4350 | 87.03% |
+| Q0–Q5 收完 | ≈ 3940 | ≈ 90.6% |
+| Q6–Q11 收完 | ≈ 4090 | ≈ 94.0% |
+| 再往后（跨域 / 布局族，每批 +3~+5） | ≈ 4130 | ≈ 95% |
+
+**节奏**：一批 20–40 分钟（编译 ~1 min、抽样 ~1.5 min、全量 ~10–13 min、对账+文档+推送 ~5 min），一天 5–8 批。
+`T7-W-HANG` 与 `T7-W-REALM` 是唯一两个可能各吃掉半天的项。
 
 ## T7-W-ROAD　下一段路线（2026-12-21，按 `wfull2` 失败分布排序，不按喜好）
 

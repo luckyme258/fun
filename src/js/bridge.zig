@@ -2643,13 +2643,12 @@ pub const Prelude =
     \\        var s = self._attrs['class'] || '';
     \\        return s.split(/[\t\n\f\r ]+/).filter(function(x){ return x.length > 0; });
     \\      }
-    \\      function write(list){
-    \\        var next = list.join(' ');
-    \\        var now = self._attrs['class'] || '';
-    \\        if (next === now) return;   // 没变化就不写，不留记录
-    \\        self.setAttribute('class', next);
-    \\      }
-    \\      return {
+    \\      // add/remove 的 update steps 是「无条件把 token 集合写回 class 属性」：
+    \\      // 同一个值再 add 一次、去掉一个不存在的 token，浏览器都会留一条 class 属性记录
+    \\      // （WPT: classList.add: same value mutation / remove: missing token removal mutation）
+    \\      function write(list){ self.setAttribute('class', list.join(' ')); }
+    \\      if (self.__classListObj) return self.__classListObj;
+    \\      var api = {
     \\        get length(){ return cur().length; },
     \\        item: function(i){ return cur()[i] || null; },
     \\        contains: function(x){ return cur().indexOf(String(x)) >= 0; },
@@ -2658,7 +2657,7 @@ pub const Prelude =
     \\          for (var i = 0; i < toks.length; i++) {
     \\            if (list.indexOf(toks[i]) < 0) { list.push(toks[i]); changed = true; }
     \\          }
-    \\          if (changed) write(list);
+    \\          write(list);
     \\        },
     \\        remove: function(){
     \\          var toks = __classTokens(arguments), list = cur(), changed = false;
@@ -2666,7 +2665,7 @@ pub const Prelude =
     \\            var at = list.indexOf(toks[i]);
     \\            if (at >= 0) { list.splice(at, 1); changed = true; }
     \\          }
-    \\          if (changed) write(list);
+    \\          write(list);
     \\        },
     \\        toggle: function(x, force){
     \\          var t = __classTokens([x])[0], list = cur(), has = list.indexOf(t) >= 0;
@@ -2677,6 +2676,8 @@ pub const Prelude =
     \\          return want;
     \\        }
     \\      };
+    \\      self.__classListObj = api;
+    \\      return api;
     \\    }
     \\  });
     \\  Object.defineProperty(Node.prototype, 'textContent', {

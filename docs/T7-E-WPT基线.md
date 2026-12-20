@@ -1614,3 +1614,35 @@ flat tree 一族（`dialog-moveBefore-shadow-root` 7 条、`form-owner-after-mov
 `setAttributeNS` 的 `attributeNamespace` 仍 null（记录出口只补了「查 `_attrNodes`」，命名空间没在 `setAttributeNS` 那条路上传下去）；
 `relevant-mutations` 2 条未分析。
 
+## 25-11 第十四轮：`T7-W-MO` 批 4 / 批 5（2026-12-21）
+
+### 25-11-1 批 4（`aa1bbb1`）
+
+| 改动 | 修掉什么 |
+|---|---|
+| `__attrNode` 直接写 `_value` | 读属性节点被当成一次写入，凭空多一条记录（`attributes.value: same id mutation` 这类） |
+| `setAttributeNS` 先建节点再发记录 + 显式带 `ns` | `attributeNamespace` 恒 null（顺序问题，不是取值问题） |
+| `__moNotify` 优先 `d.ns` | 同上 |
+| `classList` 加 setter | 严格模式 `el.classList = 'x'` 抛 `TypeError` |
+
+抽样 142/194；全量 `wfull8` **3786/4350 = 87.03%**（`wfull7→wfull8` DOWN 0 / UP 1 文件 +4）。
+
+### 25-11-2 批 5（本轮）
+
+- `classList` getter 缓存同一个对象（`SameObject`）——之前每次访问都新建，`assert_equals(e.classList, expect)` 恒失败
+- `add`/`remove` 无条件写回 class 属性（同值 add、删不存在的 token 都要留记录）；`toggle` 的 force 命中现状仍不写
+
+抽样 145/194（`Element-classlist` 3/3、`MutationObserver-attributes` 41/42）；
+全量 `wfull9` **3789/4350 = 87.10%**。
+
+对账（`wfull8` -> `wfull9`）：**DOWN 0**，UP 2 文件 **+3**：
+
+| 文件 | 前 | 后 |
+|---|---|---|
+| `MutationObserver-attributes` | 39 | 41 |
+| `Element-classlist` | 2 | 3 |
+
+**踩坑（未入库，已回滚改法）**：补丁脚本用「缩进 + `return {`」当锚点，结果命中同文件的 `__adjTarget`，
+把 `insertAdjacent*` 的 beforebegin/afterend 改成返回 undefined。修法是锚点带唯一上下文（这里是 `get length(){` 那一行）。
+规则已写进 `AGENTS.md` §8.9：**补丁锚点必须在文件里唯一**，只靠缩进不算。
+
