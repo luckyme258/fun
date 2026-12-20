@@ -1175,6 +1175,10 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 （`document.id` 走 Node 原型的 getter，裸 doc 上没有 `__p`）。探针里一切取属性都得 `try/catch` 包起来，
 否则探针报的错和被测代码无关，白跑一轮。
 
+**批 1 之后哨兵复验（`sent3`）**：`t7e-event` PASS（click → useState → re-render → 1）、
+`t7e-vue` PASS、`t7e-mount` PASS（count 0 → 1，height 181）。三个哨兵都是在批 1 改动**之后**重跑的，
+说明影子树这批没碰坏真实框架路径。
+
 ---
 
 ## T7-W-STYLE　跑测器不跑样式级联，页内 `<style>` 对计算样式无效（2026-12-21 立单）
