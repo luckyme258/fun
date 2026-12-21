@@ -1441,6 +1441,8 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 **下一轮的门槛**（不解决就只能停在 L1 一半）：`fun.exe` 主体，或给跑测器加「从 URL 开页并统计 JS 报错」的入口。
 
+**2026-12-21 21:00 调整**：8 个网络层不可达的站（Internet Archive、AP News、Reddit 旧版、CNN、Google、X、Facebook、Gmail）从 `tools/sites_23.txt` 移出跑测，条目改成注释并逐条写死原因，清单不删。改后复跑 15 个在测站：14 个拿到并排出，百度百科这次回 403（前一轮 200，服务端限流）。**CNN 需先给脚本加单页字节上限再启**，否则会再次挂死整轮。
+
 ---
 
 ## T7-W-HANG　全量跑测挂死在 `ParentNode-querySelector-All.html`（未定位）
