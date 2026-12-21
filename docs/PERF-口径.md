@@ -148,6 +148,18 @@ JSON 里 `"mode"` 字段记录实际档位，别把它看成装饰。
 | content 首次滚动（冷） | 5.48 | 0.24 | 13.63 | 19.83 |
 | content 稳态滚动 | 2.0–3.4 | 0.21–0.24 | 4.8–6.0 | **7.8–10.1** |
 
+**present 内部（GDI 路径）再拆一层**（`FUN_FRAME=1` 时另打一行 `[present] readback=… blit=… ms`）：
+
+| 段 | 实测 | 占比 | 做什么 |
+|---|---|---|---|
+| `readback` | **4.96–5.29 ms** | **96%** | `CopyResource(rt→staging)` + `Map(READ)` 等 GPU 完成 + 逐行 memcpy 2.8 MB |
+| `blit` | 0.10–0.20 ms | 4% | `BitBlt` 把 2.8 MB 搬到窗口 |
+
+结论：**瓶颈不是 BitBlt（快到可忽略），而是 GPU→CPU 回读。** 本机 D3D11 走硬件
+（`driver_type=1`，AMD HD 7480D），但 swapchain 建不起来只能离屏渲染再回读；
+UMA APU + 远程会话的回读带宽本就低，5 ms 是这条链路的物理底价。
+除非能建 swapchain 直接上屏（本机做不到），否则这一段的量级压不下去。
+
 判读要点（三条，少一条都会读错）：
 
 1. **滚动是纯重绘、不重排**（`scrollBy` 只改 `scroll_y` 并 clamp）。所以 content 帧的 build 只有

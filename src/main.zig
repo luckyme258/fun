@@ -603,9 +603,17 @@ fn presentShown(s: *State) i64 {
         .gdi => {
             const t = gfx.nowNs();
             const buf = s.r.readback(std.heap.page_allocator) catch return 0;
+            const t_rb = gfx.nowNs();
             defer std.heap.page_allocator.free(buf);
             if (s.hwnd) |hw| win32.blitRgba(hw, buf, canvas_w, canvas_h);
-            return gfx.nowNs() - t;
+            const t_bl = gfx.nowNs();
+            if (s.frame_trace) {
+                std.debug.print("[present] readback={d:.2} blit={d:.2} ms\n", .{
+                    @as(f64, @floatFromInt(t_rb - t)) / 1_000_000.0,
+                    @as(f64, @floatFromInt(t_bl - t_rb)) / 1_000_000.0,
+                });
+            }
+            return t_bl - t;
         },
     }
 }
