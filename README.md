@@ -11,9 +11,20 @@
 - 策略：**不翻译任何现成库的源码，能拿来用的直接拿来组合**——Windows 系统 API 优先，其次宽松协议的纯 C 开源库；自写的只留胶水层、浏览器壳和 D3D11 渲染对接。
 - 参考对象：Ladybird（独立引擎理念，BSD-2-Clause，不使用其代码）、NetSurf 系列库、Lexbor（仅浅克隆阅读源码，**未参与构建**）、QuickJS、litehtml。
 
-## 拿来即用的组件清单
+## 自研 / 引用 / 仅参考：一眼看清
 
-### 解析与脚本（开源库，静态链接直接调用）
+| 类别 | 定义 | 本项目对应 |
+| --- | --- | --- |
+| **自研**（GPL-3.0-or-later） | 本仓库自己写的代码 | 胶水层（`src/js/bridge.zig` + `script.zig`）、D3D11 渲染对接（`src/gfx/*`）、网络层（`src/net/*`）、页面层（`src/page/*`）、外壳层（`src/shell/*`，从作者另一个项目 QuickShark 改造而来）、工具与探针（`tools/*`、`test/*`、`include/fun/*`） |
+| **引用**（静态链接，不改源码） | 宽松协议的纯 C / C++ 库，原样编进二进制 | gumbo（Apache-2.0）、litehtml（BSD-3）、QuickJS-NG（MIT）、stb_image（MIT / 公有领域） |
+| **系统 API**（零依赖，不打包） | Windows 自带 DLL | Direct3D 11、DirectWrite、WIC、WinHTTP、Media Foundation、Win32 |
+| **仅参考**（不进构建、不链接、不拷代码） | 只读源码看写法 | zfly（MIT，已公开）、Lexbor（参考克隆已 gitignore）、Ladybird（理念参考，BSD-2） |
+
+一句话记法：**`third_party/` 里的都是"引用"；`src/`、`tools/`、`test/`、`include/` 里的是"自研"；`ref/` 里的只是"参考"，连构建都不进。**
+
+## 组件清单：哪些直接拿来、哪些自己写
+
+### 解析与脚本（引用开源库静态链接；其中 QuickJS 的 Zig 绑定是【自研】）
 
 > ⚠️ **版本前提（2026-12-18 实测修正）**：本机 `zig 0.17.1` 已**移除 `@cImport`**（`error: invalid builtin function: '@cImport'`），`zig translate-c` 仍在。文档中所有"经 `@cImport` 调用 C 头"的说法，实际落地方式都是二选一：① 先 `zig translate-c` 生成 `.zig` 绑定再 `@import`；② 只手写用到的那几十个 `extern` 声明与 `GUID` 常量。已实测的替代路径见 `docs/壳层移植与来源清单.md` 末节。
 >
@@ -21,15 +32,15 @@
 
 | 模块 | 选用 | 语言 / 协议 | 说明 |
 |---|---|---|---|
-| HTML5 解析 | **gumbo**（`third_party/litehtml/src/gumbo`，0.14.1） | C / Apache-2.0 | 随 litehtml 入库的 12 个 `.c`，解析结果直接建 litehtml 元素树 |
-| JS 引擎 | **QuickJS-NG**（`third_party/quickjs`，源码已入库） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
-| QuickJS 的 Zig 绑定 | **自研**（`translate-c` 生成 `quickjs_c` 模块，见 `build.zig`） | Zig | 直接绑 C API：DOM 桥要摸 `JSValue`、`JS_SetPropertyStr` 这类底层调用，多一层封装反而碍事；不引第三方绑定包 |
-| CSS 语法 / 层叠 / 计算样式 / 选择器匹配 | **litehtml 内置**（`src/css_parser`、`css_properties`、`css_selector`、`stylesheet`、`style`） | C++ / BSD-3 | 不引 libcss；选择器匹配、继承、`var()` 均已实测可用（见 `docs/T7-SITE-真实站点体检.md`） |
-| 布局排版 | **litehtml** | C++ / BSD-3 | 现成 HTML/CSS 布局+渲染库（block/inline/flex/表格）；用 `zig c++` 编成静态库，C 接口包一层调用 |
-| Bidi 双向文本（若需跨平台） | **SheenBidi** | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
-| SVG | **plutosvg / nanosvg** | C/C++ / MIT、Zlib | 起步可暂缓，后续再补 |
-| Canvas 2D | **nanovg / Blend2D** | C / C++ | 起步可直接用 D3D11 画矩形/文字，够用再说 |
-| CPU 软件光栅兜底（二期可选） | **vancluever/z2d**（上游 URL 依赖） | 纯 Zig / MPL-2.0 | 无 GPU/WARP 时的纯 Zig 2D 光栅，可做离屏和 SVG 底；仅作为独立依赖链接，不改其源码（MPL-2.0 是文件级 copyleft，与 GPLv3 显式兼容，不影响本项目 GPL-3.0-or-later 主体） |
+| HTML5 解析 | **【引用】gumbo**（`third_party/litehtml/src/gumbo`，0.14.1） | C / Apache-2.0 | 随 litehtml 入库的 12 个 `.c`，解析结果直接建 litehtml 元素树 |
+| JS 引擎 | **【引用】QuickJS-NG**（`third_party/quickjs`，源码已入库） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
+| QuickJS 的 Zig 绑定 | **【自研】**（`translate-c` 生成 `quickjs_c` 模块，见 `build.zig`） | Zig | 直接绑 C API：DOM 桥要摸 `JSValue`、`JS_SetPropertyStr` 这类底层调用，多一层封装反而碍事；不引第三方绑定包 |
+| CSS 语法 / 层叠 / 计算样式 / 选择器匹配 | **【引用】litehtml 内置**（`src/css_parser`、`css_properties`、`css_selector`、`stylesheet`、`style`） | C++ / BSD-3 | 不引 libcss；选择器匹配、继承、`var()` 均已实测可用（见 `docs/T7-SITE-真实站点体检.md`） |
+| 布局排版 | **【引用】litehtml** | C++ / BSD-3 | 现成 HTML/CSS 布局+渲染库（block/inline/flex/表格）；用 `zig c++` 编成静态库，C 接口包一层调用 |
+| Bidi 双向文本（若需跨平台） | **【未引入】SheenBidi** | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
+| SVG | **【未引入】plutosvg / nanosvg** | C/C++ / MIT、Zlib | 起步可暂缓，后续再补 |
+| Canvas 2D | **【未引入】nanovg / Blend2D** | C / C++ | 起步可直接用 D3D11 画矩形/文字，够用再说 |
+| CPU 软件光栅兜底（二期可选） | **【未引入】vancluever/z2d**（上游 URL 依赖） | 纯 Zig / MPL-2.0 | 无 GPU/WARP 时的纯 Zig 2D 光栅，可做离屏和 SVG 底；仅作为独立依赖链接，不改其源码（MPL-2.0 是文件级 copyleft，与 GPLv3 显式兼容，不影响本项目 GPL-3.0-or-later 主体） |
 
 NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、libparserutils、libwapcaplet、libsvgtiny、libnsgif、libnsbmp 等。
 
@@ -37,19 +48,19 @@ NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、l
 
 | 模块 | 选用 | 说明 |
 |---|---|---|
-| 图形渲染 | **Direct3D 11**（DXGI SwapChain） | d3d11.h / dxgi.h 经 `zig translate-c` 生成绑定后调用（`@cImport` 已从 0.17.1 移除），COM 虚表零开销 |
-| 文字排版 | **DirectWrite**（+ D2D1 可选） | 字形整形、字体回退、Bidi、文本测量 |
-| 图片解码 | **WIC**（Windows Imaging Component） | 直接解 PNG / JPEG / GIF / WebP / TIFF |
-| 网络 HTTP/HTTPS | **WinHTTP** | TLS、代理、重定向、Cookie 管理全带 |
-| 加密 / 证书 | **CNG / Schannel** | 随 WinHTTP/Schannel 使用 |
-| 音视频播放 | **Media Foundation** | H.264/AAC 等系统硬解 |
-| 窗口 / 输入 / IME | **Win32 API** | 窗口、消息循环、鼠标键盘、中文输入法、剪贴板 |
+| 图形渲染 | **【系统 API】Direct3D 11**（DXGI SwapChain） | d3d11.h / dxgi.h 经 `zig translate-c` 生成绑定后调用（`@cImport` 已从 0.17.1 移除），COM 虚表零开销 |
+| 文字排版 | **【系统 API】DirectWrite**（+ D2D1 可选） | 字形整形、字体回退、Bidi、文本测量 |
+| 图片解码 | **【系统 API】WIC**（Windows Imaging Component） | 直接解 PNG / JPEG / GIF / WebP / TIFF |
+| 网络 HTTP/HTTPS | **【系统 API】WinHTTP** | TLS、代理、重定向、Cookie 管理全带 |
+| 加密 / 证书 | **【系统 API】CNG / Schannel** | 随 WinHTTP/Schannel 使用 |
+| 音视频播放 | **【系统 API】Media Foundation** | H.264/AAC 等系统硬解 |
+| 窗口 / 输入 / IME | **【系统 API】Win32 API** | 窗口、消息循环、鼠标键盘、中文输入法、剪贴板 |
 
-图片解码用 **stb_image**（C，MIT / 公有领域双选，已入库 `third_party/stb`，见 T16）。备选替代（非首选）：libcurl（C）联网；HarfBuzz（C++, MIT）+ SheenBidi 做文字；libmpv 做媒体（注意 GPL/LGPL）。
+图片解码用 **【引用】stb_image**（C，MIT / 公有领域双选，已入库 `third_party/stb`，见 T16）。备选替代（非首选）：libcurl（C）联网；HarfBuzz（C++, MIT）+ SheenBidi 做文字；libmpv 做媒体（注意 GPL/LGPL）。
 
 ## 需要自己写的部分（仅剩这些）
 
-1. **胶水层（唯一自研大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（3,446 行）+ `src/js/script.zig`（页面脚本宿主：内联 `<script>` + 微任务抽干），进度见下表 T7-E。
+1. **胶水层（自研部分里最大的大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（3,446 行）+ `src/js/script.zig`（页面脚本宿主：内联 `<script>` + 微任务抽干），进度见下表 T7-E。
 2. **浏览器逻辑**：导航、历史、标签页、窗口壳、页面加载流程。
 3. **渲染对接**：实现 litehtml 的 draw 回调 → 翻译成 D3D11 绘制调用。
 4. **事件循环整合**：Win32 消息循环 ↔ QuickJS `JS_ExecutePendingJob` ↔ 定时器。
@@ -120,16 +131,16 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 | T5 | 图片支持（WIC + `draw_image` + 背景语义） | ✅ 完成，17/17 像素对账命中，`docs/T5-图片支持说明.md` |
 | T6 | 增量重绘（脏矩形 + 区域提交 + 图片去重） | ✅ 完成，16/16 像素对账命中（增量 == 全量逐字节相同），实测只补一块脏区快 4.45×/13.36×/13.69×（240p/720p/1080p），`docs/T6-脏矩形说明.md` |
 | T7-A | litehtml 进主构建（源码固定进 `third_party` + 静态库 + 纯 C 探针） | ✅ 完成，`zig build adapter` 出 `RESULT: OK`（text=51 / fill=2 / border=5 / marker=2 / fonts=5），`docs/TODO.md` |
-| T7-B | 真窗口 + DXGI swapchain + 事件驱动脏区 | 已完成：GDI 上屏全绿（13/13，0px 差）；DXGI 真 swapchain 待 Session 1 复验 |
-| T7-C | 真页面上屏 + 导航与地址栏 | 已完成 17/17（`zig build t7c-page`） |
+| T7-B | 真窗口 + DXGI swapchain + 事件驱动脏区 | ✅ 完成：GDI 上屏全绿（13/13，0px 差）；DXGI 真 swapchain 待 Session 1 复验 |
+| T7-C | 真页面上屏 + 导航与地址栏 | ✅ 完成 17/17（`zig build t7c-page`） |
 | — | JS 路线评估：整页重建到底多贵 | ✅ 完成，ReleaseSmall 实测 16.25 / 53.63 / 189.40 ms（S/M/L = 2.8/11.5/41.9 KB），**否决整页重建**；同时确认 litehtml 的树可变（`appendChild`/`set_attr`/`render_if_needed`），改走「改树 + 重排」= 0.81 / 5.28 / 20.50 ms。详见 `docs/T7-JS支持路线评估.md` |
 | T7-D | 可变树验证（改节点 + 重排 + 指令对账） | ✅ 完成，34/34 断言 PASS。改属性 0.13 ms、改结构 6 ms（渲染树重建固定税）、重排 4–5.9 ms；6.4 KB 页面单次改动 ≈4.9–11.9 ms，对照整页重建 ≈24 ms。上游零改动，`docs/T7-D-可变树验证.md` |
 | T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 进行中，已到 **C17**：WPT `dom/nodes` **64.62%**（2,374 条 / **1,534 过** / 840 失败，2026-12-20 复跑；失败已按原因聚类，见 `docs/T7-E-失败聚类-2026-12-20.md`）、`dom/ranges` 41/88（46.59%，仍是 C13 时点未复跑）；哨兵 React 18.2 与 Vue 3.5 均通过。逐档：E 1.82% → C5 21.13% → C7 25.79% → C9 42.84% → C11 53.43% → C12（Range）61.27% → C13 64.36%。**C14 排版量测**：`getBoundingClientRect`（视口坐标 = 文档坐标 − 滚动量）+ `getComputedStyle`（13 属性）。**C15 页面脚本宿主**：`src/js/script.zig` 接进 `Page`（内联脚本 + 微任务抽干 + 滚动注入）。**C16 初始树同步**：litehtml 解析出的整棵树镜像进 JS 层（`fun_node_attrs_dump` 按 78 个名字白名单取**源 HTML 属性** + `__mirrorKids` 贴 `__p`）。**C17 真页面挂 React**：`zig build t7e-mount` PASS —— `#root` 来自 litehtml，`createRoot().render()` 后页高 114→181、画出 `Mounted React`，点击 → `setState` → `count 0` 变 `count 1`（React 合成事件委托在我们这套 DOM 上通了）。回归：`check` 全绿（`t7d` 34/34 + 各探针 PASS）、`t7c-page` 17/17。**下一步**：任意名属性（`data-*`）、镜像一致性、`setTimeout`/`rAF` 宿主、CSS 选择器转义、活体集合。目标 G1+G2 = 4,504 条断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268）。`docs/T7-E-WPT基线.md` |
 | T7-W | WPT 跑测器（判卷器）语义对齐 | 🚧 进行中。已修三处：`setup()` 同步执行回调、`async_test(fn)` 把 `t` 传进回调、`__finalize()` 把未结束用例记 timeout（防 tests 分母缩水）。`docs/TODO.md` §T7-W |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | ✅ 完成（2026-12-20）：**T7-F-A** DOM/事件层（`contentDocument`/`contentWindow`/12 个 `on*`/异步 `load`，`zig build t7e-iframe` A1–A22 PASS）；**T7-F-B** 子文档真上屏（`src/page/frames.zig`：同一 canvas 上第二份文档、画在父文档之后、裁剪 = 盒子 ∩ 内容区、命中翻译到子文档坐标，`zig build frames` B1–B9 PASS）。已知限制：不参与父页面层叠上下文、内容来自宿主回调（`net` 未接）、点击尚未穿透到 shell、嵌套 iframe 不扫。`docs/TODO.md` §T7-F |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml） | ✅ 完成，`onlyeuro`（Shopify，内联 CSS 后 871.7 KB）首屏 **≈441 ms**（建树 424 ms / 布局 13.2 ms / 绘制 3.8 ms），页高 5,765 px，522 条文字指令；删 CSS 后页高 30,499 px（**CSS 压缩 5.3×**，flex/grid 生效）。**纠正**：litehtml 其实支持 `var()`（最小样例像素精确）。真实短板是**宿主没加载图片**：适配层的 `load_image` / `get_image_size` / `draw_image` 三个回调都已转发（`src/platform/litehtml_adapter.cpp`），是 `src/page/host.zig` 的 `cbLoadImage` 只登记 URL 并直接 `return 0`，所以 `image_id` 恒 0。`docs/T7-SITE-真实站点体检.md` |
-| T10 | 时间仪表（六段分档 + JSON 基线） | 已完成：`zig build bench -Dfast`，基线（20 轮中位，commit `3474ac2`）s **36.5** / m 81.5 / l 261.1 / script 44.4 ms；`s` 抖动大（36.5–51.0），对外只报中位 + p95。`docs/PERF-口径.md` |
-| T10-B | 资源仪表（内存 / 分配 / CPU / 体积 + JSON 基线） | 已完成：`zig build bench-res -Dfast -Dalloc-perf=true`。实测每元素 **18.7 KB 存活 + 62.5 次分配**（四夹具线性拟合误差 <1%），单页固定成本仅 147 KB/文档；l 页 rss 34.2 MB、CPU 234 ms。`docs/PERF-资源.md` §11 |
+| T10 | 时间仪表（六段分档 + JSON 基线） | ✅ 完成：`zig build bench -Dfast`，基线（20 轮中位，commit `3474ac2`）s **36.5** / m 81.5 / l 261.1 / script 44.4 ms；`s` 抖动大（36.5–51.0），对外只报中位 + p95。`docs/PERF-口径.md` |
+| T10-B | 资源仪表（内存 / 分配 / CPU / 体积 + JSON 基线） | ✅ 完成：`zig build bench-res -Dfast -Dalloc-perf=true`。实测每元素 **18.7 KB 存活 + 62.5 次分配**（四夹具线性拟合误差 <1%），单页固定成本仅 147 KB/文档；l 页 rss 34.2 MB、CPU 234 ms。`docs/PERF-资源.md` §11 |
 | T15 | 外链 CSS（`<link rel=stylesheet>` + `@import` + 硬限） | ✅ 完成：`zig build css` PASS（相对/绝对 URL 解析、`@import` 递归、字节上限、失败不阻塞主文档）；钩子 `FUN_DBG_CSS` 打每次 `import_css` 的去向。`docs/TODO.md` §T15 |
 | T16 | 图片管线（内存解码 + 解码即缩放 + LRU + 宿主三个回调） | ✅ 完成：弃 WIC 内存流，改 `src/gfx/imgdec.zig` + `third_party/stb`（按 myzig 做法：内存解码、解码即缩放），`zig build images` 14/14 PASS；`src/page/images.zig` 做 LRU 纹理槽；宿主 `load_image`/`get_image_size`/`draw_image` 全接上，钩子 `FUN_DBG_IMG`。**T16-B**（大图解码代价进资源仪表）是工单，未开工 |
 
@@ -150,8 +161,8 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 1. **骨架**：`build.zig` + Win32 窗口 + D3D11 清屏渲染，跑通 Zig 调 D3D11。
 2. **文本**：DirectWrite 字形渲染 + 缓存，显示一行中文。
 3. **解析 + 布局**：litehtml（自带 gumbo 解析 HTML）→ 排版 → 经 `fun_host` 的 C 回调出绘制指令。**T7-A 已落地**：`zig build adapter` 出 `RESULT: OK`。不引 Lexbor——litehtml 的 gumbo 已经够用，多一个解析器只是多一份维护面。
-5. **脚本**：接入 QuickJS（`third_party/quickjs`），跑通简单 `<script>`。
-6. **导航**：WinHTTP 抓取 + 页面加载流程。
+4. **脚本**：接入 QuickJS（`third_party/quickjs`），跑通简单 `<script>`。
+5. **导航**：WinHTTP 抓取 + 页面加载流程。
 
 ## 外壳层（`src/shell/`）来源
 
