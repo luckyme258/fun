@@ -2459,3 +2459,49 @@ DOMImplementation 三个文件 389 条、processing-instruction-attributes 328 �
 2. `test_driver` / manual 交互用例（3 条，跑测器不支持）。
 3. `input type=number` 的「value 属性变了但值没变」时脏值语义（1 条，需要区分 dirty value 与 attribute）。
 4. 新暴露的 2988 条（CharacterData、DOMImplementation、Document 系列）—— 是下一批的原料，未排期。
+
+---
+
+## 31　分母排除（charset 一类）与噪声底
+
+### 31-1 结论先写
+
+- **新全量基线 = `wfull30`：files 407 / tests 8187 / pass 5835 / fail 2352 / script_err 28 = 71.27%**。
+- 旧基线 `wfull28`（8841 / 5853 / 66.20%）**作废**，因为它把 654 条「跑测器物理上给不出前提」的断言算进了分母。
+- **噪声底 = 0**：同一份代码、同一份清单，单进程连跑 10 遍，10 份 SUMMARY 一位不差（8841/5853/2988/28），用时 45.3–65.7s。
+- **挂死率 = 0/10**：这 10 遍没有一次复现 `ParentNode-querySelector-All.html` 挂死。它确实是偶发，不是必挂。
+
+### 31-2 为什么排掉这 2 个文件
+
+`dom/nodes/Document-characterSet-normalization-1.html` / `-2.html` 的写法是：
+
+```js
+iframe.src = "encoding.py?label=" + label;          // 由服务器按指定 charset 回文档
+assert_equals(iframe.contentDocument.characterSet, "windows-1252");
+```
+
+`encoding.py` 是 WPT 官方 Python HTTP 服务器的端点。本机跑测器**没有 HTTP 服务器**，iframe 只能拿到本地 404（按 UTF-8 解），所以 `characterSet` 恒为 `UTF-8`。
+
+这是**跑测器缺口**，不是渲染器缺口 —— 与「`characterSet` 写死 `'UTF-8'`」这件事无关：即使把 `src/net/encoding.zig` 那套判定链接进去，这两条用例也过不了，因为根本没有「一份用 windows-1252 编码、并声称自己是 windows-1252 的响应」这个东西。
+
+排除的精确影响（实测，不是估）：
+
+| | tests | pass | fail |
+| --- | --- | --- | --- |
+| 排除前（wfull28） | 8841 | 5853 | 2988 |
+| 排除后（wfull30） | 8187 | 5835 | 2352 |
+| 差 | −654 | −18 | −636 |
+
+**没有连带损失**：差的正好是两个文件自己的数字（315+339 tests / 18 pass / 297+339 fail）。
+
+### 31-3 排除清单规则（`test/wpt_skip.txt`）
+
+只允许排除「本机 + 无服务器 + 只有 `wpt_run.exe`」这个条件下物理上做不到的三类：
+
+1. 要服务器端点（`.py` / `.asis` / 动态响应头）
+2. 要真实计时器或真实网络时序（`step_timeout` 模拟不了的）
+3. 要 `test_driver` 这类浏览器外部驱动才能跑的 manual 用例
+
+**不许进清单**：命名空间、`DOMException` 名字、classList token 规则 —— 这些是实现缺口，写实现去。
+
+`run_full2.ps1` 会对 c1–c4 四块**都**过这张表（早先只过 c123，c4 漏过滤是坑），并打印 `=== SKIP n files ===` 自证。

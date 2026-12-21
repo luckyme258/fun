@@ -1,0 +1,19 @@
+# WPT 分母排除清单（每条必须写死原因，不许空口跳过）
+#
+# 格式：一行一个路径关键字（子串匹配）；`#` 开头为注释。
+# 只允许排除「跑测器给不出的前提」，不允许排除「我们实现错了」的用例。
+#
+# 判定标准：这条用例要的东西，在「本机 + 无 HTTP 服务器 + 只有 wpt_run.exe」这个条件里
+# 物理上不可能成立。三种情形可以进这里：
+#   1. 需要服务器端点（.py / .asis / 动态响应头）
+#   2. 需要真实计时器 / 真实网络时序（非 step_timeout 能模拟的）
+#   3. 需要 test_driver 这类「由浏览器外部的驱动来跑」的 manual 用例
+# 反例（不许进）：命名空间、DOMException 名字、classList token 规则 —— 这些是实现缺口。
+
+# --- 需要服务器按指定 charset 回文档 ---
+# 用例写法：iframe.src = "encoding.py?label=XXXX"，断言 contentDocument.characterSet
+# 等于该 label 的规范名。encoding.py 是 WPT 的 Python HTTP 服务器端点，本机没有服务器，
+# iframe 只能拿到 404（按 UTF-8 解），所以 characterSet 恒为 UTF-8。
+# 排除影响：-654 条断言（-636 fail / -18 pass），2026-12-21 记。
+Document-characterSet-normalization-1.html
+Document-characterSet-normalization-2.html
