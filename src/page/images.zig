@@ -33,8 +33,8 @@ pub const Caps = struct {
     max_images: u32 = 24,
     max_image_bytes: usize = 3 << 20,
     max_total_bytes: usize = 12 << 20,
-    timeout_ms: u32 = 4_000,
-    budget_ms: u32 = 6_000,
+    timeout_ms: u32 = 2_500,
+    budget_ms: u32 = 4_000,
     /// LRU 上限（按**上传纹理**的 BGRA 字节算，不是下载字节）
     cache_bytes: usize = 64 << 20,
     /// 纹理边长上限：解码时就按这个收边，省掉「大图解码再缩」的一整份内存

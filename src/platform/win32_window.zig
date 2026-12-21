@@ -301,6 +301,8 @@ pub const Event = union(enum) {
     char: u32,
     paste: []const u8,
     timer: usize,
+    /// 鼠标移动（客户区坐标）。悬停高亮/手型光标靠它
+    mousemove: struct { x: i32, y: i32 },
     /// 滚轮：一格 = 120，正数往上滚（跟 Win32 一致）
     wheel: i32,
     /// 后台下载回来了（true = 抓到内容，false = 失败）。结果本身在调用方自己的全局里。
@@ -371,6 +373,12 @@ fn wndProc(h: ?HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isize {
             if (wp == 0xFFFF) return 1; // 被问"支持 UNICHAR 吗"，答支持
             char_count += 1;
             handler(ctx, .{ .char = @intCast(wp & 0x1F_FFFF) });
+            return 0;
+        },
+        WM_MOUSEMOVE => {
+            const x: i32 = @intCast(@as(u16, @truncate(@as(usize, @bitCast(lp)))));
+            const y: i32 = @intCast(@as(u16, @truncate(@as(usize, @bitCast(lp)) >> 16)));
+            handler(ctx, .{ .mousemove = .{ .x = x, .y = y } });
             return 0;
         },
         WM_MOUSEWHEEL => {

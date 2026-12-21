@@ -200,7 +200,7 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
     const s: *State = @ptrCast(@alignCast(ctx));
     switch (ev) {
         // 滚轮/载入完成是外壳层后加的（地址栏与滚动用），这个探针不关心，兜底跳过
-        .wheel, .loaded => {},
+        .wheel, .loaded, .mousemove => {},
         .paint => paintOnce(s),
         .size => |z| {
             if (s.r) |rr| {

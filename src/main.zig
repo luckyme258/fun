@@ -83,6 +83,96 @@ fn shotPath(buf: []u8) []const u8 {
 
 extern "kernel32" fn GetCommandLineW() callconv(.winapi) [*:0]const u16;
 
+/// 命令行解析：`fun.exe [--log <path>] [url]`
+///   --log <path>  把 stderr（所有 [load]/[page]/[jsnav] 日志）落到文件，桌面双击/跨会话启动也能查
+///   url           要打开的地址（不带就空窗口）
+const Args = struct { url: [1024]u8 = undefined, url_len: usize = 0, log: [512]u8 = undefined, log_len: usize = 0 };
+
+fn parseArgs() Args {
+    var out = Args{};
+    const wide = std.mem.span(GetCommandLineW());
+    // 切词：最多 8 个，每个自己一份 buf（地址/路径都在里面）
+    var toks: [8][1024]u8 = undefined;
+    var lens: [8]usize = undefined;
+    var ntok: usize = 0;
+
+    var i: usize = 0;
+    // 跳过程序名
+    if (wide.len > 0 and wide[0] == '"') {
+        i = 1;
+        while (i < wide.len and wide[i] != '"') i += 1;
+        i += 1;
+    } else {
+        while (i < wide.len and wide[i] != ' ') i += 1;
+    }
+    while (i < wide.len and ntok < toks.len) {
+        while (i < wide.len and wide[i] == ' ') i += 1;
+        if (i >= wide.len) break;
+        var w: []const u16 = undefined;
+        if (wide[i] == '"') {
+            i += 1;
+            const s0 = i;
+            while (i < wide.len and wide[i] != '"') i += 1;
+            w = wide[s0..i];
+            if (i < wide.len) i += 1;
+        } else {
+            const s0 = i;
+            while (i < wide.len and wide[i] != ' ') i += 1;
+            w = wide[s0..i];
+        }
+        const t = utf16ToUtf8(&toks[ntok], w);
+        lens[ntok] = t.len;
+        ntok += 1;
+    }
+
+    var k: usize = 0;
+    while (k < ntok) : (k += 1) {
+        const t = toks[k][0..lens[k]];
+        if (std.mem.eql(u8, t, "--log")) {
+            if (k + 1 < ntok) {
+                k += 1;
+                @memcpy(out.log[0..lens[k]], toks[k][0..lens[k]]);
+                out.log_len = lens[k];
+            }
+            continue;
+        }
+        if (out.url_len == 0 and !std.mem.startsWith(u8, t, "--")) {
+            @memcpy(out.url[0..lens[k]], toks[k][0..lens[k]]);
+            out.url_len = lens[k];
+        }
+    }
+    return out;
+}
+
+extern "kernel32" fn CreateFileW(
+    name: [*:0]const u16,
+    access: u32,
+    share: u32,
+    sa: ?*anyopaque,
+    disposition: u32,
+    flags: u32,
+    tmpl: ?*anyopaque,
+) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn SetStdHandle(which: u32, h: ?*anyopaque) callconv(.winapi) c_int;
+
+/// 把 stderr 接到文件：之后所有 std.debug.print 都落盘（桌面启动没有控制台也能查）
+fn initLog(path: []const u8) void {
+    if (path.len == 0) return;
+    var wbuf: [1024]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(wbuf[0 .. wbuf.len - 1], path) catch return;
+    wbuf[n] = 0;
+    const h = CreateFileW(
+        @ptrCast(&wbuf),
+        0x4000_0000, // GENERIC_WRITE
+        3, // FILE_SHARE_READ | FILE_SHARE_WRITE
+        null,
+        2, // CREATE_ALWAYS
+        0x80, // FILE_ATTRIBUTE_NORMAL
+        null,
+    ) orelse return;
+    _ = SetStdHandle(@bitCast(@as(i32, -12)), h); // STD_ERROR_HANDLE
+}
+
 /// 命令行第一个参数（跳过 exe 路径），当成要打开的 URL；没有就空串。
 /// 支持带引号/不带引号，非 ASCII 直接按 UTF-8 交回（地址栏入口本来就会做补全）。
 fn argUrl(buf: []u8) []const u8 {
@@ -231,7 +321,9 @@ const Job = struct { hwnd: win32.HWND, url: []u8 };
 
 fn worker(j: Job) void {
     const alloc = std.heap.page_allocator;
+    const t_fetch = nowMs();
     const res = fetchPage(alloc, j.url);
+    std.debug.print("[perf] 抓取 {d} ms status={d} bytes={d}\n", .{ nowMs() - t_fetch, res.status, res.html.len });
     alloc.free(j.url);
 
     lockMu();
@@ -253,6 +345,9 @@ fn startLoad(alloc: std.mem.Allocator, s: *State, url: []const u8) void {
     const copy = alloc.dupe(u8, url) catch return;
     g_busy = true;
     s.loading = true;
+    s.load_t0 = nowMs();
+    s.progress = 0.08;
+    s.progress_done_at = 0;
     s.hist_open = false;
     s.chrome_dirty = true;
     s.content_dirty = true;
@@ -284,6 +379,18 @@ const State = struct {
     loading: bool = false,
     /// 历史下拉是否展开
     hist_open: bool = false,
+    /// 悬停中的链接矩形（视口坐标 x/y/w/h）；null = 没悬停
+    hover: ?[4]f32 = null,
+    /// 点击反馈：落点 + 起始毫秒（0 = 无）
+    flash_x: f32 = 0,
+    flash_y: f32 = 0,
+    flash_t0: i64 = 0,
+    /// 首屏已经上屏、这页的脚本还没跑（主循环空闲时补上）
+    script_pending: bool = false,
+    /// 加载进度 0..1：按经过时间推进（不是假的阶段计数），完成后收起
+    progress: f32 = 0,
+    load_t0: i64 = 0,
+    progress_done_at: i64 = 0,
     mode: enum { dxgi, gdi } = .gdi,
 };
 
@@ -449,9 +556,10 @@ fn paintChrome(s: *State) void {
     paintButton(s, histRect(), "\u{2261}", true, null);
     paintButton(s, dlRect(), "\u{2193}", true, null);
 
-    if (s.loading) {
+    if (s.loading or s.progress_done_at != 0) {
         const bar = addressRect();
-        s.list.fillRect(bar.x, @floatFromInt(toolbar_h - 2), bar.w, 2, accent) catch {};
+        const w = @max(3.0, bar.w * s.progress);
+        s.list.fillRect(bar.x, @floatFromInt(toolbar_h - 2), w, 3, accent) catch {};
     }
     if (s.hist_open) paintHistoryPanel(s);
 }
@@ -465,11 +573,14 @@ fn paintContent(s: *State) void {
         if (p.maxScroll() <= 0) {
             const lh = s.small.face.lineHeight();
             var by = cr.y + 28 + s.small.face.ascent();
-            _ = s.small.appendRun(s.list, s.r.ctx, "这页没有可渲染的内容", cr.x + 24, by, ink_on) catch {};
+            _ = s.small.appendRun(s.list, s.r.ctx, "这一页没有可显示的内容", cr.x + 24, by, ink_on) catch {};
             by += lh * 1.6;
-            _ = s.small.appendRun(s.list, s.r.ctx, "多半是整页由 JavaScript 现算，fun 目前只跑内联脚本", cr.x + 24, by, ink_off) catch {};
+            _ = s.small.appendRun(s.list, s.r.ctx, "常见原因：整页靠脚本现算、网站返回了验证页、或这页要登录才能看", cr.x + 24, by, ink_off) catch {};
+            by += lh * 1.5;
+            _ = s.small.appendRun(s.list, s.r.ctx, "按 F5 重试；地址不对就 Ctrl+L 重输，或把这个标题丢进必应搜", cr.x + 24, by, ink_off) catch {};
         }
     }
+    paintHoverFlash(s);
 }
 
 /// 图集 SRV 是懒建的（第一次 flush 才有），所以每帧提交前补挂；挂上就不再动。
@@ -542,10 +653,116 @@ fn updateTitle(s: *State) void {
     }
 }
 
+// ---------------------------------------------------------------- 可用性反馈
+// 老机器上「点了没反应」比「慢」更劝退：进度条、hover 高亮 + 手型、点击亮一下，都要有。
+
+const k32 = struct {
+    extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+};
+
+fn nowMs() i64 {
+    return @intCast(k32.GetTickCount64());
+}
+
+const user32c = struct {
+    extern "user32" fn LoadCursorW(inst: ?*anyopaque, name: usize) callconv(.winapi) ?*anyopaque;
+    extern "user32" fn SetCursor(cur: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+};
+const IDC_ARROW: usize = 32512;
+const IDC_HAND: usize = 32649;
+var g_cur_arrow: ?*anyopaque = null;
+var g_cur_hand: ?*anyopaque = null;
+
+fn setHandCursor(on: bool) void {
+    if (on) {
+        if (g_cur_hand == null) g_cur_hand = user32c.LoadCursorW(null, IDC_HAND);
+        _ = user32c.SetCursor(g_cur_hand);
+    } else {
+        if (g_cur_arrow == null) g_cur_arrow = user32c.LoadCursorW(null, IDC_ARROW);
+        _ = user32c.SetCursor(g_cur_arrow);
+    }
+}
+
+/// 这一点落在链接上吗？是则给出链接的盒子（视口坐标），只说「能点」，不拼地址、不打日志。
+fn linkRectAt(s: *State, sx: f32, sy: f32) ?[4]f32 {
+    const p = s.nav.current() orelse return null;
+    const x: i32 = @intFromFloat(sx);
+    const y: i32 = @as(i32, @intFromFloat(sy)) - p.content_top + p.scroll_y;
+    if (x < 0 or y < 0) return null;
+    var node = page.zf.fun_doc_hit_test(p.doc, x, y);
+    var depth: usize = 0;
+    while (node != 0 and depth < 64) : (depth += 1) {
+        var tag: [16]u8 = undefined;
+        const tn = page.zf.fun_node_tag(p.doc, node, &tag, tag.len);
+        if (tn > 0 and std.ascii.eqlIgnoreCase(tag[0..@intCast(tn)], "a")) {
+            var hb: [256]u8 = undefined;
+            if (page.zf.fun_node_get_attr(p.doc, node, "href", &hb, hb.len) <= 0) return null;
+            var xywh: [4]i32 = undefined;
+            if (page.zf.fun_node_placement(p.doc, node, @ptrCast(&xywh[0])) == 0) return null;
+            const bx: f32 = @floatFromInt(xywh[0]);
+            const by: f32 = @floatFromInt(xywh[1] - p.scroll_y + p.content_top);
+            return .{ bx, by, @floatFromInt(xywh[2]), @floatFromInt(xywh[3]) };
+        }
+        node = page.zf.fun_node_parent(p.doc, node);
+    }
+    return null;
+}
+
+const hover_bg = drawlist.Color{ .r = 0x4A, .g = 0x8C, .b = 0xD8, .a = 0x2E };
+const flash_fg = drawlist.Color{ .r = 0x4A, .g = 0x8C, .b = 0xD8, .a = 0xFF };
+
+fn paintHoverFlash(s: *State) void {
+    const cr = contentRect();
+    if (s.hover) |r| {
+        const x = @max(r[0], cr.x);
+        const y = @max(r[1], cr.y);
+        const x2 = @min(r[0] + r[2], cr.x + cr.w);
+        const y2 = @min(r[1] + r[3], cr.y + cr.h);
+        if (x2 > x and y2 > y) s.list.fillRect(x, y, x2 - x, y2 - y, hover_bg) catch {};
+    }
+    if (s.flash_t0 != 0) {
+        const t: f32 = @min(1.0, @as(f32, @floatFromInt(nowMs() - s.flash_t0)) / 170.0);
+        const rad = 8.0 + 10.0 * t;
+        const a: u8 = @intFromFloat(@max(0.0, 200.0 * (1.0 - t)));
+        if (a > 0) {
+            const c = drawlist.Color{ .r = flash_fg.r, .g = flash_fg.g, .b = flash_fg.b, .a = a };
+            s.list.fillRoundRect(s.flash_x - rad, s.flash_y - rad, rad * 2, rad * 2, rad, c) catch {};
+        }
+    }
+}
+
+/// 每帧推进：加载中把进度条推着走，点完 170ms 收起亮斑
+fn tickProgress(s: *State) void {
+    const t = nowMs();
+    if (s.loading) {
+        const el: f32 = @floatFromInt(@max(0, t - s.load_t0));
+        s.progress = @min(0.9, 0.08 + el / 1400.0 * 0.82);
+        s.chrome_dirty = true;
+    } else if (s.progress_done_at != 0) {
+        if (t >= s.progress_done_at) {
+            s.progress = 0;
+            s.progress_done_at = 0;
+        }
+        s.chrome_dirty = true;
+    }
+    if (s.flash_t0 != 0) {
+        if (t - s.flash_t0 >= 170) s.flash_t0 = 0;
+        s.content_dirty = true;
+    }
+}
+
+/// 这一页真的完事了（脚本也跑完了）：进度条补满再收
+fn loadFinished(s: *State) void {
+    s.loading = false;
+    s.progress = 1.0;
+    s.progress_done_at = nowMs() + 240;
+    s.chrome_dirty = true;
+}
+
 fn afterNavigate(s: *State) void {
     if (s.nav.current()) |p| {
         p.scroll_y = 0;
-        std.debug.print("[page] 可滚高度={d} 宽={d} 内容顶={d} 脚本={d}/{d}跳{d} 超时={} 脚本字节={d}\n", .{ p.maxScroll(), p.width, p.content_top, p.scripts_ran, p.scripts_external, p.scripts_skipped, p.script.timed_out, p.script_budget.bytes });
+        std.debug.print("[page] 可滚高度={d} 宽={d} 内容顶={d}\n", .{ p.maxScroll(), p.width, p.content_top });
     }
     shell.history.record(currentUrl(s), s.host.captionText());
     syncAddress(s);
@@ -578,7 +795,6 @@ fn onLoaded(s: *State, ok: bool) void {
     g_done = null;
     g_mu.unlock();
     g_busy = false;
-    s.loading = false;
     s.chrome_dirty = true;
 
     const p = item orelse return;
@@ -591,6 +807,21 @@ fn onLoaded(s: *State, ok: bool) void {
         alloc.destroy(p);
     }
 
+    // 4xx/5xx：抓取本身成功，但这就是一页「拒绝/故障」的错误页，照实说
+    if (p.status >= 400) {
+        var why_buf: [160]u8 = undefined;
+        const why = std.fmt.bufPrint(&why_buf, "网站拒绝了这次请求（HTTP {d}）", .{p.status}) catch "网站拒绝了这次请求";
+        const html = errorHtml(alloc, p.url, why) orelse return;
+        var fake = Load{ .url = p.url, .html = html, .ok = true, .why = &.{}, .status = 0 };
+        g_pre = &fake;
+        defer g_pre = null;
+        s.nav.go(p.url) catch {};
+        alloc.free(html);
+        afterNavigate(s);
+        loadFinished(s);
+        return;
+    }
+
     if (!ok or !p.ok) {
         const html = errorHtml(alloc, p.url, p.why) orelse return;
         var fake = Load{ .url = p.url, .html = html, .ok = true, .why = &.{}, .status = 0 };
@@ -599,16 +830,28 @@ fn onLoaded(s: *State, ok: bool) void {
         s.nav.go(p.url) catch {};
         alloc.free(html);
         afterNavigate(s);
+        loadFinished(s);
         return;
     }
 
     g_pre = p;
     defer g_pre = null;
+    const t_open = nowMs();
     s.nav.go(p.url) catch |e| {
         std.debug.print("[app] 解析失败 {s}：{s}\n", .{ p.url, @errorName(e) });
         return;
     };
+    std.debug.print("[perf] 解析排版 {d} ms\n", .{nowMs() - t_open});
     afterNavigate(s);
+    if (s.nav.current()) |pg| {
+        if (pg.scripts_done) {
+            loadFinished(s);
+        } else {
+            s.script_pending = true; // 首屏已经画得出来，脚本等主循环空闲时跑
+        }
+    } else {
+        loadFinished(s);
+    }
 }
 
 /// JS 侧发起的跳转：脚本不自己发网络请求，只把地址丢进待导航队列，这里接走。
@@ -805,7 +1048,26 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
                 if (dy != 0 and p.scrollBy(dy)) s.content_dirty = true;
             }
         },
-        .lbutton => |pt| onClick(s, @floatFromInt(pt.x), @floatFromInt(pt.y)),
+        .lbutton => |pt| {
+            const x: f32 = @floatFromInt(pt.x);
+            const y: f32 = @floatFromInt(pt.y);
+            // 按下先亮一下：不管点没点中东西，都要有反馈
+            s.flash_x = x;
+            s.flash_y = y;
+            s.flash_t0 = nowMs();
+            s.content_dirty = true;
+            onClick(s, x, y);
+        },
+        .mousemove => |m| {
+            const x: f32 = @floatFromInt(m.x);
+            const y: f32 = @floatFromInt(m.y);
+            const r = if (y >= @as(f32, @floatFromInt(toolbar_h))) linkRectAt(s, x, y) else null;
+            const changed = (r == null) != (s.hover == null) or
+                (r != null and s.hover != null and (r.?[0] != s.hover.?[0] or r.?[1] != s.hover.?[1]));
+            s.hover = r;
+            setHandCursor(r != null);
+            if (changed) s.content_dirty = true;
+        },
         .key => |vk| handleKey(s, vk),
         .char => |cp| {
             if (s.addr.editing) {
@@ -882,6 +1144,21 @@ fn widen(buf: []u16, s: []const u8) [*:0]const u16 {
 }
 
 /// 配置目录：`%LOCALAPPDATA%\fun`（历史/收藏都落在这里）
+/// 配置目录不存在就建（只建一层：LOCALAPPDATA 一定在，缺的是它下面的 fun）
+fn ensureDir(path: []const u8) void {
+    if (path.len == 0 or path.len > 500) return;
+    const K = struct {
+        extern "kernel32" fn CreateDirectoryA(p: [*:0]const u8, sa: ?*anyopaque) callconv(.winapi) i32;
+        extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+    };
+    var z: [520]u8 = undefined;
+    @memcpy(z[0..path.len], path);
+    z[path.len] = 0;
+    _ = K.CreateDirectoryA(@ptrCast(&z[0]), null);
+    const err = K.GetLastError();
+    if (err != 0 and err != 183) std.debug.print("[app] 建配置目录失败（{s}）错误码 {d}\n", .{ path, err });
+}
+
 fn profileDir(buf: []u8) []const u8 {
     const S = struct {
         extern "kernel32" fn GetEnvironmentVariableA(name: [*:0]const u8, b: [*]u8, n: u32) callconv(.winapi) u32;
@@ -896,8 +1173,13 @@ fn profileDir(buf: []u8) []const u8 {
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
 
+    // 参数最先解析：--log 要在任何 print 之前把 stderr 接到文件
+    const cli = parseArgs();
+    initLog(cli.log[0..cli.log_len]);
+
     var prof: [512]u8 = undefined;
     const pdir = profileDir(&prof);
+    ensureDir(pdir);
     shell.history.init(pdir);
     shell.bookmarks.init(pdir);
 
@@ -940,6 +1222,8 @@ pub fn main() !void {
     defer host.deinit();
     host.setViewport(@as(i32, @intCast(canvas_w)), @as(i32, @intCast(canvas_h)) - toolbar_h);
     host.content_top = toolbar_h;
+    // GUI：建页面时只解析+排版，脚本等首帧上屏之后在主循环里跑（先让你看到内容）
+    host.defer_scripts = true;
     host.bind();
 
     var nav = page.Nav.init(alloc, &host, &resolver);
@@ -1032,25 +1316,35 @@ pub fn main() !void {
         return;
     }
 
-    // 命令行带 URL：`fun.exe https://...` 直接打开（桌面快捷方式/自测都方便）
-    {
-        var arg_buf: [1024]u8 = undefined;
-        const arg = argUrl(&arg_buf);
-        if (arg.len > 0) startLoad(alloc, &st, arg);
-    }
+    // 命令行带 URL：`fun.exe [--log x.log] https://...` 直接打开
+    if (cli.url_len > 0) startLoad(alloc, &st, cli.url[0..cli.url_len]);
 
     while (win.pump()) {
         // JS 侧跳转随时可能来（location.href / replace / 定时器里改地址），每帧查一次
         pollScriptNav(&st);
+        tickProgress(&st);
         if (st.content_dirty and st.chrome_dirty) {
             paintFull(&st);
         } else if (st.content_dirty) {
             paintContentOnly(&st);
         } else if (st.chrome_dirty) {
             paintChromeOnly(&st);
+        } else if (st.script_pending) {
+            // 首屏已经在了，才轮到脚本：这是「先给你看内容，再让它活起来」
+            st.script_pending = false;
+            if (st.nav.current()) |pg| {
+                const t_js = nowMs();
+                pg.runScripts(null);
+                std.debug.print("[perf] 脚本 {d} ms 段数={d}/{d}跳{d} 超时={} 字节={d} 可滚高度={d}\n", .{
+                    nowMs() - t_js, pg.scripts_ran, pg.scripts_external, pg.scripts_skipped, pg.script.timed_out, pg.script_budget.bytes, pg.maxScroll(),
+                });
+                st.content_dirty = true;
+                st.chrome_dirty = true;
+            }
+            loadFinished(&st);
         }
         // 没事就小睡：不空转烧 CPU（这是老机器，空转很贵）
-        if (!st.content_dirty and !st.chrome_dirty) sleepMs(8);
+        if (!st.content_dirty and !st.chrome_dirty and !st.script_pending) sleepMs(8);
     }
 
     shell.history.flush();

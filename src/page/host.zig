@@ -109,6 +109,8 @@ pub const Host = struct {
     stats: Stats = .{},
     viewport_w: i32 = 800,
     viewport_h: i32 = 600,
+    /// GUI 路径：建页面时只解析+排版，脚本留给主循环在首帧上屏之后跑
+    defer_scripts: bool = false,
     /// 内容区顶边（工具栏高度）。新建的页面照这个把内容往下推。
     /// 内容区顶边（工具栏高度）。新建的页面照这个把内容往下推。
     content_top: i32 = 0,
@@ -577,7 +579,22 @@ fn cbBorders(user: ?*anyopaque, b: [*c]const zf.fun_borders, draw_pos: zf.fun_re
         self.list.fillRect(x + w - edge[1].width, y, edge[1].width, h, Host.colorOf(edge[1].color)) catch {};
 }
 
+/// 诊断用：FUN_NOIMG=1 让图片管线整体短路（量「图片同步抓」在 parse 里占多少）
+var g_img_off: i8 = -1;
+fn imgOff() bool {
+    if (g_img_off < 0) {
+        const K = struct {
+            extern "kernel32" fn GetEnvironmentVariableA(name: [*:0]const u8, buf: [*]u8, n: u32) callconv(.winapi) u32;
+        };
+        var b: [8]u8 = undefined;
+        const n = K.GetEnvironmentVariableA("FUN_NOIMG", &b, b.len);
+        g_img_off = if (n > 0 and b[0] != '0') 1 else 0;
+    }
+    return g_img_off == 1;
+}
+
 fn cbLoadImage(user: ?*anyopaque, src: [*c]const u8, base: [*c]const u8, redraw: i32) callconv(.c) usize {
+    if (imgOff()) return 0; // 诊断：FUN_NOIMG=1 时一张图都不抓
     const self = cast(user);
     self.stats.images_seen += 1;
     // 这一版是**同步**加载：回调返回时图已经解好、纹理已建，

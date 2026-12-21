@@ -41,6 +41,10 @@ pub const Page = struct {
     scripts_ran: u32 = 0,
     scripts_external: u32 = 0,
     scripts_skipped: u32 = 0,
+    /// 还没跑脚本的 HTML（GUI 走「先出首屏」时留的底料）。跑完就放掉
+    pending_html: ?[]u8 = null,
+    /// 这一页的脚本是否已经跑过
+    scripts_done: bool = false,
 
     /// iframe 子文档（T7-F-B）：同一 canvas 上的第二份/第 N 份文档，画在父文档之后、裁到各自盒子里。
     /// 内容来源由宿主给（`Host.frame_source`）；没给就一个都不挂。
@@ -65,6 +69,22 @@ pub const Page = struct {
 
     /// 同 `open`，但把四段耗时写进 `out`。两条路径共用同一段实现，避免计量版和产品版跑出两种行为。
     pub fn openTimed(
+        host: *host_mod.Host,
+        url: []const u8,
+        html: []const u8,
+        width: i32,
+        height: i32,
+        out: *PhaseNs,
+    ) !Page {
+        var p = try openShell(host, url, html, width, height, out);
+        // 探针/bench 要一次到位；GUI 传 defer_scripts=true，脚本等首屏画出去再跑
+        if (!host.defer_scripts) p.runScripts(out);
+        return p;
+    }
+
+    /// 只做「建画布 + 建树 + 首次排版」，脚本先留着。
+    /// GUI 走这条路：先把首屏画出去，脚本等用户看到内容之后再跑（否则白屏三五秒）。
+    pub fn openShell(
         host: *host_mod.Host,
         url: []const u8,
         html: []const u8,
@@ -106,37 +126,49 @@ pub const Page = struct {
             .layout_gen = zf.fun_doc_layout_generation(doc),
             .renders = 1,
         };
-        // 页面脚本：真站点全靠它，探针也走这条路径，不另开一条假路。
-        const t_script = gfx.nowNs();
-        // prelude 要靠文档地址给 location.href 初值，必须在 init 之前塞进去
-        script_mod.setDocUrl(url);
-        p.script = script_mod.Script.init(doc);
-        p.script_budget.reset();
-        var lctx = LoaderCtx{
-            .alloc = alloc,
-            .budget = &p.script_budget,
-            .doc_url = url,
-        };
-        p.scripts_ran = p.script.runAll(html, .{
-            .ctx = &lctx,
-            .load = &loadExternal,
-            .free = &freeExternal,
-        });
-        p.scripts_external = p.script.external;
-        p.scripts_skipped = p.script.skipped;
-        out.script += gfx.nowNs() - t_script;
-        // 脚本改的 DOM 必须重排一次才上屏：以前少了这一步，内联脚本等于白跑
-        if (p.scripts_ran > 0) p.rerender();
-        p.script.setScroll(0, p.scroll_y);
-
-        // T7-F-B：子文档挂载。source 为空就是空表，一行都不画（默认行为不变）。
+        // 子文档表先挂上（脚本改完 DOM 之后才 scan），这样 close() 任何时刻都安全
         p.frames = frames_mod.Frames.init(alloc, canvas);
         p.frames.source = host.frame_source;
         p.frames.source_ctx = host.frame_ctx;
         p.frames.clip_sink = &hostClipSink;
         p.frames.clip_ctx = host;
-        _ = p.frames.scan(doc);
+        // 脚本要用的 HTML 得留一份：调用方的缓冲在 onLoaded 里就被放掉了
+        p.pending_html = try alloc.dupe(u8, html);
         return p;
+    }
+
+    /// 跑这一页的脚本 → 重排 → 重挂 iframe。`out` 可为 null（GUI 路径不计量）。
+    pub fn runScripts(self: *Page, out: ?*PhaseNs) void {
+        const html = self.pending_html orelse return;
+        const alloc = self.host.alloc;
+        defer {
+            alloc.free(html);
+            self.pending_html = null;
+        }
+        const t_script = gfx.nowNs();
+        // prelude 要靠文档地址给 location.href 初值，必须在 init 之前塞进去
+        script_mod.setDocUrl(self.url);
+        self.script = script_mod.Script.init(self.doc);
+        self.script_budget.reset();
+        var lctx = LoaderCtx{
+            .alloc = alloc,
+            .budget = &self.script_budget,
+            .doc_url = self.url,
+        };
+        self.scripts_ran = self.script.runAll(html, .{
+            .ctx = &lctx,
+            .load = &loadExternal,
+            .free = &freeExternal,
+        });
+        self.scripts_external = self.script.external;
+        self.scripts_skipped = self.script.skipped;
+        if (out) |o| o.script += gfx.nowNs() - t_script;
+
+        // 脚本改的 DOM 必须重排一次才上屏：以前少了这一步，内联脚本等于白跑
+        if (self.scripts_ran > 0) self.rerender();
+        self.script.setScroll(0, self.scroll_y);
+        _ = self.frames.scan(self.doc);
+        self.scripts_done = true;
     }
 
     /// 在页面上下文里跑一段脚本（探针 / 调试入口）。失败时错因在 script.lastError()。
@@ -145,6 +177,8 @@ pub const Page = struct {
     }
 
     pub fn close(self: *Page) void {
+        if (self.pending_html) |h| self.host.alloc.free(h);
+        self.pending_html = null;
         self.frames.deinit();
         self.script.deinit();
         zf.fun_doc_destroy(self.doc);

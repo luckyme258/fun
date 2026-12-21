@@ -136,8 +136,14 @@ pub fn load(
     const t0 = b.clock();
     if (b.overBudget(t0)) return skipWith(b, .over_budget);
 
+    // 单次超时不能超过「预算还剩多少」：以前固定 5 秒，12 个脚本串行就能把主线程冻一分钟。
+    // 现在最坏也就是把这点预算烧完，然后剩下的脚本一律跳过。
+    const used: u32 = @intCast(@max(0, t0 - b.started_ms));
+    const left: u32 = b.caps.budget_ms -| used;
+    const tmo: u32 = @min(b.caps.timeout_ms, @max(300, left));
+
     var resp = http.fetch(alloc, abs, .{
-        .timeout_ms = b.caps.timeout_ms,
+        .timeout_ms = tmo,
         .max_bytes = b.caps.max_script_bytes,
     }) catch |e| {
         return skipWith(b, if (e == error.BodyTooLarge) .script_too_big else .fetch_failed);
