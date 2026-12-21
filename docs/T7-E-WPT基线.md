@@ -1719,3 +1719,55 @@ impl=yes || doctype nt=10 canHost=false kids=0 || createDocument nt=9 kids=[1] f
 3. `frames` 未定义贡献 `Node-removeChild` 的 9 条，**不是 Q2 收益**，已移入不做清单。
 
 **Q2 口径修正：38 → 26~28**（去掉 9 条 `frames`，其余 3 条为 doctype 相对顺序，依赖第 1 项）。
+
+## 25-13 第十六轮：`T7-W-Q2a/Q2b` + 全量并行（2026-12-21）
+
+### 25-13-1 Q2a：`createHTMLDocument` / `createDocument` 真建 doctype
+
+探针（`C:\Windows\TEMP\probe_pre.html`）先出数：`createHTMLDocument` 的 `kids=[1]` ——
+doctype 只挂在 `doc.doctype` 字段上，**没进 `children`**，所以 WPT 第一步对账
+`doc.childNodes == [comment, doctype]` 就 length 不符，后面所有 doctype 唯一性/顺序校验全部形同虚设。
+
+改法：`createDocument` 在有 qname 时把 doctype `unshift` 进 `children`、无 qname 时 `push`；
+`createHTMLDocument` 建完 doctype 立刻 `unshift` 并置 `parentNode`。改后探针 `kids=[10,1]`。
+
+全量 `wfull14` **3876/4350 = 89.10%**，DOWN 0，UP 7 文件 **+22**：
+`Node-insertBefore` 27→35、`Node-replaceChild` 14→20、`ParentNode-append` 22→24、
+`ParentNode-prepend` 20→22、`Node-cloneNode-document-with-doctype` 0→2、
+`Document-importNode` 5→6、`ParentNode-replaceChildren` 26→27。
+
+### 25-13-2 Q2b：检查顺序 + WebIDL 口径
+
+- `replaceChild` 原来自己先查 `old.parentNode !== this`，跑在 `ensurePreInsertionValidity` **之前**，
+  5 条「Should check … before checking …」全部报 `threw NotFoundError expected HierarchyRequestError`。
+  删掉这行，交给 ensure（parent 类型 → 祖先 → NotFound，顺序本来就在里面）。
+- `insertBefore` 第二参按 WebIDL 是 `Node?`：非 Node 抛 `TypeError`，不再落到 `NotFoundError`。
+
+全量 `wfull15` **3880/4350 = 89.20%**，DOWN 0，`Node-replaceChild` 20→24。
+
+### 25-13-3 跑测与编译解耦（本轮基础设施，收益最大）
+
+两个改动：
+
+1. `tools/wpt_run.zig` 支持 `FUN_WPT_LIST` **覆盖**清单路径 —— 之前清单是编译期常量
+   （`-Dwpt-list=`），每换一份清单就要重编一次，等于把"跑测"死死绑在"编译"上。
+2. 用 `zig build wpt` 把 exe 装到 `zig-out/bin/wpt_run.exe`（`wpt-run` 那个 step 只 build+run，不 install）。
+
+结果：**0 次编译跑任意清单**（7 文件 3 秒）。再配 `C:\Windows\TEMP\run_full2.ps1`：把四块切成
+`c4` 与 `c1+c2+c3` 两段**并行**（PS 5.1 没有 `Start-Process -Environment`，用每个块一个小 `.cmd` 把 env 钉死），
+全量 **12 分钟 → 168.8 秒**，总数与串行完全一致（2559+1295=3854）。
+
+配套自写对账 `C:\Windows\TEMP\recon2.py`（原 `recon.ps1` 输出乱码，且读新日志会 0 文件）。
+
+**踩坑**：`Start-Process -RedirectStandardOutput` 对 Zig 的 `std.debug.print` 不生效（走的是另一个句柄），
+子进程输出直接进了父进程控制台 → 每块日志空、父日志交错。修法：在每块的 `.cmd` 里 `> log 2>&1`。
+
+### 25-13-4 当前口径
+
+| 轮次 | 通过/总 | 率 | 增量 |
+|---|---|---|---|
+| `wfull12` | 3854/4350 | 88.60% | Q1/Q1b/Q4/Q11 |
+| `wfull14` | 3876/4350 | 89.10% | Q2a +22 |
+| `wfull15` | **3880/4350** | **89.20%** | Q2b +4 |
+
+距 90%（3915）还差 **35 条**。批次周期已降到：编译 ~60 s + 抽样 3 s + 并行全量 ~170 s + 对账/提交 ~60 s ≈ **5 分钟**。

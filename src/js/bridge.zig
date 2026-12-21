@@ -787,6 +787,9 @@ pub const Prelude =
     \\  };
     \\  Node.prototype.insertBefore = function(n, ref){
     \\    if (ref === undefined) ref = null;
+    \\    if (ref !== null && (typeof ref !== 'object' || ref.nodeType === undefined)) {
+    \\      throw new TypeError('insertBefore: second argument is not a Node');
+    \\    }
     \\    ensurePreInsertionValidity(this, n, ref);
     \\    if (ref === null) return this.appendChild(n);
     \\    if (n.nodeType === 11) {
@@ -1444,7 +1447,9 @@ pub const Prelude =
     \\  };
     \\  Node.prototype.replaceChild = function(n, old){
     \\    if (n === null || n === undefined || old === null || old === undefined) throw new TypeError('replaceChild: node is required');
-    \\    if (old.parentNode !== this) domError('the node to replace is not a child of this node', 'NOT_FOUND_ERR');
+    \\    // Q2b：顺序照规范 —— parent 类型 → node 是 parent 祖先 → child 是不是 parent 的孩子。
+    \\    // 这条检查已经在 ensurePreInsertionValidity 里，这里不能再自己先查一遍
+    \\    // （WPT 有 5 条就以 "Should check … before checking …" 命名）。
     \\    ensurePreInsertionValidity(this, n, old, true);
     \\    // 自己换自己：规范上仍然是「摘掉再插回」，两条记录，不能什么都不发。
     \\    if (n === old) {
@@ -3071,12 +3076,15 @@ pub const Prelude =
     \\          var rootEl = nd.createElementNS(n0, qname);
     \\          nd.replaceChild(rootEl, nd.documentElement);
     \\          nd.documentElement = rootEl;
+    \\          // Q2a：doctype 必须是文档的第一个孩子（WPT 拿 doc.childNodes 逐项对账）
+    \\          if (nd.doctype) { nd.children.unshift(nd.doctype); nd.doctype.parentNode = nd; }
     \\        } else {
     \\          // 空 qualifiedName = 没有根元素（规范就这么写，WPT 拿它测 lookupNamespaceURI）
     \\          nd.children.length = 0;
     \\          nd.documentElement = null;
     \\          nd.body = null;
     \\          nd.head = null;
+    \\          if (nd.doctype) { nd.children.push(nd.doctype); nd.doctype.parentNode = nd; }
     \\        }
     \\        return nd;
     \\      },
@@ -3084,6 +3092,8 @@ pub const Prelude =
     \\        var nd = newDocument();
     \\        nd.contentType = 'text/html';
     \\        nd.doctype = __makeDoctype(nd, 'html', '', '');
+    \\        nd.children.unshift(nd.doctype);
+    \\        nd.doctype.parentNode = nd;
     \\        if (title !== undefined) {
     \\          var ti = nd.createElement('title');
     \\          var tx = nd.createTextNode(String(title));

@@ -830,8 +830,17 @@ pub fn main() !void {
     g_fail_print = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_FAILPRINT"), MAX_FAIL_PRINT_DEFAULT);
     g_stack = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_STACK"), 0);
     if (g_fail_print == 0) g_fail_print = MAX_FAIL_PRINT_DEFAULT;
-    const list_raw = readFile(opts.list, &g_list_buf) orelse {
-        std.debug.print("SUMMARY files=0 tests=0 pass=0 fail=0 (list not found: {s})\n", .{opts.list});
+    // 清单路径允许被环境变量覆盖（FUN_WPT_LIST）：这样一次编译就能并行跑多种清单，
+    // 不必为每块重新编（-Dwpt-list 是编译期常量，改一次要重编 wpt_run）。
+    const list_path: []const u8 = blk: {
+        if (std.c.getenv("FUN_WPT_LIST")) |p| {
+            const sp = std.mem.span(p);
+            if (sp.len > 0) break :blk sp;
+        }
+        break :blk opts.list;
+    };
+    const list_raw = readFile(list_path, &g_list_buf) orelse {
+        std.debug.print("SUMMARY files=0 tests=0 pass=0 fail=0 (list not found: {s})\n", .{list_path});
         return;
     };
     // PS 5.1 的 Set-Content -Encoding UTF8 会带 BOM，路径是 ASCII，直接跳过 3 字节
