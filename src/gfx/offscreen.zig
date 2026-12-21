@@ -132,6 +132,8 @@ pub fn nowNs() i64 {
     return @intFromFloat(@as(f64, @floatFromInt(c)) * 1_000_000_000.0 / @as(f64, @floatFromInt(@max(f, 1))));
 }
 
+pub var trace_rb: bool = false;
+
 pub const Renderer = struct {
     width: u32,
     height: u32,
@@ -803,8 +805,103 @@ pub const Renderer = struct {
     /// 把渲染目标读回 CPU。返回 RGBA8、行紧凑（pitch = width*4）的拷贝。
     /// 调用方负责 free。行跨距按 `row_pitch` 走，不能假设等于 width*4。
     pub fn readback(self: *Renderer, alloc: std.mem.Allocator) ![]u8 {
+        const t0 = nowNs();
         self.ctx.vtbl.CopyResource(self.ctx, @ptrCast(self.staging), @ptrCast(self.rt));
+        const t1 = nowNs();
+        if (trace_rb) {
+            std.debug.print("[rb] copy={d:.2} ms\n", .{@as(f64, @floatFromInt(t1 - t0)) / 1_000_000.0});
+        }
         return self.mapStaging(alloc);
+    }
+
+    /// 只读回渲染目标的一个子矩形（左上 x,y；宽 w 高 h）。返回行紧凑 RGBA（pitch = w*4）。
+    /// 为什么要它：整屏 CopyResource+Map 在本机（UMA APU + 远程会话）约 5 ms，
+    /// 而地址栏输入、面板开合这类交互只改几十行像素——只搬这块就够，没必要搬 2.8 MB。
+    /// 越界自动夹到画布内；夹完为空则返回 0 长缓冲（调用方按宽高 0 处理）。
+    /// 把 RT 的 (x,y,w,h) 直接读进调用方给的常驻缓冲（dst_stride 字节/行）。
+    /// 给「环形影子缓冲」用：省掉 readbackRect 之后再 memcpy 一次的 2.6 MB 开销。
+    pub fn readbackRectInto(self: *Renderer, dst: []u8, dst_stride: usize, x: i32, y: i32, w: i32, h: i32) !void {
+        const cw: i32 = @intCast(self.width);
+        const ch: i32 = @intCast(self.height);
+        const x0 = std.math.clamp(x, 0, cw);
+        const y0 = std.math.clamp(y, 0, ch);
+        const x1 = std.math.clamp(x + w, 0, cw);
+        const y1 = std.math.clamp(y + h, 0, ch);
+        if (x1 <= x0 or y1 <= y0) return;
+        const rw: u32 = @intCast(x1 - x0);
+        const rh: u32 = @intCast(y1 - y0);
+        const row_bytes: usize = @as(usize, rw) * 4;
+        if (dst.len < dst_stride * (@as(usize, rh) - 1) + row_bytes) return error.BufferTooSmall;
+
+        const t0 = nowNs();
+        self.ctx.vtbl.CopyResource(self.ctx, @ptrCast(self.staging), @ptrCast(self.rt));
+        const t1 = nowNs();
+        var mapped: dx.MappedSubresource = undefined;
+        const hr = self.ctx.vtbl.Map(self.ctx, @ptrCast(self.staging), 0, dx.D3D11_MAP_READ, 0, &mapped);
+        if (!dx.succeeded(hr)) return error.MapFailed;
+        const t2 = nowNs();
+        defer self.ctx.vtbl.UnMap(self.ctx, @ptrCast(self.staging), 0);
+
+        const src: [*]const u8 = @ptrCast(mapped.data.?);
+        const pitch: usize = @as(usize, mapped.row_pitch);
+        const sx: usize = @as(usize, @intCast(x0)) * 4;
+        var yy: usize = 0;
+        while (yy < rh) : (yy += 1) {
+            const sp = src + (@as(usize, @intCast(y0)) + yy) * pitch + sx;
+            @memcpy(dst[yy * dst_stride ..][0..row_bytes], sp[0..row_bytes]);
+        }
+        const t3 = nowNs();
+        if (trace_rb) {
+            std.debug.print("[rb] into copy={d:.2} map={d:.2} memcpy={d:.2} ({d}x{d})\n", .{
+                @as(f64, @floatFromInt(t1 - t0)) / 1_000_000.0,
+                @as(f64, @floatFromInt(t2 - t1)) / 1_000_000.0,
+                @as(f64, @floatFromInt(t3 - t2)) / 1_000_000.0,
+                rw, rh,
+            });
+        }
+    }
+
+    pub fn readbackRect(self: *Renderer, alloc: std.mem.Allocator, x: i32, y: i32, w: i32, h: i32) ![]u8 {
+        const cw: i32 = @intCast(self.width);
+        const ch: i32 = @intCast(self.height);
+        const x0 = std.math.clamp(x, 0, cw);
+        const y0 = std.math.clamp(y, 0, ch);
+        const x1 = std.math.clamp(x + w, 0, cw);
+        const y1 = std.math.clamp(y + h, 0, ch);
+        if (x1 <= x0 or y1 <= y0) return alloc.alloc(u8, 0);
+        const rw: u32 = @intCast(x1 - x0);
+        const rh: u32 = @intCast(y1 - y0);
+
+        const t0 = nowNs();
+        self.ctx.vtbl.CopyResource(self.ctx, @ptrCast(self.staging), @ptrCast(self.rt));
+        const t1 = nowNs();
+
+        var mapped: dx.MappedSubresource = undefined;
+        const hr = self.ctx.vtbl.Map(self.ctx, @ptrCast(self.staging), 0, dx.D3D11_MAP_READ, 0, &mapped);
+        if (!dx.succeeded(hr)) return error.MapFailed;
+        const t2 = nowNs();
+        defer self.ctx.vtbl.UnMap(self.ctx, @ptrCast(self.staging), 0);
+
+        const row_bytes: usize = @as(usize, rw) * 4;
+        const out = try alloc.alloc(u8, row_bytes * @as(usize, rh));
+        const src: [*]const u8 = @ptrCast(mapped.data.?);
+        const pitch: usize = @as(usize, mapped.row_pitch);
+        const sx: usize = @as(usize, @intCast(x0)) * 4;
+        var yy: usize = 0;
+        while (yy < rh) : (yy += 1) {
+            const s = src + (@as(usize, @intCast(y0)) + yy) * pitch + sx;
+            @memcpy(out[yy * row_bytes ..][0..row_bytes], s[0..row_bytes]);
+        }
+        const t3 = nowNs();
+        if (trace_rb) {
+            std.debug.print("[rb] rect copy={d:.2} map={d:.2} memcpy={d:.2} ({d}x{d})\n", .{
+                @as(f64, @floatFromInt(t1 - t0)) / 1_000_000.0,
+                @as(f64, @floatFromInt(t2 - t1)) / 1_000_000.0,
+                @as(f64, @floatFromInt(t3 - t2)) / 1_000_000.0,
+                rw, rh,
+            });
+        }
+        return out;
     }
 
     /// 读回**后缓冲**——present 之后调，拿到的就是真正上屏的那一帧。
@@ -820,8 +917,10 @@ pub const Renderer = struct {
     }
 
     fn mapStaging(self: *Renderer, alloc: std.mem.Allocator) ![]u8 {
+        const tm0 = nowNs();
         var mapped: dx.MappedSubresource = undefined;
         const hr = self.ctx.vtbl.Map(self.ctx, @ptrCast(self.staging), 0, dx.D3D11_MAP_READ, 0, &mapped);
+        const tm1 = nowNs();
         if (!dx.succeeded(hr)) return error.MapFailed;
         defer self.ctx.vtbl.UnMap(self.ctx, @ptrCast(self.staging), 0);
 
@@ -832,6 +931,12 @@ pub const Renderer = struct {
         while (yy < self.height) : (yy += 1) {
             const s = src + yy * @as(usize, mapped.row_pitch);
             @memcpy(out[yy * row_bytes ..][0..row_bytes], s[0..row_bytes]);
+        }
+        if (trace_rb) {
+            std.debug.print("[rb] map={d:.2} memcpy={d:.2} ms\n", .{
+                @as(f64, @floatFromInt(tm1 - tm0)) / 1_000_000.0,
+                @as(f64, @floatFromInt(nowNs() - tm1)) / 1_000_000.0,
+            });
         }
         return out;
     }

@@ -376,6 +376,17 @@ const State = struct {
 
     /// `FUN_FRAME=1`：每帧打印 build / submit / present 分段耗时（交互延迟归因用）
     frame_trace: bool = false,
+    /// 窗口上当前显示的是哪个滚动位置（-1 = 没有可信的内容帧）。
+    shown_scroll: i32 = -1,
+    /// 滚动上屏用的 CPU 侧影子缓冲：内容区像素的环形行缓冲。
+    /// 有了它，滚动一帧只需回读新露出的那一条 + 1~2 次 blit，零整块搬运。
+    shadow: []u8 = &.{},
+    shadow_w: i32 = 0,
+    shadow_h: i32 = 0,
+    /// 环形缓冲里「可见第 0 行」落在哪一行
+    shadow_top: i32 = 0,
+    /// 这份影子对应哪个 scroll_y（-1 = 无效，下一次内容帧要重建）
+    shadow_scroll: i32 = -1,
     content_dirty: bool = true,
     chrome_dirty: bool = true,
     loading: bool = false,
@@ -597,18 +608,45 @@ fn syncAtlas(s: *State) void {
 /// 返回 present 本身的耗时（纳秒）。
 /// GDI 分支没有 swapchain，真实成本是 readback + BitBlt；此前这里直接 return 0，
 /// 导致 FUN_FRAME 的 present 恒为 0、8~9 ms 上屏成本被记到盲区。现改为实测。
-fn presentShown(s: *State) i64 {
+fn presentShown(s: *State, rect: page.zf.fun_rect) i64 {
     switch (s.mode) {
         .dxgi => return s.r.present(),
         .gdi => {
             const t = gfx.nowNs();
-            const buf = s.r.readback(std.heap.page_allocator) catch return 0;
+            // 先夹到画布内：调用方给的可能越界（比如内容区比画布高）
+            const cw: i32 = @intCast(canvas_w);
+            const chh: i32 = @intCast(canvas_h);
+            const rx0 = std.math.clamp(rect.x, 0, cw);
+            const ry0 = std.math.clamp(rect.y, 0, chh);
+            const rx1 = std.math.clamp(rect.x + rect.w, 0, cw);
+            const ry1 = std.math.clamp(rect.y + rect.h, 0, chh);
+            const rw = rx1 - rx0;
+            const rh = ry1 - ry0;
+            if (rw <= 0 or rh <= 0) return 0;
+
+            // 整窗才值得整屏搬；否则只回读、只贴变化矩形
+            const full = rw == cw and rh == chh;
+            const buf: []u8 = if (full)
+                (s.r.readback(std.heap.page_allocator) catch return 0)
+            else
+                (s.r.readbackRect(std.heap.page_allocator, rx0, ry0, rw, rh) catch return 0);
             const t_rb = gfx.nowNs();
             defer std.heap.page_allocator.free(buf);
-            if (s.hwnd) |hw| win32.blitRgba(hw, buf, canvas_w, canvas_h);
+            if (buf.len > 0) {
+                const uw: u32 = @intCast(rw);
+                const uh: u32 = @intCast(rh);
+                if (s.hwnd) |hw| {
+                    if (full) {
+                        win32.blitRgba(hw, buf, uw, uh);
+                    } else {
+                        win32.blitRgbaAt(hw, buf, uw, uh, rx0, ry0);
+                    }
+                }
+            }
             const t_bl = gfx.nowNs();
             if (s.frame_trace) {
-                std.debug.print("[present] readback={d:.2} blit={d:.2} ms\n", .{
+                std.debug.print("[present] {s} readback={d:.2} blit={d:.2} ms\n", .{
+                    if (full) "full" else "rect",
                     @as(f64, @floatFromInt(t_rb - t)) / 1_000_000.0,
                     @as(f64, @floatFromInt(t_bl - t_rb)) / 1_000_000.0,
                 });
@@ -640,8 +678,10 @@ fn paintFull(s: *State) void {
     s.r.clear(bg_page);
     s.r.submitList(s.list);
     const t2 = if (tr) gfx.nowNs() else 0;
-    const tp = presentShown(s);
+    const tp = presentShown(s, .{ .x = 0, .y = 0, .w = @intCast(canvas_w), .h = @intCast(canvas_h) });
     if (tr) traceFrame("full", t0, t1, t2, tp, gfx.nowNs());
+    s.shown_scroll = if (s.nav.current()) |p| p.scroll_y else -1;
+    s.shadow_scroll = -1; // 整帧重画过了，影子缓冲作废（下次内容帧重建）
     s.content_dirty = false;
     s.chrome_dirty = false;
 }
@@ -655,7 +695,7 @@ fn paintChromeOnly(s: *State) void {
     const t1 = if (tr) gfx.nowNs() else 0;
     s.r.submitListClipped(s.list, chromeRect());
     const t2 = if (tr) gfx.nowNs() else 0;
-    const tp = presentShown(s);
+    const tp = presentShown(s, .{ .x = 0, .y = 0, .w = @intCast(canvas_w), .h = @intCast(toolbar_h) });
     if (tr) traceFrame("chrome", t0, t1, t2, tp, gfx.nowNs());
     s.chrome_dirty = false;
 }
@@ -667,11 +707,150 @@ fn paintContentOnly(s: *State) void {
     paintContent(s);
     syncAtlas(s);
     const t1 = if (tr) gfx.nowNs() else 0;
-    s.r.submitListClipped(s.list, contentRect());
+
+    const cur = s.nav.current();
+    const cr = contentRectZ();
+    var tp: i64 = 0;
+    const geo = ensureShadow(s, cr.w, cr.h);
+    const scroll_now: i32 = if (cur) |p| p.scroll_y else -1;
+    const dy: i32 = scroll_now - s.shadow_scroll;
+    // 滚动快路前置：GDI 路、影子有效、只滚了 dy、且没有悬停/点击反馈/加载遮罩在变。
+    const fast = s.mode == .gdi and geo and cur != null and s.shadow_scroll >= 0 and
+        dy != 0 and (if (dy < 0) -dy else dy) < cr.h and
+        s.hover == null and s.flash_t0 == 0 and !s.loading;
+    // 快路只把「新露出的那一条」交给 GPU：片元量降到 1/9 级，Map 等 GPU 的时间跟着降。
+    // 代价是 RT 上只保证这一条是新的 —— 所以整块回读那一帧必须整块提交，两者不能混。
+    if (fast) {
+        const d: i32 = if (dy < 0) -dy else dy;
+        const strip_y = if (dy > 0) cr.y + cr.h - d else cr.y;
+        s.r.submitListClipped(s.list, rectF(.{ .x = cr.x, .y = strip_y, .w = cr.w, .h = d }));
+    } else {
+        s.r.submitListClipped(s.list, contentRect());
+    }
     const t2 = if (tr) gfx.nowNs() else 0;
-    const tp = presentShown(s);
+    if (fast) {
+        if (contentScrollFast(s, cr, dy)) |v| {
+            tp = v;
+        } else {
+            // 快路半路失败：RT 只有一条是新的，先补一次整块提交再退回整块上屏，别贴脏像素
+            s.r.submitListClipped(s.list, contentRect());
+            tp = presentShown(s, cr);
+        }
+    } else {
+        tp = contentShadowRebuild(s, cr) orelse presentShown(s, cr);
+    }
     if (tr) traceFrame("content", t0, t1, t2, tp, gfx.nowNs());
+    s.shown_scroll = scroll_now;
     s.content_dirty = false;
+}
+
+/// 整数矩形 → 提交用 f32 矩形。
+fn rectF(r: page.zf.fun_rect) drawlist.Rect {
+    return .{
+        .x = @floatFromInt(r.x),
+        .y = @floatFromInt(r.y),
+        .w = @floatFromInt(r.w),
+        .h = @floatFromInt(r.h),
+    };
+}
+
+/// 影子缓冲按内容区尺寸（重）分配；尺寸不变就直接用。
+fn ensureShadow(s: *State, w: i32, h: i32) bool {
+    if (w <= 0 or h <= 0) return false;
+    const need: usize = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
+    if (s.shadow_w == w and s.shadow_h == h and s.shadow.len == need) return true;
+    if (s.shadow.len > 0) std.heap.page_allocator.free(s.shadow);
+    s.shadow = std.heap.page_allocator.alloc(u8, need) catch {
+        s.shadow = &.{};
+        s.shadow_w = 0;
+        s.shadow_h = 0;
+        s.shadow_scroll = -1;
+        return false;
+    };
+    s.shadow_w = w;
+    s.shadow_h = h;
+    s.shadow_top = 0;
+    s.shadow_scroll = -1;
+    return true;
+}
+
+/// 把 RT 里从 rt_y 起的 rows 行（x/宽同 content 区）写进影子的「可见第 vis_row 行」起。
+/// `top` 显式传入：环形槽位一律按**改后的** top 算，失败时调用方不改 top，影子保持一致。
+fn fillShadowRows(s: *State, cr: page.zf.fun_rect, rt_y: i32, rows: i32, vis_row: i32, top: i32) bool {
+    if (rows <= 0) return true;
+    const buf = s.r.readbackRect(std.heap.page_allocator, cr.x, rt_y, cr.w, rows) catch return false;
+    defer std.heap.page_allocator.free(buf);
+    if (buf.len == 0) return false;
+    const rb: usize = @as(usize, @intCast(cr.w)) * 4;
+    const hh: usize = @intCast(s.shadow_h);
+    const tp: usize = @intCast(top);
+    var k: usize = 0;
+    while (k < @as(usize, @intCast(rows))) : (k += 1) {
+        const vis = (@as(usize, @intCast(vis_row)) + k) % hh;
+        const slot = (tp + vis) % hh;
+        @memcpy(s.shadow[slot * rb ..][0..rb], buf[k * rb ..][0..rb]);
+    }
+    return true;
+}
+
+/// 把影子按当前 top 贴到窗口：最多 2 次 blit，零整块搬运。
+fn presentShadow(s: *State, cr: page.zf.fun_rect) void {
+    const hw = s.hwnd orelse return;
+    const rb: usize = @as(usize, @intCast(s.shadow_w)) * 4;
+    const hh: usize = @intCast(s.shadow_h);
+    const top: usize = @intCast(s.shadow_top);
+    const uw: u32 = @intCast(s.shadow_w);
+    if (top == 0 or top >= hh) {
+        win32.blitRgbaAt(hw, s.shadow[0..], uw, @intCast(hh), cr.x, cr.y);
+        return;
+    }
+    const a_rows = hh - top;
+    win32.blitRgbaAt(hw, s.shadow[top * rb ..], uw, @intCast(a_rows), cr.x, cr.y);
+    win32.blitRgbaAt(hw, s.shadow[0..], uw, @intCast(top), cr.x, cr.y + @as(i32, @intCast(a_rows)));
+}
+
+/// 滚动快路：只回读新露出的 d 行，环形 top 挪 d 行，然后 1~2 次 blit。
+/// 返回 null = 这一帧走不成快路（调用方退回整块上屏）。
+fn contentScrollFast(s: *State, cr: page.zf.fun_rect, dy: i32) ?i64 {
+    const t = gfx.nowNs();
+    const hh: i32 = cr.h;
+    const d: i32 = if (dy < 0) -dy else dy;
+    if (d <= 0 or d >= hh) return null;
+    // 内容上移 dy>0：底部新露出 d 行，top 前移 d；内容下移则顶部新露出 d 行，top 后移 d。
+    const new_top: i32 = if (dy > 0)
+        @mod(s.shadow_top + d, hh)
+    else
+        @mod(s.shadow_top - d + hh, hh);
+    const rt_y: i32 = if (dy > 0) cr.y + hh - d else cr.y;
+    const vis_row: i32 = if (dy > 0) hh - d else 0;
+    if (!fillShadowRows(s, cr, rt_y, d, vis_row, new_top)) return null;
+    s.shadow_top = new_top;
+    s.shadow_scroll += dy;
+    presentShadow(s, cr);
+    const t1 = gfx.nowNs();
+    if (s.frame_trace) {
+        std.debug.print("[present] strip dy={d} rows={d} total={d:.2} ms\n", .{
+            dy, d, @as(f64, @floatFromInt(t1 - t)) / 1_000_000.0,
+        });
+    }
+    return t1 - t;
+}
+
+/// 影子重建：整块回读**直接读进影子**（不经临时数组），再整块贴一次。
+/// 返回 null = 失败（调用方退回 presentShown）。
+fn contentShadowRebuild(s: *State, cr: page.zf.fun_rect) ?i64 {
+    const t = gfx.nowNs();
+    if (!ensureShadow(s, cr.w, cr.h)) return null;
+    s.shadow_top = 0;
+    const rb: usize = @as(usize, @intCast(s.shadow_w)) * 4;
+    s.r.readbackRectInto(s.shadow, rb, cr.x, cr.y, cr.w, cr.h) catch return null;
+    s.shadow_scroll = if (s.nav.current()) |p| p.scroll_y else -1;
+    presentShadow(s, cr);
+    const t1 = gfx.nowNs();
+    if (s.frame_trace) {
+        std.debug.print("[present] rebuild total={d:.2} ms\n", .{@as(f64, @floatFromInt(t1 - t)) / 1_000_000.0});
+    }
+    return t1 - t;
 }
 
 // ---------------------------------------------------------------- 导航
@@ -1288,6 +1467,7 @@ pub fn main() !void {
         var eb: [16]u8 = undefined;
         const fv = envStr("FUN_FRAME", &eb);
         st.frame_trace = fv.len > 0 and !std.mem.eql(u8, fv, "0");
+        gfx.trace_rb = st.frame_trace;
     }
     g_ready = true;
     paintFull(&st);

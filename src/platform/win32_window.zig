@@ -634,6 +634,30 @@ pub fn blitRgba(h: HWND, buf: []const u8, w: u32, hgt: u32) void {
     );
 }
 
+    /// 把一块行紧凑的 RGBA（w×hgt）贴到窗口客户区的 (dx,dy)。
+    /// 与 blitRgba 的区别：不重画整窗，只搬变化矩形——配合 readbackRect 使用。
+    pub fn blitRgbaAt(h: HWND, buf: []const u8, w: u32, hgt: u32, dx: i32, dy: i32) void {
+        if (w == 0 or hgt == 0) return;
+        const dc = GetDC(h) orelse return;
+        defer _ = ReleaseDC(h, dc);
+        var bmi = makeBmi(w, hgt);
+        _ = StretchDIBits(
+            dc,
+            dx,
+            dy,
+            @intCast(w),
+            @intCast(hgt),
+            0,
+            0,
+            @intCast(w),
+            @intCast(hgt),
+            buf.ptr,
+            &bmi,
+            0, // DIB_RGB_COLORS
+            0x00CC0020, // SRCCOPY
+        );
+    }
+
 /// 从窗口客户区抓一帧，返回 RGBA（行紧凑）。调用方 free。
 pub fn captureClient(h: HWND, alloc: std.mem.Allocator, w: u32, hgt: u32) ![]u8 {
     const src = GetDC(h) orelse return error.NoDC;
