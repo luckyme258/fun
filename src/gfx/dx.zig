@@ -3,7 +3,7 @@
 
 //! D3D11 最小 COM 绑定（手写 extern，不用 @cImport —— 0.17.1 已移除它）。
 //!
-//! 来源：**移植自 MyZig（zcat）** `D:\codes\myzig\src\d3d11_backend\dx.zig`
+//! 来源：**移植自 zfly（原 MyZig / zcat，MIT，https://github.com/luckyme258/zfly）** 的 `src/d3d11_backend/dx.zig`
 //! （自家代码，同样的 Zig 0.17.1，已在该机 AMD 老核显 + WARP 上实战验证）。
 //! 逐条差异：只保留 T3 用到的那部分槽位，交换链 / DXGI 工厂 / 采样器 / 混合态全部没搬
 //! （离屏路径不需要它们，等 T7 开窗口时再补回来）。
