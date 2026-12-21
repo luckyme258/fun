@@ -252,3 +252,86 @@ Get-Content "$tmp\fun_$name.log" -Tail 15 -ErrorAction SilentlyContinue
 - 反射型 IDL 属性必须按规范查**命名空间与本地名**（`__nullNsAttr(n, 'open')`），不许直接读 `_attrs` 同名字符串；
 - 挂在共享原型上的新访问器，提交前搜一遍同名文本（`_attrs['x']`、`n.x`、`x:` 前缀写入路径），确认没有别的标签/命名空间路径在写它；
 - 新访问器天然是**面层**，抽样要包含「属性命名空间」这一族（`namespaced-attribute-mutations`、`attributes`），别只测新功能自己的文件。
+
+## 9　编译与测量规则（2026-12-22 立）
+
+这一节固化「怎么编、怎么测、怎么判断它是不是卡住了」。全部来自 2026-12-22 这一晚的实测，
+不是推测。
+
+### 9.1 档位只有三种，别自己发明
+
+| 命令 | 档位 | 用途 |
+|---|---|---|
+| `zig build app` | **debug**（默认） | 日常改代码、起窗口试用。**慢 2–4 倍，别拿它测性能** |
+| `zig build bench -Dfast ...` | **ReleaseFast**（全局） | 一切性能数字。这是唯一对外的速度口径 |
+| `zig build -Drelease` | **ReleaseSmall**（全局） | 只看体积。**不是**性能口径 |
+
+`-Doptimize=ReleaseSafe` 这个选项**不存在**，写了会直接报 `invalid option`（T9 结论）。
+
+判据一句话：**报速度必须带 `-Dfast`，报体积才用 `-Drelease`，两者的话不能混着说。**
+
+### 9.2 别在两个 `-D` 开关之间来回切（这是最贵的浪费）
+
+`-Dlh-perf=true` 会给 litehtml 打开它自带的埋点（`LITEHTML_PERF_SCOPE`）。
+代价是**整个 `third_party/litehtml` 的 77 个 C++ 文件重编一遍**，本机 1 核 2 逻辑约 **3–5 分钟**。
+
+所以：
+
+- 做性能排查时 **固定带 `-Dlh-perf=true`**，连着跑几轮都不要摘。它在未开时是空宏、零开销，
+  但**切换开关本身**的代价和改代码一样大。
+- 反过来也一样：正常编 `app` 不要顺手加 `-Dlh-perf`，白搭一轮全量重编。
+- 同理，改 `third_party/` 下任何一个字节，都会触发那一整块重编。**要改就一次改完。**
+
+2026-12-22 反面教材：先 `-Dfast` 跑一轮，又 `-Dfast -Dlh-perf=true` 跑一轮，白烧两轮全量编译。
+
+### 9.3 「CPU 只有 xx%，是不是卡了」：先看核数，再看累计 CPU
+
+本机（AMD A4-5300 透传）实测 **`NumberOfCores = 1`、`NumberOfLogicalProcessors = 2`**。
+
+- 编译单个 `.cpp` 是**单线程**的，一个文件只能吃一个逻辑核 → **天花板 50%**。
+- 看到 **~50% = 正在全力编一个文件**，这是满的，不是被限流。
+- 看到 **10–15% 抖动 = 两个文件之间的空档**（读头文件、等缓存、起新任务）。
+- 看到 **接近 0% 且持续**才是可疑：**看 `Get-Process zig` 的累计 `CPU` 秒数有没有涨**，
+  别信瞬时百分比。瞬时值天然会在 0 和 50 之间跳。
+
+**判死命令**（≤10 秒，前台随便跑）：
+
+```powershell
+Get-Process zig -ErrorAction SilentlyContinue | Select-Object Id,CPU,WorkingSet64
+```
+
+累计 `CPU` 秒数相隔十几秒再看一次，涨了就是在干活。
+
+### 9.4 改源码的姿势（三条硬禁）
+
+1. **禁止 `Set-Content -Raw -replace`** 改 `.zig` / `.cpp` / `.md`。它会顺手改掉 BOM、换行和编码，
+   而且正则里的 `$` 会被当成替换组。一律用 `Write` / `Edit` 工具，或写 `.py` 补丁脚本
+   （`io.open(..., encoding='utf-8', newline='')` 读，`.replace('\r\n','\n')` 归一，`newline=''` 写）。
+2. **禁止 `python -c "…中文…"`**。PowerShell 5.1 传参给 native exe 走 ANSI，中文与引号必炸
+   （`The string is missing the terminator`）。一律 `Write` 成 `.py` 再 `python -X utf8 <file>`。
+3. **PowerShell 5.1 没有 `&&` / `||` / heredoc**。用 `;` 分行 + `if ($?)`；多行文本用单引号
+   here-string `@'…'@`，别用双引号拼。
+
+补丁脚本还要做一件事：**改完自己验证**（`Select-String` 或再读一次），并让它**可重放**
+（开头判 `if '标记' in s: print('already'); return`），这样被打断后重跑不会写坏文件。
+
+### 9.5 本机实测耗时参考（2026-12-22，1 核 2 逻辑）
+
+| 动作 | 耗时 | 备注 |
+|---|---|---|
+| `zig build app` 增量（只改 `src/*.zig`） | 30–90 s | 走缓存 |
+| `zig build app` 冷缓存 | 十几分钟 | §7.3 说的就是这个 |
+| `zig build bench -Dfast`（切档，全量） | **~9 min** | litehtml + gumbo + QuickJS 全部 O3 重编 |
+| 追加 `-Dlh-perf=true`（再全量） | **3–5 min** | 只重编 litehtml 那 77 个 |
+| `bench -Dbench-runs=10` 纯执行 | 15–20 s | 5 页 ×10 轮 |
+| `zig build check` 热缓存 | ~16 s | 16 个聚合 step |
+
+**所以：一次性能实验的真实成本是「一轮全量编译 + 20 秒执行」**，不是 20 秒。
+排实验顺序时按「一轮编译能回答几个问题」来设计，别一个问题编一次。
+
+### 9.6 测量结果的记账规矩（与 `docs/PERF-口径.md` 对齐）
+
+- `-Dbench-runs` 不到 **20** 的数，**只入档、不进对比表**，并且在文档里明确写出 `runs=N`。
+- 单次数字不下结论——这台机器 `l` 页 parse 自己在 83–118 ms 之间跳。
+- 跨档、跨日对比要**同一天交替跑**，且写清 commit 号与 `mode`（JSON 里有）。
+- 报数只报「中位数 + p95」，别报最好那一轮。
