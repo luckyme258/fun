@@ -3851,6 +3851,48 @@ pub const Prelude =
     \\  g.StaticRange.prototype = __SRP;
     \\  // 任何节点上都能拿到它所属文档的 createRange（document 自己也在里面）
     \\  Node.prototype.createRange = function(){ return makeRange(this._doc || (this.nodeType === 9 ? this : doc)); };
+    \\  // ---- Selection（最小口径）----
+    \\  // 只做「一根活 Range 托底」：anchor/focus 直接读 Range 的两端，rangeCount 0 或 1。
+    \\  // 不实现浏览器的"视觉选区"与多 Range，也不做鼠标拖选后的端点修复（WPT 里依赖指针的那几条
+    \\  // 需要真实布局命中，属环境层，另行挂账）。
+    \\  function __mkSelection(d){
+    \\    var sel = {
+    \\      _doc: d, _r: null, _type: 'None',
+    \\      get rangeCount(){ return sel._r ? 1 : 0; },
+    \\      get isCollapsed(){ return !sel._r || sel._r.collapsed; },
+    \\      get type(){ return sel._r ? (sel._r.collapsed ? 'Caret' : 'Range') : 'None'; },
+    \\      get anchorNode(){ return sel._r ? sel._r.startContainer : null; },
+    \\      get anchorOffset(){ return sel._r ? sel._r.startOffset : 0; },
+    \\      get focusNode(){ return sel._r ? sel._r.endContainer : null; },
+    \\      get focusOffset(){ return sel._r ? sel._r.endOffset : 0; },
+    \\      getRangeAt: function(i){ if (!sel._r || i !== 0) throw new RangeError('getRangeAt: no range at ' + i); return sel._r; },
+    \\      addRange: function(r){ if (!r) return; sel._r = r; },
+    \\      removeRange: function(r){ if (sel._r === r) sel._r = null; },
+    \\      removeAllRanges: function(){ sel._r = null; },
+    \\      empty: function(){ sel._r = null; },
+    \\      collapse: function(n, o){ var r = makeRange(d); r.setStart(n, o); r.setEnd(n, o); sel._r = r; },
+    \\      collapseToStart: function(){ if (sel._r) sel._r.collapse(true); },
+    \\      collapseToEnd: function(){ if (sel._r) sel._r.collapse(false); },
+    \\      extend: function(n, o){ if (sel._r) sel._r.setEnd(n, o); },
+    \\      setBaseAndExtent: function(an, ao, fn2, fo){ var r = makeRange(d); r.setStart(an, ao); r.setEnd(fn2, fo); sel._r = r; },
+    \\      selectAllChildren: function(n){ if (!n) return; var r = makeRange(d); r.selectNodeContents(n); sel._r = r; },
+    \\      containsNode: function(n, partial){ return !!sel._r && __containsNode(sel._r.commonAncestorContainer, n); },
+    \\      deleteFromDocument: function(){ if (sel._r && !sel._r.collapsed) sel._r.deleteContents(); },
+    \\      toString: function(){ return sel._r ? String(sel._r.toString()) : ''; },
+    \\      modify: function(){}
+    \\    };
+    \\    return sel;
+    \\  }
+    \\  var __selByDoc = [];
+    \\  function __selection(d){
+    \\    var key = d || doc;
+    \\    for (var i = 0; i < __selByDoc.length; i++) if (__selByDoc[i]._doc === key) return __selByDoc[i];
+    \\    var s = __mkSelection(key);
+    \\    __selByDoc.push(s);
+    \\    return s;
+    \\  }
+    \\  Node.prototype.getSelection = function(){ return __selection(this._doc || (this.nodeType === 9 ? this : doc)); };
+    \\  g.getSelection = function(){ return __selection(doc); };
     \\  g.HTMLElement = Node;
     \\  g.HTMLDivElement = Node;
     \\  g.HTMLSpanElement = Node;
@@ -4026,6 +4068,162 @@ pub const Prelude =
     \\  }
     \\  Node.prototype.createNodeIterator = function(root, whatToShow, filter){
     \\    return makeNodeIterator(root, whatToShow, filter);
+    \\  };
+    \\  // TreeWalker：和 NodeIterator 的关键差别是 **FILTER_REJECT 连子树一起剪**，
+    \\  // FILTER_SKIP 只跳过自己、子节点还照走（NodeIterator 两个都当跳过）。
+    \\  // 另外 currentNode 是活的：每次从它现算，不看缓存表，改动后立刻反映。
+    \\  function __twFilter(whatToShow, filter){
+    \\    var w = (whatToShow === undefined || whatToShow === null || whatToShow === 0)
+    \\      ? 4294967295 : (whatToShow >>> 0);
+    \\    return function(n){
+    \\      if (!(w & (__SHOW_BIT[n.nodeType] || 0))) return 3;
+    \\      if (typeof filter === 'function') return filter(n);
+    \\      if (filter && typeof filter.acceptNode === 'function') return filter.acceptNode(n);
+    \\      return 1;
+    \\    };
+    \\  }
+    \\  function makeTreeWalker(root, whatToShow, filter){
+    \\    var f = __twFilter(whatToShow, filter);
+    \\    function kids(n){ return (n && n.children) ? n.children : []; }
+    \\    function parentOf(n){ return n ? n.parentNode : null; }
+    \\    var tw = {
+    \\      root: root,
+    \\      whatToShow: (whatToShow === undefined || whatToShow === null || whatToShow === 0) ? 4294967295 : (whatToShow >>> 0),
+    \\      filter: filter || null,
+    \\      currentNode: root
+    \\    };
+    \\    tw.parentNode = function(){
+    \\      var n = this.currentNode;
+    \\      while (n && n !== this.root) {
+    \\        n = n.parentNode;
+    \\        if (n && n !== this.root && f(n) === 1) { this.currentNode = n; return n; }
+    \\      }
+    \\      return this.root && f(this.root) === 1 && this.root !== this.currentNode ? (this.currentNode = this.root, this.root) : null;
+    \\    };
+    \\    tw.firstChild = function(){
+    \\      var n = this.currentNode;
+    \\      while (n) {
+    \\        var ks = kids(n);
+    \\        if (!ks.length) return null;
+    \\        n = ks[0];
+    \\        var r = f(n);
+    \\        if (r === 1) { this.currentNode = n; return n; }
+    \\        if (r === 2) return null;   // REJECT：整棵子树剪掉
+    \\      }
+    \\      return null;
+    \\    };
+    \\    tw.lastChild = function(){
+    \\      var n = this.currentNode;
+    \\      while (n) {
+    \\        var ks = kids(n);
+    \\        if (!ks.length) return null;
+    \\        n = ks[ks.length - 1];
+    \\        var r = f(n);
+    \\        if (r === 1) { this.currentNode = n; return n; }
+    \\        if (r === 2) return null;
+    \\      }
+    \\      return null;
+    \\    };
+    \\    tw.nextSibling = function(){
+    \\      var n = this.currentNode;
+    \\      if (n === this.root) return null;
+    \\      while (n) {
+    \\        var p = parentOf(n);
+    \\        if (!p) return null;
+    \\        var ks = kids(p), i = ks.indexOf(n);
+    \\        while (i >= 0 && i + 1 < ks.length) {
+    \\          n = ks[++i];
+    \\          var r = f(n);
+    \\          if (r === 1) { this.currentNode = n; return n; }
+    \\          if (r === 3) { var ks2 = kids(n); if (ks2.length && f(ks2[0]) === 1) { this.currentNode = ks2[0]; return ks2[0]; } }
+    \\        }
+    \\        return null;
+    \\      }
+    \\      return null;
+    \\    };
+    \\    tw.previousSibling = function(){
+    \\      var n = this.currentNode;
+    \\      if (n === this.root) return null;
+    \\      var p = parentOf(n);
+    \\      if (!p) return null;
+    \\      var ks = kids(p), i = ks.indexOf(n);
+    \\      while (i > 0) {
+    \\        n = ks[--i];
+    \\        var r = f(n);
+    \\        if (r === 1) { this.currentNode = n; return n; }
+    \\        if (r === 3) {
+    \\          // SKIP：往下找它最后一个被接受的子孙
+    \\          var deep = n;
+    \\          while (true) {
+    \\            var kk = kids(deep);
+    \\            if (!kk.length) break;
+    \\            var cand = null;
+    \\            for (var q = kk.length - 1; q >= 0; q--) { var rr = f(kk[q]); if (rr === 1) { cand = kk[q]; break; } if (rr === 3) { cand = kk[q]; break; } }
+    \\            if (!cand) break;
+    \\            deep = cand;
+    \\            if (f(deep) === 1) { this.currentNode = deep; return deep; }
+    \\          }
+    \\        }
+    \\      }
+    \\      return null;
+    \\    };
+    \\    tw.nextNode = function(){
+    \\      var node = this.currentNode, result = 1;
+    \\      while (true) {
+    \\        while (result !== 2) {
+    \\          var ks = kids(node);
+    \\          if (!ks.length) break;
+    \\          node = ks[0];
+    \\          result = f(node);
+    \\          if (result === 1) { this.currentNode = node; return node; }
+    \\        }
+    \\        var sib = null;
+    \\        while (node) {
+    \\          if (node === this.root) return null;
+    \\          var p = parentOf(node);
+    \\          var kp = p ? kids(p) : [];
+    \\          var idx = kp.indexOf(node);
+    \\          if (idx >= 0 && idx + 1 < kp.length) { sib = kp[idx + 1]; break; }
+    \\          node = p;
+    \\        }
+    \\        if (!sib) return null;
+    \\        node = sib;
+    \\        result = f(node);
+    \\        if (result === 1) { this.currentNode = node; return node; }
+    \\      }
+    \\    };
+    \\    tw.previousNode = function(){
+    \\      var node = this.currentNode, result = 1;
+    \\      while (true) {
+    \\        if (node === this.root) return null;
+    \\        var p = parentOf(node), kp = p ? kids(p) : [], idx = kp.indexOf(node);
+    \\        if (idx > 0) {
+    \\          node = kp[idx - 1];
+    \\          result = f(node);
+    \\          if (result === 2) continue;
+    \\          if (result === 1) { this.currentNode = node; return node; }
+    \\        } else {
+    \\          node = p;
+    \\          if (!node) return null;
+    \\          result = f(node);
+    \\          if (result === 1) { this.currentNode = node; return node; }
+    \\          continue;
+    \\        }
+    \\        while (result !== 2) {
+    \\          var ks = kids(node);
+    \\          if (!ks.length) break;
+    \\          var last = ks[ks.length - 1];
+    \\          node = last;
+    \\          result = f(node);
+    \\          if (result === 1) { this.currentNode = node; return node; }
+    \\        }
+    \\      }
+    \\    };
+    \\    return tw;
+    \\  }
+    \\  Node.prototype.createTreeWalker = function(root, whatToShow, filter){
+    \\    if (root === undefined || root === null) throw new TypeError('createTreeWalker: root is required');
+    \\    return makeTreeWalker(root, whatToShow, filter);
     \\  };
     \\  // <dialog>：只做 DOM 语义（open / returnValue / close 事件），不上屏、不做 ::backdrop / 模态阻塞。
     \\  // IDL 反射只认 null 命名空间的那个属性：`setAttributeNS('foo', 'open', ...)` 不该让

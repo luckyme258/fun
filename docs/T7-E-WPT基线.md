@@ -1847,3 +1847,79 @@ stylecolor=undefined || gPV=nogpv || cssText=undefined || svgcolor=undefined || 
 1. **同一时刻只允许一个 `wpt_run`**：两个进程跑同一份 1975 断言的大文件，在 2 核机器上互相抢 CPU，两个都慢到像死。
 2. **被打断的命令不代表进程结束**：一次被打断的 Bash 其实已经把跑测进程拉起来了，事后必须核进程表（`Get-Process wpt_run`）再起新的。
 3. **补丁锚点漏写 `\\` 前缀**：bridge.zig 里的 JS 全在 Zig 多行字符串里，注释行少了 `\\` 就变成 Zig 代码，直接 `error: expected ';' after declaration`。
+
+
+### 25-15 Q5 批次：`createTreeWalker` + 最小 Selection（2026-12-21）
+
+#### 25-15-1 出发点：探针先证明"这根管子断了"
+
+`probe_q5.html`（`C:\Windows\TEMP\`）在改前改后各跑一次，输出用 `assert_equals("DUMP", DUMP)` 顶出来：
+
+```
+改前：tw=undefined || ni=function || sel=undefined || dsel=undefined || range=function || append ok=1
+改后：tw=function   || ni=function || sel=function   || dsel=function   || range=function || append ok=1
+```
+
+结论只认这一行：`createNodeIterator`（`ni`）与 `createRange`（`range`）本来就有，缺的是 `TreeWalker` 与 `Selection` 两个入口。对应的两条文件是 `Document-createTreeWalker.html`（5 条，改前 4 条 `TypeError: document.createTreeWalker is not a function`）与 `moveBefore/selection-preserve.html`（6 条，改前 6 条 `ReferenceError: getSelection is not defined`）。
+
+#### 25-15-2 TreeWalker：`SKIP` 与 `REJECT` 必须分开
+
+现成的 `__iterAcceptor` 是给 `NodeIterator` 用的，它对过滤器的处理是"`REJECT` 只跳过自己"。`TreeWalker` 的语义是 **`FILTER_REJECT` 连整棵子树一起剪掉，只有 `SKIP` 才只跳过自己**，所以另起一个 `__twFilter(node, whatToShow, filter)`，不能复用。落地要点：
+
+- `makeTreeWalker(root, whatToShow, filter)`：孔径 `root` / `whatToShow`（缺省 `0xFFFFFFFF`）/ `filter`（缺省 `null`）/ `currentNode`，`currentNode` 可写、活的，不缓存快照。
+- `parentNode` / `firstChild` / `lastChild` / `nextSibling` / `previousSibling` 一律**按 `root` 边界现算**，不靠父指针往上爬出边界；`nextNode` / `previousNode` 用先序推进 + 边界判断。
+- `Node.prototype.createTreeWalker` 与 `document.createTreeWalker` 都要挂（WPT 两条路径都用）。
+- 缺参必须抛**真** `TypeError`（见 25-15-5）。
+
+#### 25-15-3 最小 Selection：只做 API 面，不做视觉选区
+
+`__mkSelection(doc)` = 一根活 `Range` 托底，`rangeCount` 为 0 或 1，孔径与方法补齐：`rangeCount` / `isCollapsed` / `type` / `anchorNode` / `anchorOffset` / `focusNode` / `focusOffset` / `getRangeAt` / `addRange` / `removeRange` / `removeAllRanges` / `empty` / `collapse` / `collapseToStart` / `collapseToEnd` / `extend` / `setBaseAndExtent` / `selectAllChildren` / `containsNode` / `deleteFromDocument` / `toString` / `modify`。挂 `window.getSelection`、`document.getSelection`、`Node.prototype.getSelection`（`__selByDoc`）。
+
+定位要说清楚：**这是为真实站点兜底**（很多框架首屏就 `window.getSelection()`，没有就整段脚本炸掉），不是为了刷分。
+
+#### 25-15-4 实测数字（抽样）
+
+| 文件 | 改前 | 改后 |
+| --- | --- | --- |
+| `dom/nodes/Document-createTreeWalker.html` | 4 败 / 5 | **0 败 / 5（5/5 全绿）** |
+| `dom/nodes/moveBefore/selection-preserve.html` | 0 / 6 | 0 / 6（仍败，换了个原因） |
+| 合计（`wpt_q5.txt`，11 条） | 4 pass | **5 pass（+1 条净增，`createTreeWalker` 那 4 条全收）** |
+
+`wpt_q5.txt` 合计是 5 pass / 6 fail / `rate=45.45%`。
+
+#### 25-15-5 本轮最值钱的发现：`domError(msg,'TypeError')` 造出来的是 DOMException
+
+`probe_err.html` 实测原文：
+
+```
+TypeError|ctor=DOMException|instT=false      <- document.createTreeWalker() 缺参
+TypeError|ctor=TypeError|instT=true          <- 引擎自己抛的 null.x（对照）
+nothrow                                      <- document.createElement("1bad")（真缺口，归 Q14）
+SyntaxError|ctor=SyntaxError|instT=false     <- JSON.parse("{")（对照）
+SyntaxError|ctor=DOMException|instT=false    <- document.querySelector("!!")（正确）
+InvalidCharacterError|ctor=DOMException      <- setAttribute("a b")（正确）
+```
+
+`testharness.js` 的 `assert_throws_js_impl` 判据是 **`e.constructor === constructor && e.name === constructor.name`**（第 2232 行），所以"名字叫 `TypeError` 但构造器是 `DOMException`"必然失败，报错长这样：`threw TypeError (...) expected TypeError` —— 两边名字一样还失败，只有构造器对不上这一种可能。
+
+**口径定死**：需要 `TypeError` / `RangeError` / `SyntaxError` **原生类型**的地方，直接 `throw new TypeError(...)`，不许用 `domError` 传原生错误名（`domError` 只用于真正的 `DOMException` 家族）。`querySelector` 的 `SyntaxError` 属 `DOMException`，维持 `domError` 不改。
+
+#### 25-15-6 口径挂账：`selection-preserve` 6 条不靠实现 API 能修
+
+换掉 `getSelection` 缺口之后，6 条变成 `ReferenceError: text is not defined` / `parentParagraph is not defined` / `i3 is not defined` —— 报的是**元素 id 当全局变量用**（`<span id=text>` → `window.text`）。这文件要真绿，得同时满足三件我们目前都没有的事：
+
+1. **Window 命名访问**（`document` 里带 `id` / `name` 的元素自动成为 `window` 属性）；
+2. **真实指针驱动选区**：`select_range()` 用 `new test_driver.Actions().pointerMove(...).pointerDown()...` 拖选，`origin` 是元素，需要**布局命中测试**；
+3. **视觉选区**的锚点/焦点在 `moveBefore` 之后的重算。
+
+第 2 条是环境层（同 `frames is not defined` 一类），因此按口径挂账，不列为 Q5 收益。Window 命名访问单独立项（对真实站点有收益，且能解掉一批同类 `ReferenceError`），挂 `T7-W-NAMED`。
+
+#### 25-15-7 纪律产物：§7.8 三段式汇报模板
+
+因为本轮又出现"起完后台任务就沉默"，`AGENTS.md` 新增 §7.8：起任何后台任务（编译 / 抽样 / 全量 / 装 exe / 跑探针）的同一条回复必须写 **【等】/【我在做】/【需要你拍】** 三段，且"我在做"里的动作必须同轮真的开始，不许只挂在清单上。
+
+#### 25-15-8 踩坑
+
+1. **`Start-Sleep` 在工具调用里被用户消息打断，`.done` 就没写出来** —— 之后我误判"编译没起来"重起一次；正确做法是起来后立刻返回，用独立调用去查 `.done`，别把"等"塞进同一个命令里。
+2. **`.done` 还是空的就去跑测 = 跑了旧二进制**：`q5s2` 就是这样跑的，`assert_throws_js` 那条错误照旧，差点误判"改了没用"。跑测前必须先确认 `.done=0`。
+3. **僵尸启动器复发**：`wfull20` 起的时候 `wfull19` 的 `run_full2` 主壳还活着（两个），按 §7.7 清掉旧的，只留一个 tag。

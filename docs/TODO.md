@@ -1228,7 +1228,7 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 | Q2 | `Node-replaceChild` 15 / `insertBefore` 13 / `removeChild` 10 的异常与顺序 | **26~28**（原 38，扣 9 条 `frames`） | 点 | 中 | **探针已跑（2026-12-21），真根因三项**：① `createHTMLDocument`/`createDocument(doctype)` 不建 doctype 节点（`doc.doctype` null、`kids=[1]`），先做这个；② `replaceChild` 的 child-is-child 检查跑在 `ensurePreInsertionValidity` 之前（5 条 order 类）；③ doctype 相对顺序校验依赖 ① |
 | Q3 | `attributes` 有序 NamedNodeMap + `getAttributeNames` 顺序 + own property names（`attributes` 20 / `namednodemap` 5 / `are-nodes` 1） | 26 | 面 | 中高 | **已收（`wfull18` +18，`attributes` 47→65/67）**：own property 语义（索引可枚举/名字不可枚举/小写过滤/去重）+ 查找口径改走 **qualified name**（含 `__keyByQName`）+ `makeAttr` 无命名空间不拆前缀 + `__htmlCase` 加文档类型判据 |
 | Q4 | `ChildNode.before/after/replaceWith` | 12 | 点 | 低 | **已收（`wfull12` +21）**：改规范算法（viable 兄弟 + 参数整体收进片段 + 一次插回）；`after` 33→45、`replaceWith` 24→33 |
-| Q5 | `getSelection` 最小选区模型 6 + `createTreeWalker` 10 调用 | 16 | 点 | 低 | 两个小批合一次编译 |
+| Q5 | `createTreeWalker`（10 次调用 / 4 文件）+ 最小 `Selection` | 16 | 点 | 低 | **已收（2026-12-21）**：`Document-createTreeWalker` **4 败 → 5/5 全绿**；Selection 只做 API 面（不造视觉选区），`selection-preserve` 6 条改由环境层承担，另立 `T7-W-NAMED`（Window 命名访问）+ 指针命中测试，见 §25-15 |
 | Q6 | 命名空间属性隔离：`namespaced-attribute-mutations` 20（带命名空间的同名 `style`/事件/`slot`/`src`/`type`/`selected` 不该影响 HTML 语义） | 20 | 面 | 中 | **已收（与 Q3 合批，`wfull18` +17，4→21/24）**：合成键 `\1ns\|<ns>\|<local>` 隔离 + `.style` 反解补 CSSOM + `on*` 补 60+ 类型；**余 3 条挂账**（slot / iframe src / option selected 属别的批） |
 | Q7 | form 关联（`form-owner-after-move` 15） | 15 | 面 | 中 | |
 | Q8 | realm 一族：未连接 iframe 的 `contentWindow.document`（34，6 文件） | 34 | 环境 | 高 | 带开关，先抽 6 文件 |
