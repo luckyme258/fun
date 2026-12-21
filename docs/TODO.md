@@ -1561,3 +1561,5 @@ P1（样式共享，目标 18.66 → 6 KB/元素）→ P3（arena，目标 ≤2 
 named-access 语料 18 文件 82 断言：**48 → 69**（+21）。全量 `wfull23` **3970/4356 = 91.14%**（`wfull20` 3934/4350），**DOWN 0**，`script_err` 仍 41。剩余 13 条已逐条归口：WindowProperties 原型链 7 条（P0）、
 iframe 初始空文档 / src 加载 2 条、srcdoc 与子文档 window.name 2 条、Proxy 语义 1 条、跨 realm 1 条。
 详见 `docs/T7-E-WPT基线.md` §27。
+
+**清单扩充（用户拍「并」）**：18 个 named-access 用例并入 `wpt_c3/c4`，全量分母 391 → **409 文件 / 4438 断言**；新基线 `wfull24` = **4039/4438 = 91.01%**，对 `wfull23` **DOWN 0**（原 391 文件逐条不变，新增 18 文件 +69）。今后全量比较一律对 `wfull24`。

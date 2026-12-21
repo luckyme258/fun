@@ -2115,8 +2115,9 @@ html/browsers/the-window-object html/dom/documents/dom-tree-accessors` 把两个
 注意：named-access 这 18 个文件**不在** `wpt_c1..c4.txt` 的 391 个清单里（它们是 `html/browsers/…`，清单只覆盖
 `dom/*` 等），所以全量那 +36 全部来自顺带修好的东西——主要是 `moveBefore-name-map` 1→3、`moveBefore-shadow-boundary-id-change`
 0→2、`moveBefore-shadow-host-id-map` 2→4、`moveBefore-disconnected-id-map` 3→4、`moveBefore-id-map` 3→4：
-这些用例就是「id 变了以后用旧名字/新名字摸元素」，正好被本批的 id 名字账本覆盖。**是否为这 18 个文件扩一份清单**
-（会改变今后全量的分母），等你拍。
+这些用例就是「id 变了以后用旧名字/新名字摸元素」，正好被本批的 id 名字账本覆盖。
+
+**这 18 个文件已并入标准清单**（见 §27-9）：`wpt_c3.txt` +9、`wpt_c4.txt` +9，全量分母从此是 **409 文件**。
 
 逐文件：
 
@@ -2179,3 +2180,17 @@ ReferenceError。
 变成 false —— 这反而更接近规范（具名属性本来就在 WindowProperties 上，不在 window 自己身上）。
 
 验证：三个 MO 文件回来 **42/42、2/2、3/3**，named-access 仍是 69/82。
+
+### 27-9 清单扩充（named-access 并入全量分母）
+
+用户拍「并」之后，把 18 个 named-access 用例并进 `wpt_c1..c4.txt`（`test.html` 是 iframe 素材、`cross-origin-named-access.sub.html` 要 wptserve，两者仍排除在外）。`wpt_c3.txt` +9、`wpt_c4.txt` +9，两个半区体量保持接近（109 / 107 行）。
+
+新分母实测（`wfull24`）：
+
+```
+files=409  tests=4438  pass=4039  fail=399  script_err=41  rate=91.01%
+```
+
+对 `wfull23`（391 文件 / 4356 断言 / 3970 pass）**DOWN 0**：原有 391 个文件逐条一模一样，新增 18 个文件贡献 **+69 / 82**，与抽样数字完全一致（抽样本来就是这批文件，没有意外）。从今往后的全量比较一律以 `wfull24`（分母 4438）为基线。
+
+附：清单 416 行 → 409 个文件，差的 7 个是「性能守卫」用例，跑测器显式跳过、记 `S <file> (perf-guard)`。
