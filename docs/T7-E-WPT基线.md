@@ -2631,3 +2631,52 @@ DOWN 0；提升在 3 个文件：`Document-createElementNS.html` 461→**572**�
 - `Document-createElementNS.html` 余 24：接口族 7 条（`test` 命名空间造出的元素不该 `instanceof HTMLElement`）+ 少量边界。
 - `processing-instruction-attributes.html` 192 条**不是校验问题**：那是「PI 的伪属性」实验特性（`pi.getAttribute` / `setAttribute` 直接改写 data 串），属于功能，不是校验，单列。
 - `DOMImplementation-createDocument.html` 余 164：`XMLDocument is not defined` 一族，牵扯 realm。
+
+---
+
+## 35　Q23：XMLDocument 与 createDocument 一家（限定名冒号 / adoptNode 深度收养）
+
+### 35-1 数字
+
+| | wfull34 | **wfull36** | 差 |
+| --- | --- | --- | --- |
+| pass | 7059 | **7326** | **+267** |
+| fail | 1128 | **861** | **−267** |
+| 通过率 | 86.22% | **89.48%** | +3.26pt |
+
+DOWN 0；提升落在 10 个文件，主力 2 个：`DOMImplementation-createDocument.html` 206→**434 全过**（+228）、`Document-createElementNS.html` 572→**596 全过**（+24）。其余：`Document-adoptNode.html` +5、`Node-mutation-adoptNode.html` +2、`Document-constructor.html` +2、`Document-createElement.html` +2、`Node-parentNode.html` / `createDocument-no-browsing-context` / `createHTMLDocument` / `strict-mode-redefine-readonly-property` 各 +1。
+
+`Node-cloneNode.html` 中途掉过 1 条（本轮唯一一次 DOWN），原因见 35-3 的第 3 条，已修回 135/135 才提交。
+
+### 35-2 五件事
+
+1. **`XMLDocument` 这个接口对象根本不存在**（94 条 `ReferenceError: XMLDocument is not defined`）。用例断的是 `Object.getPrototypeOf(doc) === XMLDocument.prototype` —— 要求 `createDocument` 造出来的文档有**自己的原型**。原来 `newDocument()` 一律 `Object.create(Node.prototype)`，所有文档一个原型。改法：`newDocument(proto)` 收参数，`createDocument` 传 `g.XMLDocument.prototype`。真正的 realm 语义（每 realm 一套接口）不在这批，见 35-4。
+
+2. **`location` 是 `undefined` 而不是 `null`**（94 条 `expected null got undefined`）。这一条最不值钱也最贵：metadata 用例的第一句就是 `assert_equals(doc.location, null)`，一个字段缺位把 94 条整篇拦在门外。顺手把主文档的 `location` 接到 `g.location`（有浏览上下文的文档才该有它）。
+
+3. **doctype 要挂在文档上，还要会「搬家」**：`createDocument` 现在真的把 doctype 当第一个孩子收养 —— 换 `ownerDocument`、从原父节点摘下、`parentNode` 指向新文档。另外主文档自己的 doctype 一直是「有字段、没进 children」，`document.doctype.parentNode` 是 `null`、`childNodes.length` 少一个，`Document-adoptNode` 直接比这两条。
+
+4. **收养必须是深的，且必须连 `Attr` 一起**：`adoptNode` 原来只写 `node._doc = d` 一行。除了整棵子树，属性节点是**有独立 `ownerDocument` 的节点**，`__setDocDeep` 现在会遍历 `_attrNodes`。跨文档 `appendChild` 走同一个函数（`__adoptOnInsert`），因为规范里插入就是收养。另外 `Attr.ownerDocument` 原来是创建时写死的自有属性，改不动 —— 改成访问器、从 `_doc` 现算。
+
+5. **限定名只按第一个冒号切**：`f:o:o` 的 localName 是 `o:o`，而 XML 的 Name 生产式**允许冒号**，所以它是「有前缀、没给命名空间」→ `NamespaceError`，不是字符错。`foo:`（局部名为空）和 `:foo`（首字符就是冒号）才是 `InvalidCharacterError`。上一轮 Q22 用 `split(':')` + `parts.length > 2` 判错，正好把这一类全判成了字符错。抽了 `__splitQName`，`createElementNS` / `createAttributeNS` / `createDocument` 共用。
+
+另外 `DOMImplementation` 补成 Illegal constructor（`new DOMImplementation()` 抛 TypeError），`createDocument` 的参数口径按实测收口：**前两个必需、doctype 可省** —— `createDocument()` 与 `createDocument('')` 要抛，但 `attributes.html` 里有 `createDocument(null, "")` 两参调用必须放行。
+
+### 35-3 三条踩坑（都能复用）
+
+1. **探针一个 `test()` 只能看到第一条失败**。第一版探针在同一个 test 里连打四个 `assert_equals(实值, "SHOW")`，只回了第一条，剩下三条全被埋住。改成「一个 test 一个断言」，一次跑出四个值。
+
+2. **比 `ownerDocument` 与 `document` 的身份时，绝不能拿 Proxy 去比**。`__wpt` 模式把主文档包了一层 Proxy，`el._doc` 是裸对象，`===` 永远不等 —— 探针一度把我骗成「收养没生效」，其实生效了。正确姿势是比 `g.__rawDoc`（或直接看 `ownerDocument` 的返回值，那条 getter 已经统一回 `g.document`）。
+
+3. **接口构造器的 prototype 必须真的接上 `Node.prototype`**。为了让 `x instanceof HTMLElement` 按命名空间分流，我把 `HTMLElement` 换成了带 `Symbol.hasInstance` 的空函数；结果它默认的 `.prototype` 是个裸 `{}`，于是 WPT 里 `Object.create(HTMLElement.prototype)` 之后再 `setPrototypeOf` 到元素上、再 `cloneNode()` 就报 `TypeError: not a function`（`Node-cloneNode.html` 掉 1 条）。补 `HTMLElement.prototype = Object.create(Node.prototype)` 才归位。**`Symbol.hasInstance` 只管 `instanceof`，管不了原型链上的方法。**
+
+### 35-4 还剩什么
+
+按当前分母（8187 条 / 407 文件）排：
+
+- `processing-instruction-attributes.html` 415 条（最大簇）：PI 的「伪属性」实验特性 —— `pi.getAttribute` / `setAttribute` 直接改写 data 串、每个改动发一条 `characterData` 记录、值里的 `<` 要转义成 `&lt;`。是**功能**，不是校验，工作量比校验类大一截，现网零使用。
+- `Node-textContent` 40、`Element-classlist` 30（`replace` 的变更记录语义）。
+- **真 realm 一族**（`node-creation-realm` 13 + `attr-realm-preserved-across-adoption` 13 + `node-realm-*` 12 + 若干）：要两件事一起做才有分 —— ① `<iframe>` 不给 `src` 也要有 `about:blank` 子文档（现在 `contentWindow` 直接是 `null`）；② 每个 realm 一套接口对象，`x instanceof inner.Attr` 要看创建时的 realm。这是结构性的一批，别当补方法做。
+- `DOMImplementation-createDocument-no-browsing-context` 余 1：18 个 `on*` 处理器在「没有浏览上下文」的文档上必须读成 `null`。我们压根没有 `on*` 通路（赋值就是普通 expando），属新功能。
+- `Node-cloneNode-document-with-doctype` 余 1：`DOMParser.parseFromString(…, 'text/html')` 要把 doctype 和 `<html>` 都挂到文档上，现在只挂了个 body。
+- `Document-adoptNode` 余 1：`<x<>x</x<` 这种畸形标签名，取 `getElementsByTagName("x<")` 拿不到，属解析器层面，不在 DOM 层。

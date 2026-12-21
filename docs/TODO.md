@@ -1656,3 +1656,17 @@ option 拆成 selectedness（可脏）+ defaultSelected（内容属性），inde
 **内容**：① `createElementNS`/`createAttributeNS` 补四条 NamespaceError 规则（抽 `__nsValidate`，与 `setAttributeNS` 共用）；② **校验顺序**按规范：先字符后命名空间 —— 顺序错会让 33 条从“没抛”变成“抛错类型不对”；③ `createProcessingInstruction` 的 target 必须过 XML 1.0 第 5 版 Name 生产式（属性名那张宽表管不住 `-A`/`0A`/`÷`/`‹`），data 不得含 `?>`。
 
 **下一步候选**：PI 伪属性（192，功能不是校验）、`XMLDocument`/realm（164+）、`Node-textContent`（40）、classList 变更记录（30）。
+
+---
+
+## Q23　XMLDocument 与 createDocument 一家（2026-12-21 收）
+
+**状态**：已完成　**基线**：wfull36　**提交**：`5377e0b`
+
+**结果**：pass 7059 → **7326**（+267），fail 1128 → **861**，通过率 86.22% → **89.48%**，DOWN 0。`DOMImplementation-createDocument.html` 206 → **434 全过**，`Document-createElementNS.html` 572 → **596 全过**。
+
+**内容**：① 造出 `XMLDocument` 接口对象，`createDocument` 的返回文档原型指过去（`Object.getPrototypeOf(doc)` 用例直接比）；② 文档 `location` 从 `undefined` 补成 `null`；③ `createDocument` 的 doctype 走真收养（换 ownerDocument、从原父节点摘下、当第一个孩子），主文档自己的 doctype 也进 `children`；④ `adoptNode` / 跨文档插入改成**深收养 + 连 Attr 一起**，`Attr.ownerDocument` 改成从 `_doc` 现算的访问器；⑤ 限定名只按**第一个**冒号切（`f:o:o` 的 localName 是 `o:o`，XML Name 允许冒号 → 该抛 NamespaceError 而不是字符错）。
+
+**踩坑（值得记）**：① 探针一个 `test()` 只能看到第一条失败，一连串 `assert_equals(…, "SHOW")` 白写；② 比 `ownerDocument` 与 `document` 的身份时不能拿 Proxy 比裸对象，`===` 永远不等，会把人骗成「没生效」；③ 接口构造器加了 `Symbol.hasInstance` 之后，`.prototype` 是个裸 `{}`，WPT 拿 `Object.create(HTMLElement.prototype)` 再 `cloneNode()` 就 `not a function`（唯一一次 DOWN，已修）。
+
+**下一批候选**：PI 伪属性（415，功能不是校验，现网零使用）、真 realm 一族（iframe 无 src 要有 about:blank 文档 + 每 realm 一套接口，结构性的）、`Node-textContent`（40）、classList 变更记录（30）。
