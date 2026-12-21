@@ -61,6 +61,14 @@ extern "gdi32" fn CreateFontW(
 extern "gdi32" fn SelectObject(hdc: HDC, obj: HGDIOBJ) callconv(.winapi) HGDIOBJ;
 extern "gdi32" fn DeleteObject(obj: HGDIOBJ) callconv(.winapi) i32;
 extern "gdi32" fn DeleteDC(hdc: HDC) callconv(.winapi) i32;
+const GdiSize = extern struct { cx: i32, cy: i32 };
+
+extern "gdi32" fn GetTextExtentPoint32W(
+    hdc: HDC,
+    s: [*]const u16,
+    len: i32,
+    size: *GdiSize,
+) callconv(.winapi) i32;
 extern "gdi32" fn GetGlyphOutlineW(
     hdc: HDC,
     ch: u32,
@@ -201,6 +209,24 @@ const CachedGlyph = struct {
     bearing_y: f32,
 };
 
+/// 一个码点解析出来的东西：字形位图 + 前进宽度
+const Cell = struct {
+    g: CachedGlyph,
+    adv: f32,
+};
+
+/// 回退字体后端：一套 GDI 设备上下文 + 字体。主字体没有的字拿它来画。
+const Fallback = struct {
+    dc: HDC,
+    font: HFONT,
+};
+
+/// 回退链（顺序就是优先级）：微软雅黑覆盖中日韩，Segoe UI Symbol 补符号/箭头
+const fallback_families: [2][:0]const u16 = .{
+    std.unicode.utf8ToUtf16LeStringLiteral("Microsoft YaHei"),
+    std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI Symbol"),
+};
+
 pub const TextSystem = struct {
     alloc: std.mem.Allocator,
     face: dwrite.Face,
@@ -208,8 +234,11 @@ pub const TextSystem = struct {
     dc: ?HDC = null,
     font: ?HFONT = null,
     /// 超采样倍数（4x 光栅 → 4x4 box 平均回逻辑像素）
-    ss: u32 = 4,
-    cache: std.AutoHashMapUnmanaged(u32, CachedGlyph) = .empty,
+    ss: u32 = 1,
+    /// 回退后端（建不出来的直接跳过，不影响主字体）
+    fbs: [fallback_families.len]Fallback = undefined,
+    fb_count: usize = 0,
+    cache: std.AutoHashMapUnmanaged(u32, Cell) = .empty,
     rasterized: usize = 0,
 
     pub fn init(alloc: std.mem.Allocator, atlas: *Atlas, family: [:0]const u16, px: f32) !TextSystem {
@@ -217,7 +246,34 @@ pub const TextSystem = struct {
         errdefer face.deinit();
 
         const dc = CreateCompatibleDC(null) orelse return error.DcFailed;
-        const height: i32 = -@as(i32, @intFromFloat(@round(px * 4.0)));
+        const font = makeFont(dc, family, px) orelse return error.FontFailed;
+
+        var self = TextSystem{
+            .alloc = alloc,
+            .face = face,
+            .atlas = atlas,
+            .dc = dc,
+            .font = font,
+        };
+
+        // 回退后端：建失败就少一个，不当错误（有些精简系统没装雅黑）
+        for (fallback_families) |fam| {
+            if (self.fb_count >= self.fbs.len) break;
+            const fdc = CreateCompatibleDC(null) orelse continue;
+            const ffont = makeFont(fdc, fam, px) orelse {
+                _ = DeleteDC(fdc);
+                continue;
+            };
+            self.fbs[self.fb_count] = .{ .dc = fdc, .font = ffont };
+            self.fb_count += 1;
+        }
+
+        return self;
+    }
+
+    /// 建一套「4x 大小的字体 + 选进 dc」，主字体和回退字体共用这一段
+    fn makeFont(dc: HDC, family: [:0]const u16, px: f32) ?HFONT {
+        const height: i32 = -@as(i32, @intFromFloat(@round(px * 1.0)));
         const font = CreateFontW(
             height,
             0,
@@ -233,28 +289,25 @@ pub const TextSystem = struct {
             ANTIALIASED_QUALITY,
             DEFAULT_PITCH,
             family.ptr,
-        ) orelse return error.FontFailed;
+        ) orelse return null;
         _ = SelectObject(dc, font);
-
-        return .{
-            .alloc = alloc,
-            .face = face,
-            .atlas = atlas,
-            .dc = dc,
-            .font = font,
-        };
+        return font;
     }
 
     pub fn deinit(self: *TextSystem) void {
+        for (self.fbs[0..self.fb_count]) |fb| {
+            _ = DeleteObject(fb.font);
+            _ = DeleteDC(fb.dc);
+        }
         if (self.font) |f| _ = DeleteObject(f);
         if (self.dc) |d| _ = DeleteDC(d);
         self.cache.deinit(self.alloc);
         self.face.deinit();
     }
 
-    /// 光栅化一个码点：4x 灰度 → 4x4 box 平均 → 图集
-    fn rasterize(self: *TextSystem, cp: u32) !CachedGlyph {
-        const dc = self.dc orelse return error.DcMissing;
+    /// 光栅化一个码点：4x 灰度 → 4x4 box 平均 → 图集。
+    /// `dc` 决定用哪套字体画（主字体或某个回退字体）。
+    fn rasterize(self: *TextSystem, dc: HDC, cp: u32) !CachedGlyph {
         const ss = self.ss;
 
         var gm: GdiGlyphMetrics = undefined;
@@ -327,11 +380,57 @@ pub const TextSystem = struct {
         };
     }
 
-    fn glyphFor(self: *TextSystem, cp: u32) !CachedGlyph {
-        if (self.cache.get(cp)) |g| return g;
-        const g = try self.rasterize(cp);
-        try self.cache.put(self.alloc, cp, g);
-        return g;
+    /// 单字在某个后端里的前进宽度（GDI 量的是 4x，除回去）
+    fn extentAdv(self: *TextSystem, dc: HDC, cp: u32) f32 {
+        var u: [2]u16 = undefined;
+        var n: i32 = 1;
+        if (cp <= 0xFFFF) {
+            u[0] = @intCast(cp);
+        } else {
+            const v = cp - 0x10000;
+            u[0] = @intCast(0xD800 + (v >> 10));
+            u[1] = @intCast(0xDC00 + (v & 0x3FF));
+            n = 2;
+        }
+        var sz = GdiSize{ .cx = 0, .cy = 0 };
+        if (GetTextExtentPoint32W(dc, &u, n, &sz) == 0) return 0;
+        return @as(f32, @floatFromInt(sz.cx)) / @as(f32, @floatFromInt(self.ss));
+    }
+
+    /// 解析一个码点：主字体优先，没有就沿回退链找，都找不到当空白。
+    fn cellFor(self: *TextSystem, cp: u32) !Cell {
+        if (self.cache.get(cp)) |c| return c;
+
+        var ids: [1]u16 = .{0};
+        const one: [1]u32 = .{cp};
+        self.face.glyphIndices(one[0..], ids[0..]) catch {};
+
+        var cell: Cell = .{
+            .g = .{ .rect = null, .w = 0, .h = 0, .bearing_x = 0, .bearing_y = 0 },
+            .adv = 0,
+        };
+
+        if (ids[0] != 0 and self.dc != null) {
+            // 主字体有这个字：宽度用 DWrite 的设计单位（浮点，中文混排不累积误差）
+            var mets: [1]dwrite.GlyphMetrics = undefined;
+            self.face.glyphMetrics(ids[0..1], mets[0..1]) catch {};
+            cell.adv = @as(f32, @floatFromInt(mets[0].advance_width)) * self.face.scale();
+            cell.g = self.rasterize(self.dc.?, cp) catch cell.g;
+        } else {
+            // 主字体没有：沿回退链找第一个真能画出墨迹的
+            for (self.fbs[0..self.fb_count]) |fb| {
+                const g = self.rasterize(fb.dc, cp) catch continue;
+                if (g.rect != null) {
+                    cell.g = g;
+                    cell.adv = self.extentAdv(fb.dc, cp);
+                    break;
+                }
+            }
+            if (cell.g.rect == null) cell.adv = self.extentAdv(self.dc orelse return cell, cp);
+        }
+
+        try self.cache.put(self.alloc, cp, cell);
+        return cell;
     }
 
     /// 量一行文字的宽度（像素）
@@ -339,13 +438,40 @@ pub const TextSystem = struct {
         var cps: [1024]u32 = undefined;
         const n = decode(text, &cps);
         if (n == 0) return 0;
+
+        // 快路径：整串一次 glyphIndices + 一次 glyphMetrics。
+        // 全串主字体都有时直接算完，不进逐码点缓存（否则 measure 变成 n 次散列查找）。
         var ids: [1024]u16 = undefined;
-        var mets: [1024]dwrite.GlyphMetrics = undefined;
-        try self.face.glyphIndices(cps[0..n], ids[0..n]);
-        try self.face.glyphMetrics(ids[0..n], mets[0..n]);
-        const s = self.face.scale();
+        var all_hit = true;
+        self.face.glyphIndices(cps[0..n], ids[0..n]) catch {
+            all_hit = false;
+        };
+        if (all_hit) {
+            for (ids[0..n]) |id| {
+                if (id == 0) {
+                    all_hit = false;
+                    break;
+                }
+            }
+        }
+        if (all_hit) {
+            var mets: [1024]dwrite.GlyphMetrics = undefined;
+            self.face.glyphMetrics(ids[0..n], mets[0..n]) catch {
+                all_hit = false;
+            };
+            if (all_hit) {
+                const k = self.face.scale();
+                var w: f32 = 0;
+                for (mets[0..n]) |m| w += @as(f32, @floatFromInt(m.advance_width)) * k;
+                return w;
+            }
+        }
+
         var w: f32 = 0;
-        for (mets[0..n]) |m| w += @as(f32, @floatFromInt(m.advance_width)) * s;
+        for (cps[0..n]) |cp| {
+            const c = self.cellFor(cp) catch continue;
+            w += c.adv;
+        }
         return w;
     }
 
@@ -364,32 +490,24 @@ pub const TextSystem = struct {
         const n = decode(text, &cps);
         if (n == 0) return x;
 
-        var ids: [1024]u16 = undefined;
-        var mets: [1024]dwrite.GlyphMetrics = undefined;
-        try self.face.glyphIndices(cps[0..n], ids[0..n]);
-        try self.face.glyphMetrics(ids[0..n], mets[0..n]);
-
-        const s = self.face.scale();
         var pen = x;
         var i: usize = 0;
         while (i < n) : (i += 1) {
-            const adv = @as(f32, @floatFromInt(mets[i].advance_width)) * s;
-            // 空白与零宽字符不占图集（走进来也只会拿到 rect=null）
-            if (ids[i] != 0 and cps[i] != ' ' and cps[i] != '\t' and cps[i] != '\r' and cps[i] != '\n') {
-                const g = try self.glyphFor(cps[i]);
-                if (g.rect) |r| {
-                    try list.drawGlyphQuad(
-                        pen + g.bearing_x,
-                        baseline - g.bearing_y,
-                        g.w,
-                        g.h,
-                        .{ r.u0, r.v0 },
-                        .{ r.u1, r.v1 },
-                        color,
-                    );
-                }
+            const cp = cps[i];
+            const c = self.cellFor(cp) catch continue;
+            // 空白（空格/换行/字体里没有）：只推进笔位，不占图集
+            if (c.g.rect) |r| {
+                try list.drawGlyphQuad(
+                    pen + c.g.bearing_x,
+                    baseline - c.g.bearing_y,
+                    c.g.w,
+                    c.g.h,
+                    .{ r.u0, r.v0 },
+                    .{ r.u1, r.v1 },
+                    color,
+                );
             }
-            pen += adv;
+            pen += c.adv;
         }
 
         self.atlas.flush(ctx);

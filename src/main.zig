@@ -81,6 +81,40 @@ fn shotPath(buf: []u8) []const u8 {
     return envStr("FUN_SHOT", buf);
 }
 
+extern "kernel32" fn GetCommandLineW() callconv(.winapi) [*:0]const u16;
+
+/// 命令行第一个参数（跳过 exe 路径），当成要打开的 URL；没有就空串。
+/// 支持带引号/不带引号，非 ASCII 直接按 UTF-8 交回（地址栏入口本来就会做补全）。
+fn argUrl(buf: []u8) []const u8 {
+    const wide = std.mem.span(GetCommandLineW());
+    var i: usize = 0;
+    // 跳过程序名（可能带引号）
+    if (wide.len > 0 and wide[0] == '"') {
+        i = 1;
+        while (i < wide.len and wide[i] != '"') i += 1;
+        i += 1;
+    } else {
+        while (i < wide.len and wide[i] != ' ') i += 1;
+    }
+    while (i < wide.len and wide[i] == ' ') i += 1;
+    if (i >= wide.len) return "";
+    const start = i;
+    if (wide[i] == '"') {
+        i += 1;
+        const s = i;
+        while (i < wide.len and wide[i] != '"') i += 1;
+        return utf16ToUtf8(buf, wide[s..i]);
+    }
+    while (i < wide.len and wide[i] != ' ') i += 1;
+    return utf16ToUtf8(buf, wide[start..i]);
+}
+
+/// UTF-16 → UTF-8 写进 buf，返回写入的切片（失败就是空串）
+fn utf16ToUtf8(buf: []u8, w: []const u16) []const u8 {
+    const n = std.unicode.utf16LeToUtf8(buf, w) catch return "";
+    return buf[0..n];
+}
+
 /// 出图模式下是否已经就位（抓完页才画第一帧）
 var s_shot_pending = false;
 
@@ -93,6 +127,69 @@ extern "user32" fn PostMessageW(h: ?win32.HWND, m: u32, w: usize, l: isize) call
 const UserAgent = "fun/0.1 (Zig; +https://github.com/luckyme258/fun)";
 
 fn fetchPage(alloc: std.mem.Allocator, url: []const u8) *Load {
+    var target = alloc.dupe(u8, url) catch unreachable;
+    var hop: usize = 0;
+    while (true) {
+        const out = fetchOnce(alloc, target);
+        // `<meta http-equiv="refresh" content="0;url=...">`：老站点/JS 壳页的跳转方式，跟两跳为止
+        if (out.ok and hop < 2) {
+            var nb: [1024]u8 = undefined;
+            if (metaRefresh(out.html, &nb)) |next| {
+                var jb: [1024]u8 = undefined;
+                const abs: ?[]const u8 = if (net.url_join.hasScheme(next))
+                    next
+                else
+                    net.url_join.join(&jb, target, next);
+                if (abs) |a| {
+                    if (alloc.dupe(u8, a)) |next_owned| {
+                        alloc.free(target);
+                        target = next_owned;
+                        hop += 1;
+                        alloc.free(out.url);
+                        if (out.html.len > 0) alloc.free(out.html);
+                        if (out.why.len > 0) alloc.free(out.why);
+                        alloc.destroy(out);
+                        continue;
+                    } else |_| {}
+                }
+            }
+        }
+        alloc.free(target);
+        return out;
+    }
+}
+
+/// 扫 raw HTML 里的 meta refresh，返回 URL（没有就 null）。只看前 4 KB，够壳页用
+fn metaRefresh(html: []const u8, out: []u8) ?[]const u8 {
+    const head = html[0..@min(html.len, 4096)];
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, head, i, "http-equiv")) |p| {
+        i = p + 10;
+        const seg = head[p..@min(head.len, p + 300)];
+        if (std.mem.indexOf(u8, seg, "refresh") == null) continue;
+        const ui = std.mem.indexOf(u8, seg, "url=") orelse blk: {
+            const ui2 = std.mem.indexOf(u8, seg, "URL=") orelse continue;
+            break :blk ui2;
+        };
+        var v = seg[ui + 4 ..];
+        if (v.len > 0 and (v[0] == '"' or v[0] == '\'')) {
+            const q = v[0];
+            v = v[1..];
+            const e = std.mem.indexOfScalar(u8, v, q) orelse v.len;
+            v = v[0..e];
+        } else {
+            const e = std.mem.indexOfAny(u8, v, "\"' >") orelse v.len;
+            v = v[0..e];
+        }
+        v = std.mem.trim(u8, v, " \t\r\n");
+        if (v.len == 0 or v.len > out.len) return null;
+        @memcpy(out[0..v.len], v);
+        return out[0..v.len];
+    }
+    return null;
+}
+
+fn fetchOnce(alloc: std.mem.Allocator, url: []const u8) *Load {
     const out = alloc.create(Load) catch unreachable;
     out.* = .{
         .url = alloc.dupe(u8, url) catch unreachable,
@@ -118,6 +215,14 @@ fn fetchPage(alloc: std.mem.Allocator, url: []const u8) *Load {
     out.ok = resp.status >= 200 and resp.status < 400 and out.html.len > 0;
     if (!out.ok and out.why.len == 0) {
         out.why = std.fmt.allocPrint(alloc, "服务器返回 {d}", .{resp.status}) catch &.{};
+    }
+    // 排障用：把解出来的 HTML 落盘看一眼（`FUN_DUMP=<path>`，产品路径不设就是空操作）
+    {
+        var dbuf: [1024]u8 = undefined;
+        const dp = envStr("FUN_DUMP", &dbuf);
+        if (dp.len > 0 and out.html.len > 0) {
+            gfx.writeFile(dp, out.html) catch {};
+        }
     }
     return out;
 }
@@ -354,7 +459,17 @@ fn paintChrome(s: *State) void {
 fn paintContent(s: *State) void {
     const cr = contentRect();
     s.list.fillRect(cr.x, cr.y, cr.w, cr.h, bg_page) catch {};
-    if (s.nav.current()) |p| _ = p.draw(contentRectZ());
+    if (s.nav.current()) |p| {
+        _ = p.draw(contentRectZ());
+        // 一个像素都没排出来：这页基本靠 JS 现算。别留白屏，说清楚
+        if (p.maxScroll() <= 0) {
+            const lh = s.small.face.lineHeight();
+            var by = cr.y + 28 + s.small.face.ascent();
+            _ = s.small.appendRun(s.list, s.r.ctx, "这页没有可渲染的内容", cr.x + 24, by, ink_on) catch {};
+            by += lh * 1.6;
+            _ = s.small.appendRun(s.list, s.r.ctx, "多半是整页由 JavaScript 现算，fun 目前只跑内联脚本", cr.x + 24, by, ink_off) catch {};
+        }
+    }
 }
 
 /// 图集 SRV 是懒建的（第一次 flush 才有），所以每帧提交前补挂；挂上就不再动。
@@ -428,7 +543,10 @@ fn updateTitle(s: *State) void {
 }
 
 fn afterNavigate(s: *State) void {
-    if (s.nav.current()) |p| p.scroll_y = 0;
+    if (s.nav.current()) |p| {
+        p.scroll_y = 0;
+        std.debug.print("[page] 可滚高度={d} 宽={d} 内容顶={d}\n", .{ p.maxScroll(), p.width, p.content_top });
+    }
     shell.history.record(currentUrl(s), s.host.captionText());
     syncAddress(s);
     updateTitle(s);
@@ -464,6 +582,7 @@ fn onLoaded(s: *State, ok: bool) void {
     s.chrome_dirty = true;
 
     const p = item orelse return;
+    std.debug.print("[load] {s} status={d} bytes={d}\n", .{ p.url, p.status, p.html.len });
     const alloc = std.heap.page_allocator;
     defer {
         alloc.free(p.url);
@@ -542,6 +661,7 @@ fn toggleStar(s: *State) void {
 // ---------------------------------------------------------------- 事件
 
 fn onClick(s: *State, x: f32, y: f32) void {
+    var nav_buf: [1024]u8 = undefined;
     // 历史面板先判：它盖在内容区上面
     if (histRowAt(s, x, y)) |row| {
         const e = shell.history.at(row);
@@ -579,19 +699,79 @@ fn onClick(s: *State, x: f32, y: f32) void {
                 s.chrome_dirty = true;
                 s.content_dirty = true;
             }
-            // 页面里的链接：宿主在排版/点击时记下来，这里取走
-            if (s.host.takePendingNav()) |href| {
-                if (href.len > 0 and href[0] != '#') {
-                    var buf: [1024]u8 = undefined;
-                    const n = @min(href.len, buf.len);
-                    @memcpy(buf[0..n], href[0..n]);
-                    startLoad(std.heap.page_allocator, s, buf[0..n]);
-                }
+            // 页面里的链接：命中测试往上找最近的 <a href>，相对地址按当前页 base 拼绝对
+            if (linkAt(s, x, y, &nav_buf)) |href| {
+                startLoad(std.heap.page_allocator, s, href);
             }
         },
         .none => {},
     }
 }
+
+/// 内容区这一点落在链接上吗？（litehtml 命中测试 → 往上爬 <a href>）
+/// 返回拼好的绝对地址，写进 `out`；不是链接返回 null。
+fn linkAt(s: *State, sx: f32, sy: f32, out: []u8) ?[]const u8 {
+    const p = s.nav.current() orelse return null;
+    const x: i32 = @intFromFloat(sx);
+    const y: i32 = @as(i32, @intFromFloat(sy)) - p.content_top + p.scroll_y;
+    if (x < 0 or y < 0) return null;
+
+    var node = page.zf.fun_doc_hit_test(p.doc, x, y);
+    if (node == 0) return null;
+    var depth: usize = 0;
+    while (node != 0 and depth < 64) : (depth += 1) {
+        var tag: [16]u8 = undefined;
+        const tn = page.zf.fun_node_tag(p.doc, node, &tag, tag.len);
+        if (tn > 0 and std.ascii.eqlIgnoreCase(tag[0..@intCast(tn)], "a")) {
+            var hb: [1024]u8 = undefined;
+            const hn = page.zf.fun_node_get_attr(p.doc, node, "href", &hb, hb.len);
+            if (hn <= 0) return null;
+            const v = hb[0..@intCast(hn)];
+            if (v.len == 0 or v[0] == '#') return null; // 页内跳转：v1 不处理
+            if (!net.url_join.hasScheme(v)) {
+                const abs = net.url_join.join(out, s.host.baseUrl(), v) orelse return null;
+                std.debug.print("[link] {s} → {s}\n", .{ v, abs });
+                return abs;
+            }
+            const n = @min(v.len, out.len);
+            @memcpy(out[0..n], v[0..n]);
+            std.debug.print("[link] {s}\n", .{out[0..n]});
+            return out[0..n];
+        }
+        node = page.zf.fun_node_parent(p.doc, node);
+    }
+    return null;
+}
+
+/// 探针：网格扫链接，打印 (x,y) → href，去重后每 60 像素一条
+fn linkGrid(s: *State) void {
+    var buf: [1024]u8 = undefined;
+    var y: u32 = toolbar_h + 10;
+    while (y < canvas_h) : (y += 20) {
+        var x: u32 = 5;
+        while (x < canvas_w) : (x += 20) {
+            if (linkAt(s, @floatFromInt(x), @floatFromInt(y), &buf)) |h| {
+                var dup = false;
+                for (seen_links[0..seen_len]) |*old| {
+                    const o: []const u8 = old[0..old.len];
+                    if (std.mem.indexOf(u8, o, h) != null and o.len == h.len) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup and seen_len < seen_links.len) {
+                    @memcpy(seen_links[seen_len][0..h.len], h);
+                    seen_len += 1;
+                    std.debug.print("[grid] ({d},{d}) {s}\n", .{ x, y, h });
+                }
+            }
+        }
+    }
+    std.debug.print("[grid] 共 {d} 个不同链接\n", .{seen_len});
+}
+
+var seen_links: [64][1024]u8 = undefined;
+var seen_len: usize = 0;
 
 fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
     if (!g_ready) return;
@@ -801,6 +981,12 @@ pub fn main() !void {
             if (ok) afterNavigate(&st);
             paintFull(&st); // 第一帧画的是空页，抓完必须重画一帧再读像素
             std.debug.print("[app] 形状数={d}\n", .{list.shapeCount()});
+
+            // 探针：`FUN_LINKGRID=1` 扫一遍网格点，报每处链接的坐标与 href（找点击目标用）
+            {
+                var gb: [32]u8 = undefined;
+                if (envStr("FUN_LINKGRID", &gb).len > 0) linkGrid(&st);
+            }
             s_shot_pending = true;
         }
     }
@@ -831,6 +1017,13 @@ pub fn main() !void {
         try gfx.saveBmp(shot, px, canvas_w, canvas_h, std.heap.page_allocator);
         std.debug.print("[app] 首帧已存 {s}（{d}x{d}）\n", .{ shot, canvas_w, canvas_h });
         return;
+    }
+
+    // 命令行带 URL：`fun.exe https://...` 直接打开（桌面快捷方式/自测都方便）
+    {
+        var arg_buf: [1024]u8 = undefined;
+        const arg = argUrl(&arg_buf);
+        if (arg.len > 0) startLoad(alloc, &st, arg);
     }
 
     while (win.pump()) {
