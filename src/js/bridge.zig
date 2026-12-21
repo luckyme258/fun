@@ -377,7 +377,7 @@ pub const Prelude =
     \\    }
     \\    if (n.parentNode) n.parentNode.removeChild(n);
     \\    n.parentNode = this;
-    \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
+    \\    __adoptOnInsert(n, this);
     \\    this.children.push(n);
     \\    __rangeNodeAdded(this, this.children.length - 1);
     \\    __frameAfterInsert(n);
@@ -876,7 +876,7 @@ pub const Prelude =
     \\    var i = this.children.indexOf(ref);
     \\    if (i < 0) i = this.children.length;
     \\    n.parentNode = this;
-    \\    n._doc = this._doc || (this.nodeType === 9 ? this : n._doc);
+    \\    __adoptOnInsert(n, this);
     \\    this.children.splice(i, 0, n);
     \\    __rangeNodeAdded(this, i);
     \\    __frameAfterInsert(n);
@@ -1240,8 +1240,22 @@ pub const Prelude =
     \\  }
     \\  function __setDocDeep(n, d){
     \\    n._doc = d;
+    \\    // 属性节点是有自己 ownerDocument 的独立节点，收养必须连它们一起（WPT adoptNode 有 4 条专测）
+    \\    if (n._attrNodes) {
+    \\      for (var ak in n._attrNodes) {
+    \\        var an = n._attrNodes[ak];
+    \\        if (an) { an._doc = d; an.ownerElement = n; }
+    \\      }
+    \\    }
     \\    for (var i = 0; i < n.children.length; i++) __setDocDeep(n.children[i], d);
     \\    return n;
+    \\  }
+    \\  // 插入到另一个文档时要收养整棵子树（含属性节点），只改顶层 _doc 是不够的。
+    \\  function __adoptOnInsert(n, parent){
+    \\    var tdoc = parent._doc || (parent.nodeType === 9 ? parent : null);
+    \\    if (!tdoc) return;
+    \\    if (n._doc === tdoc) return;
+    \\    __setDocDeep(n, tdoc);
     \\  }
     \\  Object.defineProperty(Node.prototype, 'baseURI', {
     \\    get: function(){
@@ -1310,11 +1324,19 @@ pub const Prelude =
     \\  };
     \\  var XML_NS = 'http://www.w3.org/XML/1998/namespace';
     \\  var XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
-    \\  // DOM 的 validate and extract：命名空间约束先于字符校验（顺序照规范，用例按顺序铺点位）。
+    \\  // qualifiedName 只按**第一个**冒号切开：'f:o:o' → ['f', 'o:o']。
+    \\  // 返回 [prefix, localName]，没有前缀时 prefix 是 null（不是空串：调用方靠它区分）。
+    \\  function __splitQName(s){
+    \\    var i = String(s).indexOf(':');
+    \\    if (i > 0) return [String(s).slice(0, i), String(s).slice(i + 1)];
+    \\    return [null, String(s)];
+    \\  }
+    \\  // DOM 的 validate and extract：字符校验先于命名空间约束（顺序照规范，用例按顺序铺点位）。
     \\  // 四条 NAMESPACE_ERR 规则和 setAttributeNS 完全一致，抽出来一处维护。
-    \\  function __nsValidate(kind, ns, qname, parts){
+    \\  // pr 是 __splitQName 的结果（[prefix|null, localName]）。
+    \\  function __nsValidate(kind, ns, qname, pr){
     \\    var norm = (ns === undefined || ns === null || ns === '') ? null : String(ns);
-    \\    var prefix = parts.length > 1 ? parts[0] : null;
+    \\    var prefix = pr[0];
     \\    if (prefix !== null && norm === null) domError(kind + ': a namespace is required to use a prefix', 'NAMESPACE_ERR');
     \\    if (prefix === 'xml' && norm !== XML_NS) domError(kind + ': the xml prefix requires the XML namespace', 'NAMESPACE_ERR');
     \\    if ((qname === 'xmlns' || prefix === 'xmlns') && norm !== XMLNS_NS) {
@@ -4101,6 +4123,16 @@ pub const Prelude =
     \\      if (el.__p) __zf_setattr(el.__p, this.name, nv); else el.__syncUp();
     \\    }
     \\  });
+    \\  // Attr 的 ownerDocument 必须是**现算**的：收养之后它得跟着变。
+    \\  // 早先是创建时写死一个自有属性，adoptNode / 跨文档插入都改不动它（WPT adoptNode 4 条栽在这）。
+    \\  Object.defineProperty(ATTR_PROTO, 'ownerDocument', {
+    \\    get: function(){
+    \\      var dd = this._doc;
+    \\      // 主文档在 __wpt 模式下包了一层 Proxy，比的却是裸对象 —— 跟 Node 那条同口径
+    \\      if (dd && dd.__mainDoc === true && g.document) return g.document;
+    \\      return dd || null;
+    \\    }
+    \\  });
     \\  function makeAttr(ownerDoc, ns, name, value){
     \\    var fq = String(name);
     \\    var xmlns = (ns === undefined || ns === null || ns === '') ? null : String(ns);
@@ -4115,7 +4147,6 @@ pub const Prelude =
     \\    a.namespaceURI = xmlns;
     \\    a.value = value === undefined ? '' : String(value);
     \\    a.specified = true;
-    \\    a.ownerDocument = ownerDoc || null;
     \\    a.ownerElement = null;
     \\    a._doc = ownerDoc || null;
     \\    // textContent / nodeValue 对 Attr 就是它的值（WPT 的 attributes 用例会读）
@@ -4176,10 +4207,11 @@ pub const Prelude =
     \\  }
     \\  // WPT 到处用 document.implementation.createHTMLDocument()，拿到的必须是「另一个文档」：
     \\  // 节点要带 _doc，ownerDocument 才能正确回答（adoption 类用例全靠这个）。
-    \\  function newDocument(){
+    \\  function newDocument(proto){
     \\    // 用 Node.prototype 当原型：childNodes / appendChild / getElementsByTagName / firstChild
     \\    // 这些全部白拿，不用在 document 上手抄一遍。
-    \\    var d = Object.create(Node.prototype);
+    \\    // 原型可以换：createDocument 造出来的必须是 XMLDocument（WPT 直接比 Object.getPrototypeOf）
+    \\    var d = Object.create(proto || Node.prototype);
     \\    d.body = new Node('body', false, '');
     \\    d.head = new Node('head', false, '');
     \\    d.documentElement = new Node('html', false, '');
@@ -4189,26 +4221,28 @@ pub const Prelude =
     \\      var raw = String(t);
     \\      // Q14：名字校验先于建节点（name-validation.html 逐码点位枚举，先抛再谈别的）
     \\      if (!__validElemLocal(raw)) domError('createElement: invalid tag name ' + raw, 'INVALID_CHARACTER_ERR');
-    \\      var ln = asciiLower(raw);
+    \\      // 只有 HTML 文档才把标签名折小写：XML/XHTML 文档的 createElement 保留原样大小写
+    \\      //（WPT createDocument 的 metadata 用例直接比 createElement("DIV").localName === "DIV"）
+    \\      var ln = docIsHTMLNode(d) ? asciiLower(raw) : raw;
     \\      var n = (g.HTMLIFrameElement && ln === 'iframe') ? g.HTMLIFrameElement() : new Node(ln, false, '');
     \\      n._ln = ln;
     \\      n._doc = d; n._ns = (d.__nsForCreate !== undefined) ? d.__nsForCreate : __docElemNs(d); return n; };
     \\    d.createElementNS = function(ns, t){
-    \\      var s = String(t), parts = s.split(':');
-    \\      // 顺序照规范：先把 qualified name 拆开并校验字符（InvalidCharacterError），
-    \\      // 再判命名空间约束（NamespaceError）。反过来 'f:o:o' 会先抛 NamespaceError，
-    \\      // 而用例期望 InvalidCharacterError（33 条就死在这个顺序上）。
-    \\      if (parts.length > 2) domError('createElementNS: invalid qualified name ' + s, 'INVALID_CHARACTER_ERR');
-    \\      var local = parts.length > 1 ? parts[1] : s;
-    \\      if (parts.length > 1 && !__validNSPrefix(parts[0])) domError('createElementNS: invalid prefix in ' + s, 'INVALID_CHARACTER_ERR');
-    \\      if (!__validElemLocal(local)) domError('createElementNS: invalid local name ' + s, 'INVALID_CHARACTER_ERR');
-    \\      var norm = __nsValidate('createElementNS', ns, s, parts);
-    \\      var n = new Node(local, false, '');
+    \\      var s = String(t), pr = __splitQName(s);
+    \\      // 顺序照规范：先 qualified name 的字符校验（InvalidCharacterError），再命名空间约束（NamespaceError）。
+    \\      // 只按**第一个**冒号切：'f:o:o' 的 localName 是 'o:o'，而 XML Name 生产式允许冒号，
+    \\      // 所以它属于「有前缀、没给命名空间」→ NamespaceError，不是字符错。
+    \\      // 反过来「首字符就是冒号」(:foo) 和「尾部冒号、局部名为空」(foo:) 才是 InvalidCharacterError。
+    \\      if (pr[1] === '' || (pr[0] === null && s.indexOf(':') >= 0)) domError('createElementNS: invalid qualified name ' + s, 'INVALID_CHARACTER_ERR');
+    \\      if (pr[0] !== null && !__validNSPrefix(pr[0])) domError('createElementNS: invalid prefix in ' + s, 'INVALID_CHARACTER_ERR');
+    \\      if (!__validElemLocal(pr[1])) domError('createElementNS: invalid local name ' + s, 'INVALID_CHARACTER_ERR');
+    \\      var norm = __nsValidate('createElementNS', ns, s, pr);
+    \\      var n = new Node(pr[1], false, '');
     \\      n._doc = d;
     \\      n._ns = norm;
     \\      // localName 原样保留大小写（WPT：createElementNS('test','BODY') 的 localName 是 'BODY'）
-    \\      n._ln = local;
-    \\      if (parts.length > 1) { n._prefix = parts[0]; n.tagName = s; n.nodeName = s; }
+    \\      n._ln = pr[1];
+    \\      if (pr[0] !== null) { n._prefix = pr[0]; n.tagName = s; n.nodeName = s; }
     \\      return n;
     \\    };
     \\    d.createTextNode = function(t){ var n = new Node('#text', true, t); n._doc = d; return n; };
@@ -4219,11 +4253,12 @@ pub const Prelude =
     \\      if (!isValidName(n)) domError('createAttribute: invalid name ' + n, 'INVALID_CHARACTER_ERR');
     \\      return makeAttr(d, null, n, ''); };
     \\    d.createAttributeNS = function(ns, name){
-    \\      var q = String(name), ps = q.split(':');
-    \\      if (ps.length > 2) domError('createAttributeNS: invalid qualified name ' + q, 'INVALID_CHARACTER_ERR');
-    \\      if (ps.length > 1 && !__validNSPrefix(ps[0])) domError('createAttributeNS: invalid prefix in ' + q, 'INVALID_CHARACTER_ERR');
-    \\      if (!isValidName(ps[ps.length - 1])) domError('createAttributeNS: invalid local name ' + q, 'INVALID_CHARACTER_ERR');
-    \\      var norm = __nsValidate('createAttributeNS', ns, q, ps);
+    \\      var q = String(name), pr = __splitQName(q);
+    \\      // 口径同 createElementNS：只按第一个冒号切，局部名允许带冒号
+    \\      if (pr[1] === '' || (pr[0] === null && q.indexOf(':') >= 0)) domError('createAttributeNS: invalid qualified name ' + q, 'INVALID_CHARACTER_ERR');
+    \\      if (pr[0] !== null && !__validNSPrefix(pr[0])) domError('createAttributeNS: invalid prefix in ' + q, 'INVALID_CHARACTER_ERR');
+    \\      if (!isValidName(pr[1])) domError('createAttributeNS: invalid local name ' + q, 'INVALID_CHARACTER_ERR');
+    \\      var norm = __nsValidate('createAttributeNS', ns, q, pr);
     \\      return makeAttr(d, norm, q, ''); };
     \\    d.createProcessingInstruction = function(target, data){
     \\      // target 必须是 XML Name（'0A' / '-A' / 'A B' / 非 ASCII 起始字符全要抛），
@@ -4238,7 +4273,14 @@ pub const Prelude =
     \\      return installPIAttrs(n);
     \\    };
     \\    d.createCDATASection = function(data){ var n = new Node('#cdata-section', false, data === undefined ? '' : String(data), 4); n._doc = d; return n; };
-    \\    d.adoptNode = function(node){ if (node) node._doc = d; return node; };
+    \\    d.adoptNode = function(node){
+    \\      if (arguments.length < 1) throw new TypeError('adoptNode: 1 argument required');
+    \\      if (!node || node.nodeType === undefined) throw new TypeError('adoptNode: node is not a Node');
+    \\      // 文档不能被收养（规范 NOT_SUPPORTED_ERR，用例专测「Adopting a Document should throw」）
+    \\      if (node.nodeType === 9) domError('adoptNode: documents cannot be adopted', 'NOT_SUPPORTED_ERR');
+    \\      if (node.parentNode) node.parentNode.removeChild(node);
+    \\      return __setDocDeep(node, d);
+    \\    };
     \\    d.importNode = function(node, deep){
     \\      if (!node || node.nodeType === undefined) throw new TypeError('importNode: node is required');
     \\      // 必须是副本：同一个对象换个文档是 adoptNode 干的活（WPT 直接比 ownerDocument）
@@ -4300,6 +4342,8 @@ pub const Prelude =
     \\    d.compatMode = 'CSS1Compat';
     \\    d.URL = 'about:blank';
     \\    d.documentURI = 'about:blank';
+    \\    // 没有浏览上下文的文档（createDocument 系列）location 是 null；主文档在 g.location 建好后再接上
+    \\    d.location = null;
     \\    d.doctype = null;
     \\    d.readyState = 'complete';
     \\    d.documentElement._doc = d;
@@ -4319,26 +4363,48 @@ pub const Prelude =
     \\        return __makeDoctype(d, q, publicId, systemId);
     \\      },
     \\      createDocument: function(ns, qname, doctype){
-    \\        var nd = newDocument();
+    \\        // 实测口径：前两个参数必需、doctype 可省。
+    \\        // createDocument() / createDocument('') 要抛 TypeError（WPT 有专测），
+    \\        // 但 attributes.html 里有 createDocument(null, "") 这种两参调用，必须放行。
+    \\        if (arguments.length < 2) throw new TypeError('createDocument: 2 arguments required');
+    \\        if (doctype === undefined) doctype = null;
+    \\        // doctype 只接受 DocumentType / Document / null（用例直接传 false 测 TypeError）
+    \\        if (doctype !== null && (typeof doctype !== 'object' ||
+    \\            (doctype.nodeType !== 10 && doctype.nodeType !== 9))) {
+    \\          throw new TypeError('createDocument: doctype is not a DocumentType');
+    \\        }
+    \\        // 拿到手的必须是 XMLDocument（原型族），不是 HTML 文档
+    \\        var nd = newDocument(g.XMLDocument ? g.XMLDocument.prototype : Node.prototype);
     \\        // contentType 由根元素命名空间定：XHTML → application/xhtml+xml，SVG → image/svg+xml，
     \\        // 其余一律 application/xml（WPT 逐条比 contentType，也用它推 createElement 的命名空间）
     \\        var n0 = (ns === null || ns === undefined || ns === '') ? null : String(ns);
     \\        nd.contentType = n0 === 'http://www.w3.org/1999/xhtml' ? 'application/xhtml+xml'
     \\          : (n0 === 'http://www.w3.org/2000/svg' ? 'image/svg+xml' : 'application/xml');
-    \\        nd.doctype = doctype || null;
-    \\        if (qname) {
-    \\          var rootEl = nd.createElementNS(n0, qname);
-    \\          nd.replaceChild(rootEl, nd.documentElement);
+    \\        // 空壳起步：XML 文档没有 head/body，也没有现成的根元素
+    \\        nd.children.length = 0;
+    \\        nd.documentElement = null;
+    \\        nd.body = null;
+    \\        nd.head = null;
+    \\        nd.doctype = null;
+    \\        // 根元素走 createElementNS：qualifiedName 校验与命名空间约束和它完全一致
+    \\        var rootEl = null;
+    \\        // 注意 qualifiedName 传 undefined 时按 WebIDL 转成字符串 "undefined"（要建根元素），
+    \\        // 只有 null 和空串才是「不要根元素」——WPT 拿 [null,undefined,null] 专测这条
+    \\        if (qname !== null && String(qname) !== '') rootEl = nd.createElementNS(n0, qname);
+    \\        // doctype 必须是第一个孩子，且要**收养**：换 ownerDocument、从原父节点摘下
+    \\        //（用例专门拿「已经挂在别的文档上的 doctype」试这条）
+    \\        if (doctype) {
+    \\          if (doctype.parentNode) doctype.parentNode.removeChild(doctype);
+    \\          __setDocDeep(doctype, nd);
+    \\          doctype.parentNode = nd;
+    \\          nd.children.push(doctype);
+    \\          nd.doctype = doctype;
+    \\        }
+    \\        if (rootEl) {
+    \\          rootEl.parentNode = nd;
+    \\          rootEl._doc = nd;
+    \\          nd.children.push(rootEl);
     \\          nd.documentElement = rootEl;
-    \\          // Q2a：doctype 必须是文档的第一个孩子（WPT 拿 doc.childNodes 逐项对账）
-    \\          if (nd.doctype) { nd.children.unshift(nd.doctype); nd.doctype.parentNode = nd; }
-    \\        } else {
-    \\          // 空 qualifiedName = 没有根元素（规范就这么写，WPT 拿它测 lookupNamespaceURI）
-    \\          nd.children.length = 0;
-    \\          nd.documentElement = null;
-    \\          nd.body = null;
-    \\          nd.head = null;
-    \\          if (nd.doctype) { nd.children.push(nd.doctype); nd.doctype.parentNode = nd; }
     \\        }
     \\        return nd;
     \\      },
@@ -5001,9 +5067,29 @@ pub const Prelude =
     \\  }
     \\  Node.prototype.getSelection = function(){ return __selection(this._doc || (this.nodeType === 9 ? this : doc)); };
     \\  g.getSelection = function(){ return __selection(doc); };
-    \\  g.HTMLElement = Node;
+    \\  // 接口身份：HTMLElement / HTMLSpanElement 不能一律指到 Node。
+    \\  // WPT 拿 createElementNS('test','span') 断言「不是 HTMLElement」（7 条点位），
+    \\  // 又拿 createElementNS(HTMLNS,'SPAN') 断言「不是 HTMLSpanElement」（2 条）。
+    \\  // 判据用 _ns 槽位区分「从没设过」和「显式设成 null」：前者是被镜像/内部造的（按所在文档推断），
+    \\  // 后者是 createElementNS(null,…) 真正没有命名空间。
+    \\  function __isHTMLElem(v){
+    \\    if (!v || v.nodeType !== 1) return false;
+    \\    if (v._ns === undefined) return docIsHTMLNode(v);
+    \\    return v._ns === 'http://www.w3.org/1999/xhtml';
+    \\  }
+    \\  function __ifaceCtor(test){
+    \\    var f = function(){ throw new TypeError('Illegal constructor'); };
+    \\    try { Object.defineProperty(f, Symbol.hasInstance, { value: function(v){ return test(v); } }); } catch (e) {}
+    \\    return f;
+    \\  }
+    \\  g.HTMLElement = __ifaceCtor(__isHTMLElem);
+    \\  // 原型链必须真的接上 Node.prototype：WPT 会 Object.create(HTMLElement.prototype)
+    \\  // 再 setPrototypeOf 到元素上，然后用 cloneNode —— 链断了它就没方法（Node-cloneNode 有一条专测）
+    \\  g.HTMLElement.prototype = Object.create(Node.prototype);
     \\  g.HTMLDivElement = Node;
-    \\  g.HTMLSpanElement = Node;
+    \\  // HTMLSpanElement 还要看 localName：大写 'SPAN' 在 HTML 命名空间里是 HTMLUnknownElement
+    \\  g.HTMLSpanElement = __ifaceCtor(function(v){ return __isHTMLElem(v) && String(v.localName) === 'span'; });
+    \\  g.HTMLSpanElement.prototype = Object.create(g.HTMLElement.prototype);
     \\  g.HTMLAnchorElement = Node;
     \\  g.HTMLImageElement = Node;
     \\  g.HTMLButtonElement = Node;
@@ -5569,6 +5655,12 @@ pub const Prelude =
     \\    return d;
     \\  };
     \\  g.Document.prototype = Node.prototype;
+    \\  // XMLDocument：createDocument 造出来的文档原型（WPT 直接比 Object.getPrototypeOf(doc)）
+    \\  // 真浏览器里 new XMLDocument() 抛 TypeError，这里照做；建的活由 createDocument 干
+    \\  g.XMLDocument = function XMLDocument(){ throw new TypeError('Illegal constructor'); };
+    \\  g.XMLDocument.prototype = Object.create(Node.prototype);
+    \\  // DOMImplementation 同上是 Illegal constructor（WPT 断言 new DOMImplementation() 抛 TypeError）
+    \\  g.DOMImplementation = function DOMImplementation(){ throw new TypeError('Illegal constructor'); };
     \\  g.HTMLDocument = function HTMLDocument(){ return doc; };
     \\  g.HTMLDocument.prototype = Node.prototype;
     \\  
@@ -5606,6 +5698,13 @@ pub const Prelude =
     \\  // 文档对象是 Object.create(Node.prototype) 出来的裸对象，不走 Node 构造，
   \\  // 所以这里补一次登记，否则 body/head/documentElement 这类会被记成缺 API。
   \\  if (g.__wpt) { g.__noteOwn(doc); g.__rawDoc = doc; g.document = doc = g.__wrapRec(doc, 'document'); }
+  \\  // 主文档的 doctype 必须是文档的第一个孩子：document.doctype 早就在了，但没挂进 children，
+  \\  // 结果 doctype.parentNode 是 null、document.childNodes.length 少一个（adoptNode 用例直接比这两条）。
+  \\  if (doc.doctype && doc.children[0] !== doc.doctype) {
+  \\    doc.children.unshift(doc.doctype);
+  \\    doc.doctype.parentNode = doc;
+  \\    doc.doctype._doc = g.__rawDoc || doc;
+  \\  }
     \\
     \\  // 探针用：这一点下面是哪个元素（返回 'TAG@ptr'，没命中返回 '#none'）
     \\  g.__fun_hit = function(x, y){
@@ -5862,6 +5961,8 @@ pub const Prelude =
     \\  if (!g.cancelAnimationFrame) g.cancelAnimationFrame = function(){};
     \\  if (!g.navigator) g.navigator = { userAgent: 'fun/0.1', language: 'zh-CN', platform: 'Win32' };
     \\  if (!g.location) g.location = { href: 'about:blank', protocol: 'about:', host: '', hostname: '', pathname: 'blank', search: '', hash: '' };
+    \\  // 主文档有浏览上下文：document.location 就是 window.location（没有上下文的文档保持 null）
+    \\  if (doc && !doc.location) doc.location = g.location;
     \\  if (!g.console) g.console = { log: function(){}, warn: function(){}, error: function(){} };
     \\  // 探针要看 React 自己报了什么（生产版把 render 错误交给 onRecoverableError / console.error）
     \\  if (!g.__logs) g.__logs = [];
