@@ -3294,6 +3294,8 @@ void document::unshare_styles()
                 m_root_render, [this](const std::shared_ptr<render_item>& box) { return fix_table_cell_rows(box); });
             changed |= walk_render_tree(
                 m_root_render, [this](const std::shared_ptr<render_item>& box) { return fix_table_parents(box); });
+            // 诊断：记录 table 固定点循环实际跑了几轮（每轮累加 1；未开 perf 时 add_count 是空操作）
+            ::litehtml::perf::instance().add_count("pa: fix_tables rounds", 1);
             if(!changed)
             {
                 break;
@@ -3313,6 +3315,8 @@ void document::unshare_styles()
         // every original node after its descendants without snapshotting each node's children.
         std::vector<std::shared_ptr<render_item>> stack;
         std::vector<std::shared_ptr<render_item>> order;
+        {
+            LITEHTML_PERF_SCOPE("pa: walk collect");
         stack.push_back(box);
         while(!stack.empty())
         {
@@ -3325,13 +3329,17 @@ void document::unshare_styles()
             }
         }
 
+        }
         bool changed = false;
+        {
+            LITEHTML_PERF_SCOPE("pa: walk process");
         for(auto it = order.rbegin(); it != order.rend(); ++it)
         {
             if(process(*it))
             {
                 changed = true;
             }
+        }
         }
         return changed;
     }
