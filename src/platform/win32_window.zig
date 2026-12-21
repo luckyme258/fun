@@ -140,6 +140,9 @@ extern "user32" fn SetClipboardData(fmt: u32, mem: ?*anyopaque) callconv(.winapi
 
 /// 自定义消息：请求粘贴（真实 Ctrl+V 之外，探针也能走同一条路径）
 pub const WM_APP_PASTE: u32 = 0x8001;
+/// 后台线程下载完成（成功 / 失败）。主程序的网络线程用它把结果还给 UI 线程。
+pub const WM_APP_LOADED: u32 = 0x8002;
+pub const WM_APP_FAILED: u32 = 0x8003;
 
 pub const CF_UNICODETEXT: u32 = 13;
 pub const VK_CONTROL: usize = 0x11;
@@ -215,8 +218,15 @@ pub fn pasteFromClipboard() ?[]const u8 {
 }
 
 fn ctrlDown() bool {
-    return (@as(u16, @bitCast(GetKeyState(@intCast(VK_CONTROL)))) & 0x8000) != 0;
+    return keyDown(VK_CONTROL);
 }
+
+/// 某个虚拟键此刻是否按着（给主程序判 Ctrl+L / Alt+左 这类组合用）
+pub fn keyDown(vk_raw: usize) bool {
+    return (@as(u16, @bitCast(GetKeyState(@intCast(vk_raw)))) & 0x8000) != 0;
+}
+
+pub const VK_MENU: usize = 0x12; // Alt
 
 /// 剪贴板 → 事件。成功返回 true。
 fn emitPaste(ctx: *anyopaque, handler: Handler) bool {
@@ -291,6 +301,10 @@ pub const Event = union(enum) {
     char: u32,
     paste: []const u8,
     timer: usize,
+    /// 滚轮：一格 = 120，正数往上滚（跟 Win32 一致）
+    wheel: i32,
+    /// 后台下载回来了（true = 抓到内容，false = 失败）。结果本身在调用方自己的全局里。
+    loaded: bool,
     close,
 };
 
@@ -357,6 +371,21 @@ fn wndProc(h: ?HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isize {
             if (wp == 0xFFFF) return 1; // 被问"支持 UNICHAR 吗"，答支持
             char_count += 1;
             handler(ctx, .{ .char = @intCast(wp & 0x1F_FFFF) });
+            return 0;
+        },
+        WM_MOUSEWHEEL => {
+            // 高字是带符号的滚动量（一格 120），低字是按键状态
+            const raw: u16 = @truncate(wp >> 16);
+            const delta: i16 = @bitCast(raw);
+            handler(ctx, .{ .wheel = delta });
+            return 0;
+        },
+        WM_APP_LOADED => {
+            handler(ctx, .{ .loaded = true });
+            return 0;
+        },
+        WM_APP_FAILED => {
+            handler(ctx, .{ .loaded = false });
             return 0;
         },
         WM_TIMER => {
@@ -626,6 +655,15 @@ pub fn captureClient(h: HWND, alloc: std.mem.Allocator, w: u32, hgt: u32) ![]u8 
         out[i + 3] = 255;
     }
     return out;
+}
+
+extern "user32" fn SetWindowTextW(h: ?HWND, s: [*:0]const u16) callconv(.winapi) i32;
+
+/// 改窗口标题（把网页 <title> 显示到标题栏上）
+pub fn setWindowText(h: HWND, text: []const u8, buf: []u16) void {
+    const n = std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], text) catch return;
+    buf[n] = 0;
+    _ = SetWindowTextW(h, buf[0..n :0]);
 }
 
 /// 直接按句柄把一个窗口标脏（handler 里拿不到 Window 值时的入口）

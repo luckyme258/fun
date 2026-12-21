@@ -549,6 +549,43 @@ pub fn build(b: *std.Build) void {
     b.step("t7c-page", "T7-C：真页面 + 地址栏 + 滚动 + 前进/后退（像素与内存对账）").dependOn(&probe7cpage_run.step);
 
     // ------------------------------------------------------------------
+    // 主程序：fun.exe（v1 壳）
+    //
+    // 这是**唯一一个给人用的可执行文件**：双击打开、地址栏上网、前进后退、
+    // 收藏、历史列表。其余 probe_* 都是验收探针，不是产品。
+    //   zig build app            出 zig-out\bin\fun.exe
+    //   zig build app -Drelease  体积优先（发布用）
+    // ------------------------------------------------------------------
+    const app_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "gfx", .module = gfx_mod },
+            .{ .name = "win32", .module = win32_mod },
+            .{ .name = "page", .module = page_mod },
+            .{ .name = "net", .module = net_mod },
+            .{ .name = "shell", .module = shell_mod },
+        },
+    });
+    app_mod.link_libc = true;
+    app_mod.link_libcpp = true;
+    app_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |q| app_mod.addSystemIncludePath(lh_root.path(b, q));
+    app_mod.addCSourceFiles(.{
+        .root = b.path("src/platform"),
+        .files = &.{"litehtml_adapter.cpp"},
+        .flags = &.{ "-std=c++17" },
+    });
+    app_mod.linkLibrary(qjs_lib);
+    app_mod.linkLibrary(litehtml_lib);
+
+    const app_exe = b.addExecutable(.{ .name = "fun", .root_module = app_mod });
+    // 直接跑 `zig build app` 就要把 exe 装进 zig-out/bin，否则只编译不落盘
+    const app_install = b.addInstallArtifact(app_exe, .{});
+    b.step("app", "出主程序 zig-out\\bin\\fun.exe（v1 壳：地址栏 / 前进后退 / 收藏 / 历史）").dependOn(&app_install.step);
+
+    // ------------------------------------------------------------------
     // T13：网络（WinHTTP GET + 字符集）
     //
     // `net` 要联网，所以不挂进 check；单测（URL 解析 / Content-Type / 字符集）
