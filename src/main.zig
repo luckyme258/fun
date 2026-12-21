@@ -387,6 +387,10 @@ const State = struct {
     shadow_top: i32 = 0,
     /// 这份影子对应哪个 scroll_y（-1 = 无效，下一次内容帧要重建）
     shadow_scroll: i32 = -1,
+    /// 本帧内容绘制的裁剪（null = 整个内容区）。
+    /// 滚动帧把它收窄到「新露出的那一条」：litehtml/适配层会跳过条带外的元素，
+    /// 绘制成本从 O(视口图元) 降到 O(条带图元) —— 面积比 H/|dy| ≈ 9 倍。
+    draw_clip: ?page.zf.fun_rect = null,
     content_dirty: bool = true,
     chrome_dirty: bool = true,
     loading: bool = false,
@@ -579,9 +583,16 @@ fn paintChrome(s: *State) void {
 
 fn paintContent(s: *State) void {
     const cr = contentRect();
-    s.list.fillRect(cr.x, cr.y, cr.w, cr.h, bg_page) catch {};
+    const clip = s.draw_clip orelse contentRectZ();
+    s.list.fillRect(
+        @floatFromInt(clip.x),
+        @floatFromInt(clip.y),
+        @floatFromInt(clip.w),
+        @floatFromInt(clip.h),
+        bg_page,
+    ) catch {};
     if (s.nav.current()) |p| {
-        _ = p.draw(contentRectZ());
+        _ = p.draw(clip);
         // 一个像素都没排出来：这页基本靠 JS 现算。别留白屏，说清楚
         if (p.maxScroll() <= 0) {
             const lh = s.small.face.lineHeight();
@@ -703,10 +714,6 @@ fn paintChromeOnly(s: *State) void {
 fn paintContentOnly(s: *State) void {
     const tr = s.frame_trace;
     const t0 = if (tr) gfx.nowNs() else 0;
-    s.list.reset(bg_page);
-    paintContent(s);
-    syncAtlas(s);
-    const t1 = if (tr) gfx.nowNs() else 0;
 
     const cur = s.nav.current();
     const cr = contentRectZ();
@@ -718,12 +725,22 @@ fn paintContentOnly(s: *State) void {
     const fast = s.mode == .gdi and geo and cur != null and s.shadow_scroll >= 0 and
         dy != 0 and (if (dy < 0) -dy else dy) < cr.h and
         s.hover == null and s.flash_t0 == 0 and !s.loading;
-    // 快路只把「新露出的那一条」交给 GPU：片元量降到 1/9 级，Map 等 GPU 的时间跟着降。
-    // 代价是 RT 上只保证这一条是新的 —— 所以整块回读那一帧必须整块提交，两者不能混。
+    const d: i32 = if (dy < 0) -dy else dy;
+    const strip_y = if (dy > 0) cr.y + cr.h - d else cr.y;
+    const strip: page.zf.fun_rect = .{ .x = cr.x, .y = strip_y, .w = cr.w, .h = d };
+    // 绘制与提交用同一个矩形：条带帧只画条带、只提交条带。
+    // 依据是面积比 —— 变化面积 = w·|dy|，复用面积 = w·H，两者之比就是省下的倍数。
+    if (fast) s.draw_clip = strip;
+    s.list.reset(bg_page);
+    paintContent(s);
+    syncAtlas(s);
+    s.draw_clip = null;
+    const t1 = if (tr) gfx.nowNs() else 0;
+
+    // 快路只把「新露出的那一条」交给 GPU。代价是 RT 上只保证这一条是新的 ——
+    // 所以整块回读那一帧必须整块提交，两者不能混（见 AGENTS §9.18）。
     if (fast) {
-        const d: i32 = if (dy < 0) -dy else dy;
-        const strip_y = if (dy > 0) cr.y + cr.h - d else cr.y;
-        s.r.submitListClipped(s.list, rectF(.{ .x = cr.x, .y = strip_y, .w = cr.w, .h = d }));
+        s.r.submitListClipped(s.list, rectF(strip));
     } else {
         s.r.submitListClipped(s.list, contentRect());
     }
@@ -796,17 +813,19 @@ fn fillShadowRows(s: *State, cr: page.zf.fun_rect, rt_y: i32, rows: i32, vis_row
 /// 把影子按当前 top 贴到窗口：最多 2 次 blit，零整块搬运。
 fn presentShadow(s: *State, cr: page.zf.fun_rect) void {
     const hw = s.hwnd orelse return;
+    const dc = win32.dcBegin(hw) orelse return;
+    defer win32.dcEnd(hw, dc);
     const rb: usize = @as(usize, @intCast(s.shadow_w)) * 4;
     const hh: usize = @intCast(s.shadow_h);
     const top: usize = @intCast(s.shadow_top);
     const uw: u32 = @intCast(s.shadow_w);
     if (top == 0 or top >= hh) {
-        win32.blitRgbaAt(hw, s.shadow[0..], uw, @intCast(hh), cr.x, cr.y);
+        win32.blitRgbaAtDc(dc, s.shadow[0..], uw, @intCast(hh), cr.x, cr.y);
         return;
     }
     const a_rows = hh - top;
-    win32.blitRgbaAt(hw, s.shadow[top * rb ..], uw, @intCast(a_rows), cr.x, cr.y);
-    win32.blitRgbaAt(hw, s.shadow[0..], uw, @intCast(top), cr.x, cr.y + @as(i32, @intCast(a_rows)));
+    win32.blitRgbaAtDc(dc, s.shadow[top * rb ..], uw, @intCast(a_rows), cr.x, cr.y);
+    win32.blitRgbaAtDc(dc, s.shadow[0..], uw, @intCast(top), cr.x, cr.y + @as(i32, @intCast(a_rows)));
 }
 
 /// 滚动快路：只回读新露出的 d 行，环形 top 挪 d 行，然后 1~2 次 blit。
@@ -826,11 +845,16 @@ fn contentScrollFast(s: *State, cr: page.zf.fun_rect, dy: i32) ?i64 {
     if (!fillShadowRows(s, cr, rt_y, d, vis_row, new_top)) return null;
     s.shadow_top = new_top;
     s.shadow_scroll += dy;
+    const t_rb = gfx.nowNs();
     presentShadow(s, cr);
     const t1 = gfx.nowNs();
     if (s.frame_trace) {
-        std.debug.print("[present] strip dy={d} rows={d} total={d:.2} ms\n", .{
-            dy, d, @as(f64, @floatFromInt(t1 - t)) / 1_000_000.0,
+        std.debug.print("[present] strip dy={d} rows={d} rb={d:.2} blit={d:.2} total={d:.2} ms\n", .{
+            dy,
+            d,
+            @as(f64, @floatFromInt(t_rb - t)) / 1_000_000.0,
+            @as(f64, @floatFromInt(t1 - t_rb)) / 1_000_000.0,
+            @as(f64, @floatFromInt(t1 - t)) / 1_000_000.0,
         });
     }
     return t1 - t;

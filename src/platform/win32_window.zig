@@ -658,6 +658,37 @@ pub fn blitRgba(h: HWND, buf: []const u8, w: u32, hgt: u32) void {
         );
     }
 
+/// 一帧里要贴多次时：先 dcBegin，反复 blitRgbaAtDc，最后 dcEnd。
+/// 每次 GetDC/ReleaseDC 在本机（SESSION 0 窗口 DC）是 ~0.5 ms 级的往返，别按块取。
+pub fn dcBegin(h: HWND) ?*anyopaque {
+    return GetDC(h);
+}
+
+pub fn dcEnd(h: HWND, dc: ?*anyopaque) void {
+    if (dc != null) _ = ReleaseDC(h, dc);
+}
+
+/// 同 blitRgbaAt，但用调用方给的 DC（配合 dcBegin/dcEnd 批量贴）。
+pub fn blitRgbaAtDc(dc: ?*anyopaque, buf: []const u8, w: u32, hgt: u32, dx: i32, dy: i32) void {
+    if (dc == null or w == 0 or hgt == 0 or buf.len == 0) return;
+    var bmi = makeBmi(w, hgt);
+    _ = StretchDIBits(
+        dc,
+        dx,
+        dy,
+        @intCast(w),
+        @intCast(hgt),
+        0,
+        0,
+        @intCast(w),
+        @intCast(hgt),
+        buf.ptr,
+        &bmi,
+        0,
+        0x00CC0020,
+    );
+}
+
 /// 从窗口客户区抓一帧，返回 RGBA（行紧凑）。调用方 free。
 pub fn captureClient(h: HWND, alloc: std.mem.Allocator, w: u32, hgt: u32) ![]u8 {
     const src = GetDC(h) orelse return error.NoDC;
