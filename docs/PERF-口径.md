@@ -26,7 +26,15 @@ zig build bench -Drelease -Dbench-runs=20
 
 # 加测一份真实页面
 zig build bench -Dfast -Dbench-file=C:\path\page.html
+
+# 报 parse 数必须用这个：禁掉一切 HTTP，量纯解析
+zig build bench -Dfast -Dbench-offline=true -Dbench-runs=20
 ```
+
+> **2026-12-22 起：报 parse 必须带 `-Dbench-offline=true`。**
+> 因为 bench 抓外部 CSS 是**真发网络**的，跨域样式表会把 100 ms 级的往返记进 parse。
+> 实测必应页 6 个跨域样式表让 parse 虚高 840 ms（占 86%），
+> 详见 `docs/PERF-网络混入parse-2026-12-22.md`。
 
 | 选项 | 默认 | 说明 |
 |---|---|---|
@@ -36,6 +44,7 @@ zig build bench -Dfast -Dbench-file=C:\path\page.html
 | `-Dbench-file` | 空 | 额外测一份外部 HTML（追加一行 `file`） |
 | `-Dbench-out` | `zig-out/bench.json` | JSON 落盘路径 |
 | `-Dbench-width` / `-Dbench-height` | 960 / 600 | 视口 |
+| `-Dbench-offline` | 关 | **禁掉一切 HTTP**（`import_css` 直接短路成 `Skip.offline`，连 URL 都不解析）。量「纯解析」的唯一正确姿势 |
 
 产物：`zig-out/bench.json` + stdout 一张表。不进 `zig build check`——它要真开 D3D11、跑几十轮，属于度量工具，不是门禁。
 
@@ -124,6 +133,11 @@ p95（同轮）：`s` parse 21.4 / script 35.6；`m` parse 40.3 / script 54.0；
 
 > **口径提醒**：`runs=10 < 20`，按 §9 的规矩**不进对比表**。本节只用于两件事：
 > （a）确认 ReleaseFast 档能把这套 bench 跑完；（b）看**段间比例**，而不是绝对值。
+>
+> **⚠ 2026-12-22 晚追加：本节的 parse 数字全部被网络污染。** 当时 bench 没有离线开关，
+> 外部样式表是真发出去的（必应页 6 个跨域表 ≈ 840 ms 全记进 parse）。
+> 本节的 parse 绝对值**不要再引用**；重测请用 `-Dbench-offline=true`，
+> 见 `docs/PERF-网络混入parse-2026-12-22.md`。
 
 | 页面 | 字节 | canvas | parse | layout | script | draw | raster | 合计 |
 |---|---|---|---|---|---|---|---|---|
@@ -154,10 +168,13 @@ p95（同轮）：`s` parse 21.4 / script 35.6；`m` parse 40.3 / script 54.0；
 ### 三个从基线里直接看出来的待查项
 
 1. **`parse` 是最大头**：`l` 42 KB 要 111 ms，约 **2.6 ms/KB**（≈0.06 ms/节点）；Chrome 解析同等 HTML 是毫秒级。
-   **2026-12-22 已归因完毕**，方向不是 gumbo、也不是 O(n²)：必应页 104 KB 的 2.8 秒里
-   gumbo 7 ms、建 DOM 24 ms、图片 56 ms，**2.2 秒全在 `el_link::parse_attributes`** ——
-   94 个 `<link rel=stylesheet>` 逐个回调 `import_css`，而适配层每次新建并清零 512 KB 缓冲。
-   改成复用缓冲后该段 2277 → 745 ms（debug 档）。详见 `PERF-parse归因-2026-12-22.md`。
+   **2026-12-22 已定性，但结论改过一次**：必应页 104 KB 的 2.8 秒里 gumbo 7 ms、建 DOM 24 ms、
+   图片 56 ms，剩下的大头记在 `el_link::parse_attributes`（94 个 `<link>` 逐个回调 `import_css`）。
+   第一版结论说是「每次新建并清零 512 KB 缓冲」（T19-A，实测 2277 → 745 ms）；
+   **当晚进一步实测推翻了它**：`import_css` 本体 **0.85 μs/次**（94 次共 80 μs），
+   真正的时间是其中 **6 个跨域绝对值 URL 被 bench 真发 HTTP**，每次 114–177 ms，
+   两轮合计 1677 ms，**占 parse 86% 以上**。所以：parse 慢不是解析慢，是串行等网络。
+   详见 `docs/PERF-网络混入parse-2026-12-22.md`。
    附带发现一个正确性缺陷：`Caps.max_sheets = 8` 会让真机上 94 张表只抓 8 张。
 2. **`script` 随页面规模涨**：`s` 21.8 → `l` 120.8 ms，而这三种夹具里**根本没有 `<script>`**。除固定 boot（约 20–25 ms）外，`Script.init` / `runInline` 还按节点数在花钱，值得单独查。
 3. **`draw` 的指令数恒为 93**：不是 bug，是 §4 说的视口裁剪；但意味着「长页面绘制成本」这台仪器量不到，要量得另开「滚到某位置画一帧」的用例（T6 的增量路径已在测）。
@@ -173,5 +190,9 @@ p95（同轮）：`s` parse 21.4 / script 35.6；`m` parse 40.3 / script 54.0；
 
 每次接入新能力（图片、网络、真定时器）各跑一次 `-Dfast -Dbench-runs=20`
 （2026-12-22 已记一条：`-Dfast -Dbench-runs=10`，commit `8ee278a`，见 §7-B；因不足 20 轮**只入档不进对比表**），把「日期 / commit / mode / 各段中位数」追加到本文档的基线表下方，**只追加不覆盖**，方便看趋势。真实站点与 Chrome 的同口径对比，等网络与图片接通后再做（协议见 §6）。
+
+**记账硬规矩（2026-12-22 立）**：一条 parse 数据入表前必须写清三件事——① 是否 `-Dbench-offline`；
+② `runs` 轮数；③ 页面有没有跨域资源。缺任何一条，这条数据就只能当「参考」，不能进对比表。
+理由：同一天同一个页面，联网跑 600–870 ms、纯解析跑几十毫秒，差 20 倍，全是网络。
 
 **注意 `zig-out/bench.json` 是"最后一次运行"覆盖写的**：它可能来自 debug 档或只跑 3 轮的临时验证（文件里有 `mode` 与 `runs` 字段会写明）。拿它当基线前先看这两个字段；`mode` 不是 `fast` 或 `runs` 不足 20 的数据，一律不进对比表。真正的基线以本文 §7 的表为准。
