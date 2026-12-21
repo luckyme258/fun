@@ -182,6 +182,7 @@ pub fn build(b: *std.Build) void {
     // ① litehtml 本体：C++ 核心 + gumbo 的 C 解析器，编成静态库给适配层和后续主程序共用
     // -Dlh-perf=true 会给上游打开自带的 LITEHTML_ENABLE_PERF 埋点（perf.h），
     // 只给诊断用；默认关，常规构建与 bench 数字不受影响。
+    const alloc_perf = b.option(bool, "alloc-perf", "统计全局 C++ new/delete（资源仪表用，默认关）") orelse false;
     const lh_perf = b.option(bool, "lh-perf", "给 litehtml 打开 LITEHTML_ENABLE_PERF（诊断用）") orelse false;
     const lh_cpp_flags: []const []const u8 = if (lh_perf)
         &.{ "-std=c++17", "-DLITEHTML_ENABLE_PERF" }
@@ -242,6 +243,46 @@ pub fn build(b: *std.Build) void {
         .linkage = .static,
     });
 
+    // ②-b 适配层只编一次（T20）。以前 25 个 module 各编一遍这个 5000 行 C++：
+    //     全量 9 分钟，改一次 host.zig 要赔 20 分钟（2026-12-22 实测）。
+    //     现在编成 object，各 module addObject 引用，链接期自然去重。
+    //     注意 flags 必须跟 litehtml 共用 lh_cpp_flags：perf.h 的 LITEHTML_PERF_SCOPE
+    //     只在 LITEHTML_ENABLE_PERF 下有实体（漏了会全展开成空宏，AGENTS §9.7 坑 1）。
+    const adapter_obj = b.addObject(.{
+        .name = "litehtml_adapter",
+        .root_module = blk: {
+            const m = b.createModule(.{ .target = target, .optimize = optimize });
+            m.link_libc = true;
+            m.link_libcpp = true;
+            m.addIncludePath(b.path("include"));
+            for (lh_incs) |q| m.addSystemIncludePath(lh_root.path(b, q));
+            m.addCSourceFiles(.{
+                .root = b.path("src/platform"),
+                .files = &.{"litehtml_adapter.cpp"},
+                .flags = lh_cpp_flags,
+            });
+            break :blk m;
+        },
+    });
+
+    // alloc-perf 只作用于 bench-res：单独编一份，绝不把 -DFUN_ALLOC_PERF 传染给其它 exe
+    const adapter_obj_alloc = if (alloc_perf) b.addObject(.{
+        .name = "litehtml_adapter_alloc",
+        .root_module = blk: {
+            const m = b.createModule(.{ .target = target, .optimize = optimize });
+            m.link_libc = true;
+            m.link_libcpp = true;
+            m.addIncludePath(b.path("include"));
+            for (lh_incs) |q| m.addSystemIncludePath(lh_root.path(b, q));
+            m.addCSourceFiles(.{
+                .root = b.path("src/platform"),
+                .files = &.{"litehtml_adapter.cpp"},
+                .flags = &.{ "-std=c++17", "-DFUN_ALLOC_PERF=1" },
+            });
+            break :blk m;
+        },
+    }) else null;
+
     // ② 适配层 + 纯 C 驱动探针：证明 fun/canvas.h 这套 C ABI 能被非 C++ 代码直接调用
     const adapter_mod = b.createModule(.{
         .target = target,
@@ -254,11 +295,8 @@ pub fn build(b: *std.Build) void {
     // 必须跟 litehtml 共用同一套 flags：perf.h 的 LITEHTML_PERF_SCOPE 只在
     // LITEHTML_ENABLE_PERF 下才有实体。漏了这层，adapter 里的埋点会全被展开成空宏
     // （2026-12-22 实测踩过：-Dlh-perf 打开后 ia: 一行都没输出）。
-    adapter_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = lh_cpp_flags,
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    adapter_mod.addObject(adapter_obj);
     adapter_mod.addCSourceFiles(.{
         .root = b.path("test"),
         .files = &.{"smoke_adapter.c"},
@@ -292,11 +330,8 @@ pub fn build(b: *std.Build) void {
     probe7c_mod.link_libcpp = true;
     probe7c_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7c_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7c_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7c_mod.addObject(adapter_obj);
     probe7c_mod.addCSourceFiles(.{
         .root = b.path("test"),
         .files = &.{"probe_t7c_rebuild.c"},
@@ -329,11 +364,8 @@ pub fn build(b: *std.Build) void {
     probe7d_mod.link_libcpp = true;
     probe7d_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7d_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7d_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7d_mod.addObject(adapter_obj);
     probe7d_mod.addCSourceFiles(.{
         .root = b.path("test"),
         .files = &.{"probe_t7d_mutate.c"},
@@ -369,11 +401,8 @@ pub fn build(b: *std.Build) void {
     probeSite_mod.linkSystemLibrary("user32", .{});
     probeSite_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probeSite_mod.addSystemIncludePath(lh_root.path(b, p));
-    probeSite_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probeSite_mod.addObject(adapter_obj);
     probeSite_mod.addCSourceFiles(.{
         .root = b.path("test"),
         .files = &.{"probe_site.c"},
@@ -533,11 +562,8 @@ pub fn build(b: *std.Build) void {
     probe7cpage_mod.link_libcpp = true;
     probe7cpage_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7cpage_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7cpage_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7cpage_mod.addObject(adapter_obj);
     probe7cpage_mod.linkLibrary(qjs_lib);
     probe7cpage_mod.linkLibrary(litehtml_lib);
 
@@ -575,11 +601,8 @@ pub fn build(b: *std.Build) void {
     app_mod.link_libcpp = true;
     app_mod.addIncludePath(b.path("include"));
     for (lh_incs) |q| app_mod.addSystemIncludePath(lh_root.path(b, q));
-    app_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    app_mod.addObject(adapter_obj);
     app_mod.linkLibrary(qjs_lib);
     app_mod.linkLibrary(litehtml_lib);
 
@@ -623,11 +646,8 @@ pub fn build(b: *std.Build) void {
     probe_net_mod.link_libcpp = true;
     probe_net_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe_net_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe_net_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe_net_mod.addObject(adapter_obj);
     probe_net_mod.linkLibrary(qjs_lib);
     probe_net_mod.linkLibrary(litehtml_lib);
 
@@ -656,11 +676,8 @@ pub fn build(b: *std.Build) void {
     probe_frames_mod.link_libcpp = true;
     probe_frames_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p3| probe_frames_mod.addSystemIncludePath(lh_root.path(b, p3));
-    probe_frames_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe_frames_mod.addObject(adapter_obj);
     probe_frames_mod.linkLibrary(qjs_lib);
     probe_frames_mod.linkLibrary(litehtml_lib);
 
@@ -693,11 +710,8 @@ pub fn build(b: *std.Build) void {
     probe_css_mod.link_libcpp = true;
     probe_css_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe_css_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe_css_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe_css_mod.addObject(adapter_obj);
     probe_css_mod.linkLibrary(qjs_lib);
     probe_css_mod.linkLibrary(litehtml_lib);
 
@@ -742,11 +756,8 @@ pub fn build(b: *std.Build) void {
     probe_images_mod.link_libcpp = true;
     probe_images_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe_images_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe_images_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe_images_mod.addObject(adapter_obj);
     probe_images_mod.linkLibrary(qjs_lib);
     probe_images_mod.linkLibrary(litehtml_lib);
 
@@ -770,11 +781,8 @@ pub fn build(b: *std.Build) void {
     probe7edom_mod.link_libcpp = true;
     probe7edom_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7edom_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7edom_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7edom_mod.addObject(adapter_obj);
     probe7edom_mod.linkLibrary(litehtml_lib);
     probe7edom_mod.linkLibrary(qjs_lib);
 
@@ -803,11 +811,8 @@ pub fn build(b: *std.Build) void {
     probe7estyle_mod.link_libcpp = true;
     probe7estyle_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7estyle_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7estyle_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7estyle_mod.addObject(adapter_obj);
     probe7estyle_mod.linkLibrary(litehtml_lib);
     probe7estyle_mod.linkLibrary(qjs_lib);
 
@@ -837,11 +842,8 @@ pub fn build(b: *std.Build) void {
     probe7erect_mod.link_libcpp = true;
     probe7erect_mod.addIncludePath(b.path("include"));
     for (lh_incs) |pp| probe7erect_mod.addSystemIncludePath(lh_root.path(b, pp));
-    probe7erect_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7erect_mod.addObject(adapter_obj);
     probe7erect_mod.linkLibrary(litehtml_lib);
     probe7erect_mod.linkLibrary(qjs_lib);
 
@@ -870,11 +872,8 @@ pub fn build(b: *std.Build) void {
     probe7escript_mod.link_libcpp = true;
     probe7escript_mod.addIncludePath(b.path("include"));
     for (lh_incs) |pp| probe7escript_mod.addSystemIncludePath(lh_root.path(b, pp));
-    probe7escript_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7escript_mod.addObject(adapter_obj);
     probe7escript_mod.linkLibrary(litehtml_lib);
     probe7escript_mod.linkLibrary(qjs_lib);
 
@@ -904,11 +903,8 @@ pub fn build(b: *std.Build) void {
     probe7ereact_mod.link_libcpp = true;
     probe7ereact_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7ereact_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7ereact_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7ereact_mod.addObject(adapter_obj);
     probe7ereact_mod.linkLibrary(litehtml_lib);
     probe7ereact_mod.linkLibrary(qjs_lib);
 
@@ -949,11 +945,8 @@ pub fn build(b: *std.Build) void {
     probe7emount_mod.link_libcpp = true;
     probe7emount_mod.addIncludePath(b.path("include"));
     for (lh_incs) |pp| probe7emount_mod.addSystemIncludePath(lh_root.path(b, pp));
-    probe7emount_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7emount_mod.addObject(adapter_obj);
     probe7emount_mod.linkLibrary(litehtml_lib);
     probe7emount_mod.linkLibrary(qjs_lib);
     probe7emount_mod.addImport("opts", react_opts.createModule());
@@ -982,11 +975,8 @@ pub fn build(b: *std.Build) void {
     probe7eevent_mod.link_libcpp = true;
     probe7eevent_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7eevent_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7eevent_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7eevent_mod.addObject(adapter_obj);
     probe7eevent_mod.linkLibrary(litehtml_lib);
     probe7eevent_mod.linkLibrary(qjs_lib);
     probe7eevent_mod.addImport("opts", react_opts.createModule());
@@ -1014,11 +1004,8 @@ pub fn build(b: *std.Build) void {
     probe7eiframe_mod.link_libcpp = true;
     probe7eiframe_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p2| probe7eiframe_mod.addSystemIncludePath(lh_root.path(b, p2));
-    probe7eiframe_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7eiframe_mod.addObject(adapter_obj);
     probe7eiframe_mod.linkLibrary(litehtml_lib);
     probe7eiframe_mod.linkLibrary(qjs_lib);
 
@@ -1047,11 +1034,8 @@ pub fn build(b: *std.Build) void {
     probe7erange_mod.link_libcpp = true;
     probe7erange_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7erange_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7erange_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7erange_mod.addObject(adapter_obj);
     probe7erange_mod.linkLibrary(litehtml_lib);
     probe7erange_mod.linkLibrary(qjs_lib);
 
@@ -1083,11 +1067,8 @@ pub fn build(b: *std.Build) void {
     probe7evue_mod.link_libcpp = true;
     probe7evue_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7evue_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7evue_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7evue_mod.addObject(adapter_obj);
     probe7evue_mod.linkLibrary(litehtml_lib);
     probe7evue_mod.linkLibrary(qjs_lib);
     probe7evue_mod.addImport("opts", vue_opts.createModule());
@@ -1116,11 +1097,8 @@ pub fn build(b: *std.Build) void {
     probe7ehit_mod.link_libcpp = true;
     probe7ehit_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| probe7ehit_mod.addSystemIncludePath(lh_root.path(b, p));
-    probe7ehit_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    probe7ehit_mod.addObject(adapter_obj);
     probe7ehit_mod.linkLibrary(litehtml_lib);
     probe7ehit_mod.linkLibrary(qjs_lib);
     probe7ehit_mod.addImport("opts", react_opts.createModule());
@@ -1155,11 +1133,8 @@ pub fn build(b: *std.Build) void {
     wpt_run_mod.link_libcpp = true;
     wpt_run_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| wpt_run_mod.addSystemIncludePath(lh_root.path(b, p));
-    wpt_run_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    wpt_run_mod.addObject(adapter_obj);
     wpt_run_mod.linkLibrary(litehtml_lib);
     wpt_run_mod.linkLibrary(qjs_lib);
     wpt_run_mod.addImport("opts", wpt_opts.createModule());
@@ -1183,7 +1158,12 @@ pub fn build(b: *std.Build) void {
     const bench_out = b.option([]const u8, "bench-out", "JSON 输出路径") orelse "zig-out/bench.json";
     const bench_w = b.option(u32, "bench-width", "视口宽（默认 960）") orelse 960;
     const bench_h = b.option(u32, "bench-height", "视口高（默认 600）") orelse 600;
+    // 离线档：把所有 HTTP 抓取短路掉，量「纯解析」到底多少。
+    // 不加这个开关，必应页那 6 个 r.bing.com 的样式表会被真发出去，
+    // 每次 100~180ms，全被记进 parse（2026-12-22 实测，见 docs/PERF-口径.md）。
+    const bench_offline = b.option(bool, "bench-offline", "bench 期间禁止一切 HTTP 抓取（量纯解析）") orelse false;
     const bench_opts = b.addOptions();
+    bench_opts.addOption(bool, "offline", bench_offline);
     bench_opts.addOption(usize, "runs", bench_runs);
     bench_opts.addOption([]const u8, "file", bench_file);
     bench_opts.addOption([]const u8, "out", bench_out);
@@ -1211,13 +1191,8 @@ pub fn build(b: *std.Build) void {
     bench_mod.link_libcpp = true;
     bench_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| bench_mod.addSystemIncludePath(lh_root.path(b, p));
-    bench_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        // 跟 litehtml 共用 lh_cpp_flags：-Dlh-perf 时才能让 adapter 里的
-        // LITEHTML_PERF_SCOPE 有实体（这个文件被 25 个模块各编一遍，见 TODO T19-C）
-        .flags = lh_cpp_flags,
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    bench_mod.addObject(adapter_obj);
     bench_mod.linkLibrary(qjs_lib);
     bench_mod.linkLibrary(litehtml_lib);
     bench_mod.addImport("bench_opts", bench_opts.createModule());
@@ -1232,7 +1207,6 @@ pub fn build(b: *std.Build) void {
     // 必须 -Dalloc-perf=true 才有分配与存活数字；不开也能跑，那两列恒 0。
     // 不进 check：要真开 D3D11、连开 10 页，属于度量工具不是门禁。
     // ------------------------------------------------------------------
-    const alloc_perf = b.option(bool, "alloc-perf", "统计全局 C++ new/delete（资源仪表用，默认关）") orelse false;
     const bench_res_out = b.option([]const u8, "bench-res-out", "资源仪表 JSON 输出路径") orelse "zig-out/bench_res.json";
 
     const res_opts = b.addOptions();
@@ -1244,10 +1218,7 @@ pub fn build(b: *std.Build) void {
     res_opts.addOption(bool, "alloc_perf", alloc_perf);
 
     // 分配计数只编进 bench_res 这一个可执行文件，常规构建与 bench 完全不受影响
-    const adapter_flags: []const []const u8 = if (alloc_perf)
-        &.{ "-std=c++17", "-DFUN_ALLOC_PERF=1" }
-    else
-        &.{ "-std=c++17" };
+    // flags 已并进 adapter_obj_alloc（T20），这里不再单独声明
 
     const res_mod = b.createModule(.{
         .root_source_file = b.path("test/bench_res.zig"),
@@ -1263,11 +1234,9 @@ pub fn build(b: *std.Build) void {
     res_mod.link_libcpp = true;
     res_mod.addIncludePath(b.path("include"));
     for (lh_incs) |ip| res_mod.addSystemIncludePath(lh_root.path(b, ip));
-    res_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = adapter_flags,
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用。
+    // alloc_perf 开时用带 -DFUN_ALLOC_PERF 的那份，否则用通用那份。
+    if (adapter_obj_alloc) |ao| res_mod.addObject(ao) else res_mod.addObject(adapter_obj);
     res_mod.linkLibrary(qjs_lib);
     res_mod.linkLibrary(litehtml_lib);
     res_mod.addImport("res_opts", res_opts.createModule());
@@ -1300,11 +1269,8 @@ pub fn build(b: *std.Build) void {
         .files = &.{"gumbo_probe.cpp"},
         .flags = &.{ "-std=c++17", "-Ithird_party/litehtml/src/gumbo/src" },
     });
-    parse_mod.addCSourceFiles(.{
-        .root = b.path("src/platform"),
-        .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
-    });
+    // adapter 已在上面编成共享 object（T20），这里只引用
+    parse_mod.addObject(adapter_obj);
     parse_mod.linkLibrary(qjs_lib);
     parse_mod.linkLibrary(litehtml_lib);
 

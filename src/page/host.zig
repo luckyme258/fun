@@ -90,6 +90,10 @@ const FontEntry = struct {
 pub const FrameSourceFn = @import("frames.zig").SourceFn;
 
 pub const Host = struct {
+    /// bench 离线档（`zig build bench -Dbench-offline`）：import_css 直接短路，不发网络。
+    /// 产品路径永远是 false；这个开关只为把「纯解析」从「解析+网络等待」里剥出来。
+    css_offline: bool = false,
+
     alloc: std.mem.Allocator,
     r: *gfx.Renderer,
     atlas: *text.Atlas,
@@ -806,6 +810,20 @@ fn cssDbgOn() bool {
     return S.cached == 1;
 }
 
+/// `FUN_IA_TIME=1`：逐次打印 import_css 的三段耗时（ns）。
+/// 专门绕开 C++ 的 lh-perf：那套框架每次 scope 自身要 ~0.6ms，会把被测对象淹没。
+fn iaTimeOn() bool {
+    const S = struct {
+        var cached: i8 = -1;
+    };
+    if (S.cached < 0) {
+        var wbuf: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_IA_TIME"), &wbuf, wbuf.len);
+        S.cached = if (n > 0 and wbuf[0] == '1') 1 else 0;
+    }
+    return S.cached == 1;
+}
+
 fn cbImportCss(
     user: ?*anyopaque,
     out: [*c]u8,
@@ -818,8 +836,34 @@ fn cbImportCss(
     const self = cast(user);
     if (out == null or cap <= 1 or url == null) return 0;
 
+    // 离线档（bench -Dbench-offline）：直接当跳过，绝不发网络。
+    // 放在最前面，连 URL 解析都不做——要量的是「解析器本身」，不是「解析器+网络」。
+    if (self.css_offline) {
+        self.stats.css_skipped += 1;
+        self.css_budget.last_skip = .offline;
+        return 0;
+    }
+
+    const ia_on = iaTimeOn();
+    const t0: i64 = if (ia_on) gfx.nowNs() else 0;
+    var t_span: i64 = t0;
+    var t_load: i64 = t0;
+    // defer 在任何 return 路径上都会跑，所以三个提前返回口也能被记到
+    defer if (ia_on) {
+        const t_end = gfx.nowNs();
+        const us = struct {
+            fn f(a: i64, b: i64) i64 {
+                return @divTrunc(b - a, 1000);
+            }
+        }.f;
+        std.debug.print("[ia] span={d}us load={d}us rest={d}us total={d}us\n", .{
+            us(t0, t_span), us(t_span, t_load), us(t_load, t_end), us(t0, t_end),
+        });
+    };
+
     const href = std.mem.span(url);
     const in_base = if (base_in == null) "" else std.mem.span(base_in);
+    if (ia_on) t_span = gfx.nowNs();
 
     // 账本改成**累计增量**：Budget 每页 reset，stats 不 reset，
     // 探针拿前后差值就是「这页抓了几张」，不会出现负数
@@ -829,10 +873,12 @@ fn cbImportCss(
     const fetch0 = self.css_budget.fetch_ms_total;
 
     var res = net.css.load(self.alloc, &self.css_budget, self.css_fetcher, self.doc_url[0..self.doc_url_len], href, in_base) catch {
+        if (ia_on) t_load = gfx.nowNs();
         self.stats.css_failed += 1;
         if (cssDbgOn()) std.debug.print("[css] href={s} → 内部错误\n", .{href});
         return 0;
     };
+    if (ia_on) t_load = gfx.nowNs();
     defer if (res) |*o| o.deinit();
 
     self.stats.css_sheets += self.css_budget.sheets - sheets0;

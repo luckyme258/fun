@@ -223,6 +223,8 @@ pub fn main() !void {
     defer list.deinit();
 
     var host = page.Host.init(alloc, &r, &atlas, &list);
+    // -Dbench-offline=true：所有 HTTP 抓取短路，量纯解析
+    host.css_offline = opts.offline;
     defer host.deinit();
     host.setViewport(@intCast(viewport_w), @intCast(viewport_h));
     host.bind();
@@ -230,8 +232,8 @@ pub fn main() !void {
     var st = State{ .r = &r, .atlas = &atlas, .list = &list, .host = &host };
 
     const commit = readCommit();
-    std.debug.print("[bench] mode={s} runs={d} 视口 {d}x{d} driver={d} commit={s}\n", .{
-        @tagName(builtin.mode), run_count, viewport_w, viewport_h, r.driver_type, commit,
+    std.debug.print("[bench] mode={s} runs={d} 视口 {d}x{d} driver={d} offline={} commit={s}\n", .{
+        @tagName(builtin.mode), run_count, viewport_w, viewport_h, r.driver_type, opts.offline, commit,
     });
 
     var results: [fixtures.fixtures.len + 1]PageResult = undefined;

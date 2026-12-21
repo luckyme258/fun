@@ -62,6 +62,7 @@ pub const Skip = enum {
     no_base, // 文档没 URL、也没有 <base href>：相对路径无从下手
     bad_url, // 拼不出绝对地址
     bad_scheme, // 不是 http(s)（data: / file: / chrome-extension: 等）
+    offline, // bench 离线档：网络被主动关掉，不是失败
     too_many,
     over_budget,
     sheet_too_big,
@@ -75,6 +76,7 @@ pub const Skip = enum {
             .no_base => "no_base",
             .bad_url => "bad_url",
             .bad_scheme => "bad_scheme",
+            .offline => "offline",
             .too_many => "too_many",
             .over_budget => "over_budget",
             .sheet_too_big => "sheet_too_big",
