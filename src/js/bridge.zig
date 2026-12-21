@@ -114,6 +114,22 @@ pub const Prelude =
     \\    this._attrs['style'] = s;
     \\    if (this.__p) __zf_setattr(this.__p, 'style', s); else this.__syncUp();
     \\  };
+    \\  // style 属性 -> 声明表（键是 camelCase，值原样）。每次取 .style 都重解析一遍：
+    \\  // 属性可能被 setAttribute / 解析器改过，不重解析就会出现「属性里有 color: green，
+    \\  // style.color 却是 undefined」——namespaced-attribute-mutations 的 16 条就卡在这。
+    \\  function __cssKey(k){ return String(k).replace(/-([a-zA-Z])/g, function(m, c){ return c.toUpperCase(); }); }
+    \\  function __cssParseInto(store, text){
+    \\    for (var k in store) delete store[k];
+    \\    var sp = String(text === undefined || text === null ? '' : text).split(';');
+    \\    for (var i = 0; i < sp.length; i++) {
+    \\      var p = sp[i], c = p.indexOf(':');
+    \\      if (c < 0) continue;
+    \\      var n = p.slice(0, c).replace(/^\s+|\s+$/g, '');
+    \\      var v = p.slice(c + 1).replace(/^\s+|\s+$/g, '');
+    \\      if (n === '') continue;
+    \\      store[__cssKey(n)] = v;
+    \\    }
+    \\  }
     \\  Node.prototype.__serialize = function(){
     \\    if (this.nodeType === 3) return esc(this._text);
     \\    if (this.nodeType === 8) return '<!--' + this._text + '-->';
@@ -133,7 +149,10 @@ pub const Prelude =
     \\    }
     \\    var name = this.tagName.toLowerCase();
     \\    var s = '<' + name;
-    \\    for (var k in this._attrs) s += ' ' + k + '="' + esc(this._attrs[k]) + '"';
+    \\    for (var k in this._attrs) {
+    \\      if (__isNSKey(k)) continue;   // 名字空间属性不参与 HTML 序列化
+    \\      s += ' ' + k + '="' + esc(this._attrs[k]) + '"';
+    \\    }
     \\    s += '>';
     \\    if (this._text) s += esc(this._text);
     \\    for (var i = 0; i < this.children.length; i++) s += this.children[i].__serialize();
@@ -729,6 +748,9 @@ pub const Prelude =
     \\  function docIsHTMLNode(root){
     \\    var d = root.nodeType === 9 ? root : (root.ownerDocument || null);
     \\    if (!d) return true;
+    \\    // contentType 是最可靠的判据（createDocument 出来的就是 application/xml）；
+    \\    // 没有 contentType 的实现再退回 _isXML 标记
+    \\    if (d.contentType !== undefined && d.contentType !== null) return String(d.contentType) === 'text/html';
     \\    return d._isXML !== true;
     \\  }
     \\  function qualName(n){ return (n.prefix ? n.prefix + ':' : '') + String(n.localName); }
@@ -894,15 +916,19 @@ pub const Prelude =
     \\    if (this.__p) __zf_setattr(this.__p, k, v); else this.__syncUp();
     \\  };
     \\  Node.prototype.getAttribute = function(k){
-    \\    k = this.__attrKey(k);
-    \\    return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
+    \\    var key = this.__keyByQName(k);
+    \\    return key === null ? null : this._attrs[key];
     \\  };
     \\  Node.prototype.hasAttribute = function(k){
-    \\    k = this.__attrKey(k);
-    \\    return Object.prototype.hasOwnProperty.call(this._attrs, k);
+    \\    return this.__keyByQName(k) !== null;
     \\  };
     \\  Node.prototype.removeAttribute = function(k){
-    \\    k = this.__attrKey(k);
+    \\    // 对外收 qualified name，对内（removeAttributeNS / toggleAttribute）直接传键
+    \\    if (!Object.prototype.hasOwnProperty.call(this._attrs, k)) {
+    \\      var qk = this.__keyByQName(k);
+    \\      if (qk === null) return;
+    \\      k = qk;
+    \\    }
     \\    var moHad = Object.prototype.hasOwnProperty.call(this._attrs, k);
     \\    var moOld = moHad ? this._attrs[k] : null;
     \\    delete this._attrs[k];
@@ -913,12 +939,15 @@ pub const Prelude =
     \\      if (this._attrNodes[k]) this._attrNodes[k].ownerElement = null;
     \\      delete this._attrNodes[k];
     \\    }
-    \\    if (this.__p) __zf_setattr(this.__p, k, ''); else this.__syncUp();
+    \\    if (__isNSKey(k)) this.__syncUp();
+    \\    else if (this.__p) __zf_setattr(this.__p, k, ''); else this.__syncUp();
     \\  };
     \\  // ---- 属性：命名空间版 + Attr 节点 + attributes(NamedNodeMap) ----
     \\  // HTML 文档里的元素属性名一律小写（attributes.html 一大半断言就在测这个）
     \\  Node.prototype.__htmlCase = function(){
-    \\    return this.namespaceURI === 'http://www.w3.org/1999/xhtml';
+    \\    // 两条都要：元素在 HTML 命名空间 + 文档是 HTML 文档。
+    \\    // 只判前者的话，XML 文档里的 HTML 元素会把 setAttributeNS("foo","A:B") 折成小写（WPT 有专测）
+    \\    return this.namespaceURI === 'http://www.w3.org/1999/xhtml' && docIsHTMLNode(this);
     \\  };
     \\  // XML Name 生产的校验。用这份 WPT 快照的口径（productions.js 只把空串列为非法，
     \\  // 其余 `invalid^Name` / `~` / `x:y:x` 都要求放过），拦空串、空白、控制字符和
@@ -1064,6 +1093,22 @@ pub const Prelude =
     \\      return false;
     \\    }
     \\  });
+    \\  // Q6：带名字空间的属性必须有独立键位（合成键），否则同名会顶掉 HTML 属性。
+    \\  function __nsKey(ns, local){ return String.fromCharCode(1) + 'ns|' + String(ns) + '|' + String(local); }
+    \\  function __isNSKey(k){ return typeof k === 'string' && k.length > 3 && k.charCodeAt(0) === 1; }
+    \\  Node.prototype.__attrKeys = function(){ var out = []; for (var k in this._attrs) out.push(k); return out; };
+    \\  // 按 qualified name 找第一个属性（**不分命名空间**）：规范里 getAttribute / hasAttribute /
+    \\  // removeAttribute / toggleAttribute 都是这个口径，只有 *NS 系列才按命名空间比。
+    \\  // HTML 元素把入参折成小写，但和存储的名字**精确**比（setAttributeNS("","ALIGN") 必须查不到）
+    \\  Node.prototype.__keyByQName = function(name){
+    \\    var want = this.__htmlCase() ? asciiLower(String(name)) : String(name);
+    \\    for (var k in this._attrs) {
+    \\      var a = this._attrNodes && this._attrNodes[k];
+    \\      var nm = a && a.name ? String(a.name) : k;
+    \\      if (nm === want) return k;
+    \\    }
+    \\    return null;
+    \\  };
     \\  Node.prototype.__attrKey = function(name){
     \\    var s = String(name);
     \\    return this.__htmlCase() ? s.toLowerCase() : s;
@@ -1116,13 +1161,17 @@ pub const Prelude =
     \\    }
     \\    // 同 (namespace, localName) 已存在就原地改，名字/前缀都不动（WPT：换前缀不该新增一条）
     \\    var prevKey = this.__findNS(norm, local);
-    \\    var key = prevKey !== null ? prevKey : this.__attrKey(qname);
+    \\    // 带名字空间的属性走合成键：否则 setAttributeNS('test','style',...) 会把 HTML 的 style 顶掉
+    \\    // 无命名空间时键就是 qualified name 原样（不折小写）：setAttributeNS("", "FOO")
+    \\    // 必须能和 "foo" 并存（getAttributeNames 用例要 4 条）
+    \\    var key = prevKey !== null ? prevKey : (norm !== null ? __nsKey(norm, local) : qname);
     \\    var moOld = Object.prototype.hasOwnProperty.call(this._attrs, key) ? this._attrs[key] : null;
     \\    this._attrs[key] = String(value);
     \\    if (!this._attrNodes) this._attrNodes = {};
     \\    var a = this._attrNodes[key];
     \\    if (!a) {
-    \\      a = makeAttr(this._doc, norm, key, String(value));
+    \\      // name 必须是 qualified name（不是合成键），否则 Attr.localName 拿不到真名
+    \\      a = makeAttr(this._doc, norm, qname, String(value));
     \\      this._attrNodes[key] = a;
     \\    }
     \\    // 直接写 _value（写 .value 会再发一条重复记录）；先建节点再发记录，
@@ -1130,8 +1179,13 @@ pub const Prelude =
     \\    a._value = String(value);
     \\    a.ownerElement = this;
     \\    if (g.__moNotify) g.__moNotify(this, 'attributes', { name: key, oldValue: moOld, ns: norm });
-    \\    if (key === 'style') this._styleStore = {};
-    \\    if (this.__p) __zf_setattr(this.__p, key, String(value)); else this.__syncUp();
+    \\    if (norm === null) {
+    \\      if (key === 'style') this._styleStore = {};
+    \\      if (this.__p) __zf_setattr(this.__p, key, String(value)); else this.__syncUp();
+    \\    } else {
+    \\      // 名字空间属性不该动原生 HTML 属性（xml:lang 之类），JS 层同步即可
+    \\      this.__syncUp();
+    \\    }
     \\  };
     \\  Node.prototype.getAttributeNS = function(ns, local){
     \\    var k = this.__findNS(ns, local);
@@ -1145,9 +1199,8 @@ pub const Prelude =
     \\    if (k !== null) this.removeAttribute(k);
     \\  };
     \\  Node.prototype.getAttributeNode = function(name){
-    \\    var k = this.__attrKey(name);
-    \\    if (!Object.prototype.hasOwnProperty.call(this._attrs, k)) return null;
-    \\    return this.__attrNode(k);
+    \\    var k = this.__keyByQName(name);
+    \\    return k === null ? null : this.__attrNode(k);
     \\  };
     \\  Node.prototype.getAttributeNodeNS = function(ns, local){
     \\    var k = this.__findNS(ns, local);
@@ -1158,8 +1211,8 @@ pub const Prelude =
     \\    if (attr.ownerElement && attr.ownerElement !== this) {
     \\      domError('the attribute is in use by another element', 'INUSE_ATTRIBUTE_ERR');
     \\    }
-    \\    var k = this.__attrKey(attr.name);
-    \\    var old = Object.prototype.hasOwnProperty.call(this._attrs, k) ? this.__attrNode(k) : null;
+    \\    var ok = this.__findNS(attr.namespaceURI, attr.localName);
+    \\    var old = ok === null ? null : this.__attrNode(ok);
     \\    this.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
     \\    var key = this.__findNS(attr.namespaceURI, attr.localName);
     \\    if (key !== null) {
@@ -1167,6 +1220,8 @@ pub const Prelude =
     \\      // 而且它必须带上 ownerElement——否则 Attr.lookupNamespaceURI 借不到元素的 xmlns。
     \\      attr.ownerElement = this;
     \\      attr._doc = this._doc;
+    \\      // 被换下来的旧 Attr 必须脱钩（WPT：`setAttributeNode doesn't have case-insensitivity 2`）
+    \\      if (old && old !== attr) old.ownerElement = null;
     \\      this._attrNodes[key] = attr;
     \\    }
     \\    return old;
@@ -1174,7 +1229,9 @@ pub const Prelude =
     \\  Node.prototype.setAttributeNodeNS = function(attr){ return this.setAttributeNode(attr); };
     \\  Node.prototype.removeAttributeNode = function(attr){
     \\    if (!attr || attr.ownerElement !== this) domError('attribute not owned by element', 'NOT_FOUND_ERR');
-    \\    this.removeAttribute(attr.name);
+    \\    // Q6：带名字空间的属性必须用 NS 路径删，否则会误删同名的 HTML 属性
+    \\    if (attr.namespaceURI) this.removeAttributeNS(attr.namespaceURI, attr.localName);
+    \\    else this.removeAttribute(attr.name);
     \\    attr.ownerElement = null;
     \\    return attr;
     \\  };
@@ -1191,19 +1248,23 @@ pub const Prelude =
     \\    return this;
     \\  };
     \\  Node.prototype.getAttributeNames = function(){
-    \\    var out = [];
-    \\    for (var k in this._attrs) out.push(k);
+    \\    // 顺序 = 插入序（对象键序天然如此）；合成键要翻译回 qualified name，
+    \\    // 所以同一个名字可能出现两次（HTML 的 style + test 命名空间的 style），规范就是这样
+    \\    var out = [], keys = this.__attrKeys();
+    \\    for (var i = 0; i < keys.length; i++) {
+    \\      var a = this._attrNodes && this._attrNodes[keys[i]];
+    \\      out.push(a && a.name ? String(a.name) : keys[i]);
+    \\    }
     \\    return out;
     \\  };
     \\  Node.prototype.toggleAttribute = function(name, force){
     \\    name = String(name);
     \\    if (!isValidName(name)) domError('toggleAttribute: invalid qualified name ' + name, 'INVALID_CHARACTER_ERR');
-    \\    var key = this.__attrKey(name);
-    \\    // 只认 namespace 为 null 的属性：setAttributeNS 写进去的同名属性不该被 toggle 掉
-    \\    // （WPT attributes.html：`toggleAttribute should set the first attribute with the given name`）。
-    \\    var exists = this.__findNS(null, key) !== null;
+    \\    var key = this.__keyByQName(name);
+    \\    // 按 qualified name 找、**不看命名空间**（WPT：两个不同命名空间的 "attr" 里要 toggle 掉第一个）
+    \\    var exists = key !== null;
     \\    if (exists && force !== true) { this.removeAttribute(key); return false; }
-    \\    if (!exists && force !== false) { this.setAttribute(key, ''); return true; }
+    \\    if (!exists && force !== false) { this.setAttribute(name, ''); return true; }
     \\    return exists;
     \\  };
     \\  Object.defineProperty(Node.prototype, 'attributes', {
@@ -1211,9 +1272,9 @@ pub const Prelude =
     \\      var self = this;
     \\      return new Proxy({}, {
     \\        get: function(t, k){
-    \\          var names = self.getAttributeNames();
-    \\          if (k === 'length') return names.length;
-    \\          if (k === 'item') return function(i){ return names[i] === undefined ? null : self.__attrNode(names[i]); };
+    \\          var keys = self.__attrKeys();
+    \\          if (k === 'length') return keys.length;
+    \\          if (k === 'item') return function(i){ return keys[i] === undefined ? null : self.__attrNode(keys[i]); };
     \\          if (k === 'getNamedItem') return function(n){ return self.getAttributeNode(n); };
     \\          if (k === 'getNamedItemNS') return function(ns, l){ return self.getAttributeNodeNS(ns, l); };
     \\          if (k === 'setNamedItem') return function(a){ return self.setAttributeNode(a); };
@@ -1227,14 +1288,43 @@ pub const Prelude =
     \\            if (!a) domError('no such attribute', 'NOT_FOUND_ERR');
     \\            return self.removeAttributeNode(a);
     \\          };
-    \\          if (typeof k === 'string' && /^[0-9]+$/.test(k)) return names[+k] === undefined ? undefined : self.__attrNode(names[+k]);
+    \\          if (typeof k === 'string' && /^[0-9]+$/.test(k)) return keys[+k] === undefined ? undefined : self.__attrNode(keys[+k]);
+    \\          if (typeof k === 'string') { var nk = self.__keyByQName(k); if (nk !== null) return self.__attrNode(nk); }
     \\          return t[k];
     \\        },
     \\        has: function(t, k){
-    \\          var names = self.getAttributeNames();
+    \\          var keys = self.__attrKeys();
     \\          if (k === 'length') return true;
-    \\          if (typeof k === 'string' && /^[0-9]+$/.test(k)) return +k < names.length;
+    \\          if (typeof k === 'string' && /^[0-9]+$/.test(k)) return +k < keys.length;
+    \\          if (typeof k === 'string' && self.__keyByQName(k) !== null) return true;
     \\          return k in t;
+    \\        },
+    \\        // Q3：NamedNodeMap 的自有属性 = 索引（可枚举）+ 名字（不可枚举），
+    \\        // Object.getOwnPropertyNames / hasOwnProperty 才看得见（attributes.html 有 6 条专测）
+    \\        ownKeys: function(t){
+    \\          var keys = self.__attrKeys(), out = [], i;
+    \\          for (i = 0; i < keys.length; i++) out.push(String(i));
+    \\          var names = self.getAttributeNames();
+    \\          var lc = self.__htmlCase();
+    \\          for (i = 0; i < names.length; i++) {
+    \\            var nm = names[i];
+    \\            // HTML 元素在 HTML 文档里只暴露全小写的 qualified name；名字去重（同名不同命名空间只露一次）
+    \\            if (lc && nm !== asciiLower(nm)) continue;
+    \\            if (out.indexOf(nm) < 0) out.push(nm);
+    \\          }
+    \\          return out;
+    \\        },
+    \\        getOwnPropertyDescriptor: function(t, k){
+    \\          var keys = self.__attrKeys();
+    \\          if (typeof k === 'string' && /^[0-9]+$/.test(k)) {
+    \\            if (+k >= keys.length) return undefined;
+    \\            return { value: self.__attrNode(keys[+k]), writable: false, enumerable: true, configurable: true };
+    \\          }
+    \\          if (typeof k === 'string') {
+    \\            var nk = self.__keyByQName(k);
+    \\            if (nk !== null) return { value: self.__attrNode(nk), writable: false, enumerable: false, configurable: true };
+    \\          }
+    \\          return Object.getOwnPropertyDescriptor(t, k);
     \\        }
     \\      });
     \\    }
@@ -2066,6 +2156,28 @@ pub const Prelude =
     \\    if (!list.length) domError('querySelector: empty selector', 'SYNTAX_ERR');
     \\    return list;
     \\  }
+    \\  // 选择器里的属性名匹配：HTML 元素在 HTML 文档里**不区分大小写**（`[*|TiTlE]` 要能匹配
+    \\  // `setAttributeNS(null, "TiTlE", …)` 存下来的原样大小写名）。hasAttribute 那条路径相反，
+    \\  // 只把入参折小写、和存储名精确比 —— 两套口径 WPT 分开测，别混。
+    \\  function __matchAttrValue(el, A, name){
+    \\    var k0 = el.__attrKey(name);
+    \\    if (A[k0] !== undefined) return A[k0];
+    \\    // 这里只看命名空间，不看文档类型：cloneNode / 搬运出来的节点 _doc 可能缺失，
+    \\    // 用 __htmlCase() 会判成 false，Detached/Fragment 两个上下文的用例就漏匹配
+    \\    var ens = el.namespaceURI;
+    \\    if (ens !== 'http://www.w3.org/1999/xhtml') return undefined;
+    \\    var want = asciiLower(String(name));
+    \\    for (var k in A) {
+    \\      var an = el._attrNodes && el._attrNodes[k] && el._attrNodes[k].name;
+    \\      var nm;
+    \\      if (an) nm = String(an);
+    \\      // 合成键（名字空间属性）在 cloneNode 之后可能丢了 _attrNodes，键本身还留着名字：\1ns|<ns>|<local>
+    \\      else if (__isNSKey(k)) nm = String(k).slice(String(k).lastIndexOf('|') + 1);
+    \\      else nm = String(k);
+    \\      if (asciiLower(nm) === want) return A[k];
+    \\    }
+    \\    return undefined;
+    \\  }
     \\  function matchCompound(el, c, scope){
     \\    if (c.ns === 'none') {
     \\      var en = el.namespaceURI;
@@ -2082,7 +2194,7 @@ pub const Prelude =
     \\    }
     \\    for (var a = 0; a < c.attrs.length; a++) {
     \\      var at = c.attrs[a];
-    \\      var av = A[el.__attrKey(at.name)];
+    \\      var av = __matchAttrValue(el, A, at.name);
     \\      if (av === undefined) return false;
     \\      if (at.op === null) continue;
     \\      var want = at.value;
@@ -2487,7 +2599,19 @@ pub const Prelude =
     \\  // 逐个 defineProperty 更可控，也方便以后单独给某个类型加语义（如 load 只触发一次）。
     \\  (function(){
     \\    var types = ["load", "error", "abort", "unload", "beforeunload", "message",
-    \\                 "readystatechange", "scroll", "resize", "focus", "blur", "hashchange"];
+    \\                 "readystatechange", "scroll", "resize", "focus", "blur", "hashchange",
+    \\                 "click", "dblclick", "auxclick", "contextmenu", "mousedown", "mouseup",
+    \\                 "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave",
+    \\                 "pointerdown", "pointerup", "pointermove", "pointerover", "pointerout",
+    \\                 "pointerenter", "pointerleave", "pointercancel",
+    \\                 "touchstart", "touchmove", "touchend", "touchcancel",
+    \\                 "keydown", "keyup", "keypress", "input", "change", "submit", "reset",
+    \\                 "focusin", "focusout", "wheel", "drag", "dragstart", "dragend",
+    \\                 "dragenter", "dragleave", "dragover", "drop",
+    \\                 "copy", "cut", "paste", "select", "selectstart",
+    \\                 "animationend", "animationstart", "animationiteration",
+    \\                 "transitionend", "transitionrun", "transitionstart",
+    \\                 "toggle", "slotchange", "cancel", "close", "invalid", "search"];
     \\    for (var i = 0; i < types.length; i++) {
     \\      (function(t){
     \\        Object.defineProperty(Node.prototype, "on" + t, {
@@ -2648,11 +2772,14 @@ pub const Prelude =
     \\  });
     \\  Object.defineProperty(Node.prototype, 'style', {
     \\    get: function(){
+    \\      if (!this._styleStore) this._styleStore = {};
+    \\      var raw = this._attrs ? this._attrs['style'] : undefined;
+    \\      __cssParseInto(this._styleStore, raw === undefined ? '' : raw);
     \\      if (!this._styleProxy) {
     \\        var self = this;
-    \\        if (!this._styleStore) this._styleStore = {};
     \\        this._styleProxy = new Proxy(this._styleStore, {
     \\          set: function(t, k, v){
+    \\            if (typeof k === 'symbol') { t[k] = v; return true; }
     \\            t[k] = String(v);
     \\            try {
     \\              self.__flushStyle();
@@ -2663,7 +2790,24 @@ pub const Prelude =
     \\            }
     \\            return true;
     \\          },
-    \\          get: function(t, k){ return t[k]; }
+    \\          // CSSStyleDeclaration 的最小口径：属性名取值 + cssText/length/item/getPropertyValue/
+    \\          // setProperty/removeProperty。取不到的一律回空串（规范如此，不是 undefined）
+    \\          get: function(t, k){
+    \\            if (typeof k === 'symbol') return t[k];
+    \\            if (k === 'cssText') {
+    \\              var out = '';
+    \\              for (var q in t) out += self.__cssName(q) + ': ' + t[q] + '; ';
+    \\              return out.replace(/\s+$/, '');
+    \\            }
+    \\            if (k === 'length') { var n = 0; for (var q1 in t) n++; return n; }
+    \\            if (k === 'item') return function(i){ var j = 0; for (var q2 in t) { if (j === +i) return self.__cssName(q2); j++; } return ''; };
+    \\            if (k === 'getPropertyValue') return function(p){ var v = t[__cssKey(p)]; return v === undefined ? '' : String(v); };
+    \\            if (k === 'getPropertyPriority') return function(p){ return ''; };
+    \\            if (k === 'setProperty') return function(p, v){ t[__cssKey(p)] = String(v); self.__flushStyle(); };
+    \\            if (k === 'removeProperty') return function(p){ var kk = __cssKey(p), old = t[kk]; delete t[kk]; self.__flushStyle(); return old === undefined ? '' : String(old); };
+    \\            var v2 = t[k];
+    \\            return v2 === undefined ? '' : v2;
+    \\          }
     \\        });
     \\      }
     \\      return this._styleProxy;
@@ -2672,8 +2816,8 @@ pub const Prelude =
     \\    // 否则 toggleAttribute('style') 看不到它（WPT attributes.html 有这条）。
     \\    set: function(v){
     \\      this.setAttribute('style', String(v));
-    \\      this._styleStore = {};
-    \\      this._styleProxy = null;
+    \\      if (!this._styleStore) this._styleStore = {};
+    \\      __cssParseInto(this._styleStore, String(v));
     \\    }
     \\  });
     \\  // classList 的 token 规则：空串是 SyntaxError、带空白是 InvalidCharacterError，
@@ -2877,14 +3021,16 @@ pub const Prelude =
     \\  });
     \\  function makeAttr(ownerDoc, ns, name, value){
     \\    var fq = String(name);
-    \\    var parts = fq.split(':');
+    \\    var xmlns = (ns === undefined || ns === null || ns === '') ? null : String(ns);
+    \\    // 只有带命名空间才拆前缀：setAttribute("pre:fix") 的 localName 规范就是 "pre:fix"
+    \\    var parts = xmlns === null ? [fq] : fq.split(':');
     \\    var a = Object.create(ATTR_PROTO);
     \\    a.nodeType = 2;
     \\    a.name = fq;
     \\    a.nodeName = fq;
     \\    a.localName = parts.length > 1 ? parts[1] : fq;
     \\    a.prefix = parts.length > 1 ? parts[0] : null;
-    \\    a.namespaceURI = (ns === undefined || ns === null || ns === '') ? null : String(ns);
+    \\    a.namespaceURI = xmlns;
     \\    a.value = value === undefined ? '' : String(value);
     \\    a.specified = true;
     \\    a.ownerDocument = ownerDoc || null;

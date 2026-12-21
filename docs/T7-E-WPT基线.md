@@ -1771,3 +1771,79 @@ doctype 只挂在 `doc.doctype` 字段上，**没进 `children`**，所以 WPT �
 | `wfull15` | **3880/4350** | **89.20%** | Q2b +4 |
 
 距 90%（3915）还差 **35 条**。批次周期已降到：编译 ~60 s + 抽样 3 s + 并行全量 ~170 s + 对账/提交 ~60 s ≈ **5 分钟**。
+### 25-14 Q3+Q6 合批：属性表（有序 NamedNodeMap + 命名空间隔离）
+
+用户批准的唯一合批（理由：`attributes` 与 `namespaced-attribute-mutations` 各 20 条、同一根因族，一次存储改造拿走两簇）。
+**六个真根因，全部先探针出数字再动手。**
+
+#### 25-14-1 探针先行（两个探针）
+
+`probe_attr.html`（改前，故意让断言失败把真数字打进 `R` 行）：
+
+```
+names=["b","a"] len=2 a0=b=1 item0=b  || own=[]  || htmlstyle=after || nsstyle=after || names2=["style"]
+```
+
+- 插入顺序、`attributes[0]`、`item(0)` **本来就是对的** —— 别在顺序上瞎改；
+- `own=[]`：NamedNodeMap 一条自有属性都没有（6 条 own property 用例全挂）；
+- **`htmlstyle=after`**：`setAttributeNS('test','style','after')` 把 HTML 的 `style` 顶了 —— 这是 Q6 的核心。
+
+`probe_style.html`（同一轮，顺带验 `.style` 与 `on*`）：
+
+```
+stylecolor=undefined || gPV=nogpv || cssText=undefined || svgcolor=undefined || onclick_is_fn=function || listener_n=1
+```
+
+- `.style` 是**空壳**：Proxy 包着 `_styleStore`，但那个表只由 `el.style.x = v` 填，属性里写进去的值从不反解回来；
+- `on*` 赋值能存、`addEventListener` 能响，但 `dispatchEvent` **不调** `el.onclick`（`__on` 表里没有 `click`）。
+
+#### 25-14-2 六个根因
+
+| # | 症状 | 真因 | 修法 |
+|---|---|---|---|
+| 1 | `setAttributeNS(ns,'style')` 顶掉 HTML `style` | 属性存储是**单一键位空间**，键就是 qualified name | 带命名空间的属性改用**合成键** `\1ns\|<ns>\|<local>`（`__nsKey`/`__isNSKey`）；序列化跳过、不同步原生 `__zf_setattr`、`removeAttribute` 单独分支 |
+| 2 | `getAttributeNS` 恒 null（改合成键后） | 建 Attr 时 `name` 传成了合成键本身 → `Attr.localName` 是键不是名字 | `makeAttr` 收 qualified name |
+| 3 | `own=[]`、own property 系列 6 条 | NamedNodeMap 只有 `get`/`has`，没有 `ownKeys`/`getOwnPropertyDescriptor` | 补齐：索引**可枚举**、名字**不可枚举**、HTML 文档里的 HTML 元素只暴露全小写名、同名不同命名空间**去重** |
+| 4 | `style.color` 恒 undefined | `.style` 从不反解 `style` 属性 | 每次取 `.style` 重解析，并补 `cssText/length/item/getPropertyValue/setProperty/removeProperty` |
+| 5 | `el.onclick` 存得住但不触发 | `on*` 只登记 12 个类型（load/error/scroll…），没有 `click` | 补全 60+ 标准事件名（点击/鼠标/指针/触摸/键盘/输入/焦点/拖放/过渡动画…） |
+| 6 | 大小写 / 前缀 / 属性匹配口径全乱 | 属性**查找口径**错了：非 `*NS` 系列必须按 **qualified name** 找、**不分命名空间** | `getAttribute`/`hasAttribute`/`getAttributeNode`/`removeAttribute`/`toggleAttribute` 全走 `__keyByQName`；`setAttributeNS` 不再折小写；`makeAttr` 无命名空间时**不拆前缀**（`localName` 就是 `pre:fix`）；`__htmlCase` 同时要求"元素在 XHTML 命名空间" **且** "文档是 HTML 文档" |
+
+顺带挖出一个**真 bug**：`toggleAttribute` 的添加分支写的是 `this.setAttribute(key, '')`，而 `key` 在"不存在"时**必为 null** ——
+一直在建一个名为 `"null"` 的属性。改成 `this.setAttribute(name, '')` 后，5 条 toggle 用例一次性转绿。
+
+#### 25-14-3 回归：选择器属性名大小写（`ParentNode-querySelector-All` 1975 → 1971）
+
+`wfull18` 唯一的 DOWN。根因是**两套口径必须分开**：
+
+- **存储**：`setAttributeNS("", "TiTlE", …)` 按规范**保留原样大小写**（WPT `attributes` 明确要求 `getAttributeNS(null,"ALIGN")` 取得到、`getAttribute("align")` 取不到）；
+- **选择器**：`[*|TiTlE]` 在 HTML 文档里必须**大小写不敏感**匹配。
+
+修法：`__matchAttrValue` —— 先按 `__attrKey` 精确命中；未命中且元素在 XHTML 命名空间时，按 ASCII 小写扫全部属性名。
+第二层坑：Detached / Fragment 两个上下文的那条匹配项是 `setAttributeNS("http://www.example.org/ns","title","")`（走合成键），
+`cloneNode` 之后 `_attrNodes` 丢了，回退时只能拿到键本身 → 从合成键**反解 localName**（`lastIndexOf('|')` 之后那段）。
+
+#### 25-14-4 实测数字
+
+| 文件 | 批前 | 批后 | 增量 |
+|---|---|---|---|
+| `attributes.html` | 47/67 | **65/67** | +18 |
+| `namespaced-attribute-mutations.html` | 4/24 | **21/24** | +17 |
+| `attributes-namednodemap.html` | 3/7 | **7/7** | +4 |
+| `Document-createEvent.https.html` | 273 | 279 | +6 |
+| **全量 `wfull18`** | 3880/4350 = 89.20% | **3926/4350 = 90.25%** | **+46** |
+
+`wfull18` 唯一 DOWN 是上面那条选择器回归。修完之后 `wfull19`：**3930/4350 = 90.34%，DOWN 0**，`ParentNode-querySelector-All` 回到 1975。
+
+#### 25-14-5 口径差异挂账（不修语义去迎合）
+
+| 用例 | WPT 期望 | 现行规范 | 处置 |
+|---|---|---|---|
+| `setAttribute should set the first attribute with the given name` | `setAttribute("attr")` 把**同名不同命名空间的两条**都改成新值、且不新增 | 只动 `(null, localName)` 那条，没有就新增 | **记口径**，不削语义 |
+| `setAttribute should set the attribute with the given qualified name` | 同上，期望值按 Blink 历史行为写 | 同上 | **记口径** |
+| `slot` / `iframe src` / `option selected` 三条 | 命名空间属性不该产生 HTML 语义 | 我们缺 Shadow DOM slot 分配、iframe 导航、select 语义 | 挂给 `T7-W-SHADOW` / `T7-W-Q7` 后续批 |
+
+#### 25-14-6 踩坑（已并入 §7.x 纪律）
+
+1. **同一时刻只允许一个 `wpt_run`**：两个进程跑同一份 1975 断言的大文件，在 2 核机器上互相抢 CPU，两个都慢到像死。
+2. **被打断的命令不代表进程结束**：一次被打断的 Bash 其实已经把跑测进程拉起来了，事后必须核进程表（`Get-Process wpt_run`）再起新的。
+3. **补丁锚点漏写 `\\` 前缀**：bridge.zig 里的 JS 全在 Zig 多行字符串里，注释行少了 `\\` 就变成 Zig 代码，直接 `error: expected ';' after declaration`。

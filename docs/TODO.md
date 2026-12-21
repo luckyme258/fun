@@ -1226,15 +1226,38 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 | Q1 | 类名/标签名匹配 | 44 | 点 | 低 | **已收（`wfull10` +41，DOWN 0）**：ASCII 空白切词（20 条全消）+ 命名空间分口径比 qualifiedName + `createElement` 走 ASCII 小写；`wfull10` 3830/4350 = 88.05% |
 | Q1b | `HTMLCollection` 属性语义（`listProxy` 承重墙） | ~8 | 共享件 | 中 | **半收（`wfull11` +2）**：只读 `set` 陷阱已入（严格模式抛 TypeError）；**故意留下** `item`/`namedItem` 遮蔽 + `ownPropertyNames`（两文件各 2 条），等后续批次 |
 | Q2 | `Node-replaceChild` 15 / `insertBefore` 13 / `removeChild` 10 的异常与顺序 | **26~28**（原 38，扣 9 条 `frames`） | 点 | 中 | **探针已跑（2026-12-21），真根因三项**：① `createHTMLDocument`/`createDocument(doctype)` 不建 doctype 节点（`doc.doctype` null、`kids=[1]`），先做这个；② `replaceChild` 的 child-is-child 检查跑在 `ensurePreInsertionValidity` 之前（5 条 order 类）；③ doctype 相对顺序校验依赖 ① |
-| Q3 | `attributes` 有序 NamedNodeMap + `getAttributeNames` 顺序 + own property names（`attributes` 20 / `namednodemap` 5 / `are-nodes` 1） | 26 | 面 | 中高 | 动属性存储顺序，必须全量对账 |
+| Q3 | `attributes` 有序 NamedNodeMap + `getAttributeNames` 顺序 + own property names（`attributes` 20 / `namednodemap` 5 / `are-nodes` 1） | 26 | 面 | 中高 | **已收（`wfull18` +18，`attributes` 47→65/67）**：own property 语义（索引可枚举/名字不可枚举/小写过滤/去重）+ 查找口径改走 **qualified name**（含 `__keyByQName`）+ `makeAttr` 无命名空间不拆前缀 + `__htmlCase` 加文档类型判据 |
 | Q4 | `ChildNode.before/after/replaceWith` | 12 | 点 | 低 | **已收（`wfull12` +21）**：改规范算法（viable 兄弟 + 参数整体收进片段 + 一次插回）；`after` 33→45、`replaceWith` 24→33 |
 | Q5 | `getSelection` 最小选区模型 6 + `createTreeWalker` 10 调用 | 16 | 点 | 低 | 两个小批合一次编译 |
-| Q6 | 命名空间属性隔离：`namespaced-attribute-mutations` 20（带命名空间的同名 `style`/事件/`slot`/`src`/`type`/`selected` 不该影响 HTML 语义） | 20 | 面 | 中 | 与 Q3 同族，Q3 收完接着做 |
+| Q6 | 命名空间属性隔离：`namespaced-attribute-mutations` 20（带命名空间的同名 `style`/事件/`slot`/`src`/`type`/`selected` 不该影响 HTML 语义） | 20 | 面 | 中 | **已收（与 Q3 合批，`wfull18` +17，4→21/24）**：合成键 `\1ns\|<ns>\|<local>` 隔离 + `.style` 反解补 CSSOM + `on*` 补 60+ 类型；**余 3 条挂账**（slot / iframe src / option selected 属别的批） |
 | Q7 | form 关联（`form-owner-after-move` 15） | 15 | 面 | 中 | |
 | Q8 | realm 一族：未连接 iframe 的 `contentWindow.document`（34，6 文件） | 34 | 环境 | 高 | 带开关，先抽 6 文件 |
 | Q9 | SHADOW 批 2：`<slot>` 分配 / flat tree | 7+ | 面 | 中 | 牵扯选择器与序列化 |
 | Q10 | `relevant-mutations`（`<img>` / `<picture>` / `<source>`） | 2 | 面 | 低 | 要引入 relevant mutation |
 | Q11 | `HTMLInputElement.type` 反射与净化 | 1 | 点 | 低 | **已收（`wfull12` +1）**：get/set + 22 个已知类型净化，MO 记录能发出来 |
+
+### 下一批排序（按 `wfull18` 实测重排，2026-12-21）
+
+口径：全量 391 文件 **3930/4350 = 90.34%**（`wfull19`，DOWN 0），剩余 **420 条**失败，其中 289 条集中在下面 8 个批次，131 条散在 240 个文件里（长尾）。
+排序不是"条数最大的先做"，而是 **条数 ÷ 风险 ÷ 依赖**：先把"点层、低风险、单文件就能验"的吃掉，
+把"面层、要动共享件"的按依赖串联，把"环境层"压到最后并带开关。
+
+| 顺序 | 批次 | 实测失败 | 文件数 | 层 | 风险 | 依赖 | 为什么排这里 |
+|---|---|---|---|---|---|---|---|
+| 1 | **Q5** `getSelection` + `createTreeWalker` | **10** | 2 | 点 | 低 | 无 | 只有 2 个文件、纯新增 API，一天内能收；先拿它把"批次节奏"跑顺（编译→抽样→全量→提交都在 5 分钟内） |
+| 2 | **Q14** Element 名与匹配（`tagName` 6 / `matches-disabled` 8 / `name-validation` 5 / `closest` 2 / `getElementById-namespaced-id` 4） | **29** | 14 | 点+面 | 中 | Q1 已收（匹配口径已统一） | 都是"某个 API 的边界没对齐"，共用 Q1 那套 ASCII 小写口径，改动面小、验证快 |
+| 3 | **Q12** Node 面（`removeChild` 10 / `textContent` 9 / `replaceChild` 5 / `insertBefore` 5 / `childNodes` 5 / `normalize` 6 / `parentNode` 4） | **78** | 34 | 面 | 中 | Q2 已收（插入校验链） | 单批收益最大且全是高频 API，真实站点最容易踩；但一次动"节点插入/删除"主链，必须全量对账 |
+| 4 | **Q10** MutationObserver 面（`sanity` 6 / `callback-arguments` 1 / 其余散条） | **15** | 14 | 面 | 低 | Q11 已收（`type` 反射能发记录） | 修 Q12 时会动 `__moNotify`，紧跟其后做，把"记录口径"一次对齐 |
+| 5 | **Q7** form 关联（`form-owner-after-move` 15 / `listed-form-element-reset` 4） | **21** | 5 | 面 | 中 | 无 | 单文件 15 条，根因集中（`form` 关联在移动后失效），一个 `formOwner` 重算就能收 |
+| 6 | **Q13** moveBefore 面（`child-list-selector-invalidation` 8 / `custom-element-move-reactions` 7 / `radio-groups` 7 / `shadow-root` 7 / `disconnecting-subtree` 5） | **78** | 54 | 面 | 中高 | Q12 + Q9（选择器失效通知、slot 分配） | 条数第二多，但**分散在 54 个文件**，且依赖"选择器缓存失效"与自定义元素反应链；放在 Q12/Q9 之后收，能一次吃干净 |
+| 7 | **Q9** shadow / slot（`dialog-moveBefore-shadow-root` 7 / `moveBefore-dir-auto-shadow-host` 2 / 其余散条） | **23** | 21 | 面 | 中 | Q13 共享"flat tree" | 与 Q13 共用 flat tree；先做 slot 分配再回头收 moveBefore 的 shadow 分支 |
+| 8 | **Q8** realm / adoption 一族 | **68** | 29 | 环境 | **高** | 必须带开关（§8.2） | 动的是"文档怎么创建 / 节点跨文档怎么活"，会让一批**从没执行过的路径**变成执行；按纪律带开关、先抽 6 文件、DOWN 必须 0 |
+
+**长尾（131 条 / 240 文件）**：不做单独立批，挂在每批的"顺带扫"里——每批全量后按 `recon2.py` 的 UP 列表看有没有撞上，
+撞上的直接并进当前批（同一次编译），没撞上的留到 92% 以后按文件批量清。
+
+**判据（写进每批开工第一句）**：这一批动的是"点"还是"面"？动"面"就必须先跑抽样 + 全量两轮，
+且全量 DOWN 必须 0 才算收（§7.5）。
 
 **不做（写死，别再来回讨论）**：Custom Elements 全族（11）；`test_driver` / `EventWatcher` / `format_value` / `trusted_request` / `frames` 等 harness 依赖（约 40）；依赖真实布局的 `offsetTop` / `offsetHeight`。
 
