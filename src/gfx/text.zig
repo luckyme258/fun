@@ -268,7 +268,9 @@ pub const TextSystem = struct {
         if (need == GDI_ERROR) return error.GlyphOutlineFailed;
 
         // 空白字形（空格、换行）：没有墨迹，正常返回 0 字节
-        if (gm.black_box_x == 0 or gm.black_box_y == 0) {
+        if (gm.black_box_x == 0 or gm.black_box_y == 0 or need == 0) {
+            // need == 0 但 black_box 非零：这个码点在本字体里没有轮廓（真站点上常见，
+            // 比如汉字/emoji 落到回退字体）。**当空白处理**，绝不能拿非零宽高去索引空缓冲。
             return .{ .rect = null, .w = 0, .h = 0, .bearing_x = 0, .bearing_y = 0 };
         }
 
@@ -301,7 +303,9 @@ pub const TextSystem = struct {
                     while (bx < ss) : (bx += 1) {
                         const sx = xx * ss + bx;
                         if (sx >= gm.black_box_x) break;
-                        const v: u32 = buf[@as(usize, sy) * src_stride + @as(usize, sx)];
+                        const off = @as(usize, sy) * src_stride + @as(usize, sx);
+                        if (off >= buf.len) break; // 轮廓比声明的小：越界当 0，不让它 panic
+                        const v: u32 = buf[off];
                         sum += @min(v, 64);
                     }
                 }
