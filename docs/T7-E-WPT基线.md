@@ -1923,3 +1923,123 @@ InvalidCharacterError|ctor=DOMException      <- setAttribute("a b")（正确）
 1. **`Start-Sleep` 在工具调用里被用户消息打断，`.done` 就没写出来** —— 之后我误判"编译没起来"重起一次；正确做法是起来后立刻返回，用独立调用去查 `.done`，别把"等"塞进同一个命令里。
 2. **`.done` 还是空的就去跑测 = 跑了旧二进制**：`q5s2` 就是这样跑的，`assert_throws_js` 那条错误照旧，差点误判"改了没用"。跑测前必须先确认 `.done=0`。
 3. **僵尸启动器复发**：`wfull20` 起的时候 `wfull19` 的 `run_full2` 主壳还活着（两个），按 §7.7 清掉旧的，只留一个 tag。
+
+### 26 Q14 批次：元素名与匹配（`tagName` / `:disabled` / 名字校验 / `closest` / 表单属主）（2026-12-21）
+
+#### 26-1 基线不是"29 条"
+
+工单里 Q14 写的是「29」，那是**子文件数**。按清单实测：
+
+```
+F Element-tagName.html                      tests=6  pass=0  fail=6
+F Element-matches-disabled-pseudo-class.html tests=11 pass=3  fail=8
+F name-validation.html                      tests=5  pass=0  fail=5
+F Element-closest.html                      tests=29 pass=27 fail=2
+F getElementById-namespaced-id.html         tests=4  pass=0  fail=4
+SUMMARY files=5 tests=55 pass=30 fail=25 rate=54.55%
+```
+
+**口径：以后批次数字一律以 `tests=` 为准，工单里的数字只当文件数看。**
+
+#### 26-2 `tagName` 是「命名空间 + 文档类型」两个条件，不是一个
+
+旧实现把它写成构造期的 `String(tag).toUpperCase()` 数据字段，两个测试组直接判错：SVG 的 `svg` 变 `SVG`、XML 文档里的 `div` 变 `DIV`、`createElementNS(HTML,"x:b")` 答 `x:b`。
+
+改成 `Node.prototype` 上的 getter，每次现算：
+
+```
+元素：q = prefix ? prefix+':'+localName : localName
+      (namespaceURI === XHTML && 文档 contentType === 'text/html') ? q.toUpperCase() : q
+```
+
+三条连带约束（漏一条就白改）：
+
+1. `localName` 的兜底必须读 `_tn`，不能读 `this.tagName` —— getter 自己要用 `localName` 拼 qualified name，读回去就是无限递归。
+2. `nodeName` 必须是同一个 getter 的别名（元素），否则 `Node-nodeName` 那组会反过来掉分。
+3. `importNode` / `adoptNode` 换了文档要跟着变 —— `cloneNode` 先拷 `_doc`、`importNode` 再用 `__setDocDeep` 覆盖，getter 现算就能自动跟上。
+
+#### 26-3 光有 getter 还不够：`__xmlParse` 把 `xmlns` 丢了
+
+`importNode` 这条仍答 `div`，根因不在 getter 而在 XML 解析器：开始标签一律 `el._ns = null`，`<div xmlns="http://www.w3.org/1999/xhtml">` 的命名空间根本没读进来。补法是解析完属性后：有 `xmlns` 就取它，没有就继承栈顶元素的 `_ns`。
+
+#### 26-4 `:disabled` 是「真·禁用」，不是「自己有 disabled 属性」
+
+禁用 `<fieldset>` 里的 `button/input/select/textarea` 也算禁用，**但该 fieldset 第一个 `<legend>` 子树里的除外**。旧实现只看 `A[disabled] !== undefined`，4 条直接判假。
+
+同时 `:enabled` 要求元素属于「可禁用族」（`button/input/select/textarea/optgroup/option/fieldset`），否则 `:enabled` 会把整棵子树都选中。
+
+`:invalid` 旧实现是**硬编码 `return false`**（注释里写着"脚本侧一律判不匹配"）。本批补了最小实现：`required` 且值为空即无效，`fieldset` 按浏览器实测行为聚合（子树里有无效控件 → 自己 `:invalid`）。`select` 的值要取「选中 option 的 `value`，没有 `value` 属性就取文本」——`Element-closest` 那条 `:invalid` 能落到 fieldset 而不是 select，全靠这个细节。
+
+#### 26-5 名字校验：实测口径与"想当然"差三处
+
+`name-validation.html` 是逐码点位枚举的，读它的构造逻辑比读规范快：
+
+| 位置 | 实测口径 |
+|---|---|
+| 元素局部名 | `^(?:[A-Za-z][^\0\t\n\f\r\u0020/>]*\|[:_\u0080-\u{10FFFF}][A-Za-z0-9-.:_\u0080-\u{10FFFF}]*)$`（与用例里的 `validNameRegex` 逐字一致） |
+| 属性名 | 只禁 NUL、HTML 空白（0x09/0x0A/0x0C/0x0D/0x20）、`/`、`>`、`=`；**0x01~0x08 / 0x0B / 0x0E~0x1F / 0x7F 全合法** |
+| 命名空间前缀 | 只禁空串、NUL、HTML 空白、`/`、`>`；**`=` 是合法前缀**（`"=:attr"` 必须过） |
+| DOCTYPE 名 | 只禁 NUL、HTML 空白、`>` |
+
+两处栽在这上：`isValidName` 原先 `c <= 0x20` 一刀切，把 0x01 也拦了（`setAttribute` 那组判"不该抛却抛了"）；`setAttributeNS` 又拿**整串 qualified name** 去校验，`=:attr` 被 `=` 拦掉。**结论：qualified name 必须前缀与局部名分开校验。**
+
+#### 26-6 `form.elements` / `FormData` / IDL 反射：一条用例牵出四件
+
+`getElementById-namespaced-id.html` 报的是 `TypeError: cannot read property 'Symbol.iterator' of undefined`，读用例才发现链条是：
+
+```
+el.form → form.elements（不存在）→ Array.from 炸
+         → form.checkValidity()（不存在）
+         → new FormData(form).has(name)（不存在）
+         ← 而 el.name / el.required / el.id 这些 IDL 赋值也得能反射回属性
+```
+
+补的东西：
+
+- `elements` getter：按**表单属主**收（`__formOwner(n) === self`），不是按后代 —— 用例里 input 和 form 是兄弟，靠 `form="owner"` 属性连上。
+- `checkValidity` / `reportValidity`。
+- `listProxy` 补 `Symbol.iterator`（顺带给所有 live collection：`childNodes` / `children` / `getElementsBy*`）。
+- `name` / `value` / `required` / `disabled` 的 get/set 反射；`name` 对 doctype 单独走 `_dn`，否则 `Node-name` 那组会被带塌。
+- `FormData` 最小实现（`has/get/getAll/append/set/delete/entries/forEach` + `Symbol.iterator`）。**口径：只做脸，不做编码** —— 不序列化、不发请求、不处理 `enctype`。
+
+#### 26-7 收口数字
+
+```
+F Element-tagName.html                       tests=6  pass=6  fail=0
+F Element-matches-disabled-pseudo-class.html tests=11 pass=11 fail=0
+F name-validation.html                       tests=5  pass=5  fail=0
+F Element-closest.html                       tests=29 pass=29 fail=0
+F getElementById-namespaced-id.html          tests=4  pass=4  fail=0
+SUMMARY files=5 tests=55 pass=55 fail=0 rate=100.00%
+```
+
+全量 `wfull21`（391 文件，两半区并行）：
+
+```
+files=391 tests=4356 pass=3963 fail=393 script_err=41 rate=90.98%
+```
+
+相对 `wfull20`（3934 / 4350 = 90.34%）：**pass +29，DOWN 0**，涨的 9 个文件里 5 个是本批目标，另外 4 个是顺带收益：
+
+| 文件 | 变化 |
+| --- | --- |
+| `Element-matches-disabled-pseudo-class` | 3 → 11（+8） |
+| `Element-tagName` | 0 → 6（+6） |
+| `name-validation` | 0 → 5（+5） |
+| `getElementById-namespaced-id` | 0 → 4（+4） |
+| `Element-closest` | 27 → 29（+2） |
+| `Node-nodeName` | 5 → 6（+1） |
+| `Node-normalize` | 4 → 5（+1） |
+| `Element-tagName-adopt` | 0 → 1（+1） |
+| `moveBefore-name-map` | 1 → 2（+1） |
+
+分母 4350 → 4356（`Node-nodeName` 多出 1 条，另 5 条来自本批恢复可跑的文件）。`script_err` 两轮都是 **41**，逐文件一致，没有新增脚本层报错。
+
+#### 26-8 口径挂账（本批**没有**做，别当成已完成）
+
+1. `:invalid` 只认 `required`+空值这一条约束；`pattern` / `min` / `max` / `type=email|url|number` / `setCustomValidity` 全未实现。
+2. `willValidate` / `validationMessage` / `validity` 对象（`ValidityState`）没有。
+3. `option.selected` 仍是**属性反射**，不是属性与选中态的分离（`defaultSelected` 那套没做）。
+4. `FormData` 无编码、无文件、无 `Blob`。
+5. `:has` 只支持前导 `>`；前导 `+` / `~` 仍抛 `SyntaxError`。
+6. `__xmlParse` 只处理**默认 `xmlns`**，`xmlns:prefix` 与前缀元素（`foo:div`）的 `localName` 仍旧是把整串塞进 `_ln`。

@@ -1245,7 +1245,7 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 | 顺序 | 批次 | 实测失败 | 文件数 | 层 | 风险 | 依赖 | 为什么排这里 |
 |---|---|---|---|---|---|---|---|
 | 1 | **Q5** `getSelection` + `createTreeWalker` | **10** | 2 | 点 | 低 | 无 | 只有 2 个文件、纯新增 API，一天内能收；先拿它把"批次节奏"跑顺（编译→抽样→全量→提交都在 5 分钟内） |
-| 2 | **Q14** Element 名与匹配（`tagName` 6 / `matches-disabled` 8 / `name-validation` 5 / `closest` 2 / `getElementById-namespaced-id` 4） | **29** | 14 | 点+面 | 中 | Q1 已收（匹配口径已统一） | 都是"某个 API 的边界没对齐"，共用 Q1 那套 ASCII 小写口径，改动面小、验证快 |
+| 2 | **Q14** Element 名与匹配（`tagName` / `matches-disabled` / `name-validation` / `closest` / `getElementById-namespaced-id`） | **完成**（2026-12-21） | 55 | 点+面 | 中 | Q1 已收（匹配口径已统一） | 5 文件实测 **30→55**（55/55，100%）：`tagName` 改成按「XHTML 命名空间 + HTML 文档」现算的 getter（顺带修 `__xmlParse` 丢 `xmlns`）；`:disabled` 走「真·禁用」（禁用 fieldset 内的控件，首个 legend 子树除外）；`:invalid/:valid` 补最小约束；`:has` 支持前导 `>` 且 `:scope` 透传；名字校验按实测口径拆成「元素局部名 / 属性名 / 命名空间前缀 / doctype 名」四套（`=` 是合法前缀、0x01 合法属性名）；补 `form.elements` / `checkValidity` / `FormData` / `name·value·required·disabled` 反射 / `listProxy` 迭代器。全量 `wfull21` **3963/4356 = 90.98%**（`wfull20` 3934/4350），**DOWN 0**，涨 9 个文件。详见 `docs/T7-E-WPT基线.md` §26，未做项见 §26-8 |
 | 3 | **Q12** Node 面（`removeChild` 10 / `textContent` 9 / `replaceChild` 5 / `insertBefore` 5 / `childNodes` 5 / `normalize` 6 / `parentNode` 4） | **78** | 34 | 面 | 中 | Q2 已收（插入校验链） | 单批收益最大且全是高频 API，真实站点最容易踩；但一次动"节点插入/删除"主链，必须全量对账 |
 | 4 | **Q10** MutationObserver 面（`sanity` 6 / `callback-arguments` 1 / 其余散条） | **15** | 14 | 面 | 低 | Q11 已收（`type` 反射能发记录） | 修 Q12 时会动 `__moNotify`，紧跟其后做，把"记录口径"一次对齐 |
 | 5 | **Q7** form 关联（`form-owner-after-move` 15 / `listed-form-element-reset` 4） | **21** | 5 | 面 | 中 | 无 | 单文件 15 条，根因集中（`form` 关联在移动后失效），一个 `formOwner` 重算就能收 |

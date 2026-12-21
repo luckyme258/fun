@@ -90,8 +90,12 @@ pub const Prelude =
     \\  function Node(tag, isText, text, kind){
     \\    var t = kind || (isText ? 3 : 1);
     \\    this.nodeType = t;
-    \\    this.tagName = t === 3 ? '#text' : t === 8 ? '#comment' : t === 11 ? '#document-fragment' : String(tag).toUpperCase();
-    \\    this.nodeName = this.tagName;
+    \\    // Q14：tagName 改成按「命名空间 + 文档是否 HTML」现算的 getter，这里只留原始名
+    \\    this._tn = String(tag);
+    \\    if (t === 3) this._tn = '#text';
+    \\    else if (t === 8) this._tn = '#comment';
+    \\    else if (t === 11) this._tn = '#document-fragment';
+    \\    this.nodeName = this._tn;
     \\    this.children = [];
     \\    this.parentNode = null;
     \\    // 文本 / CDATA / ProcessingInstruction / Comment 都带数据（PI 的 data 就是 _text）
@@ -669,8 +673,36 @@ pub const Prelude =
     \\  Object.defineProperty(Node.prototype, 'localName', {
     \\    get: function(){
     \\      if (this.nodeType !== 1) return null;
-    \\      return this._ln !== undefined ? this._ln : this.tagName.toLowerCase();
+    \\      // 兜底读 _tn（不是 tagName）：tagName 自己要用 localName 算 qualified name，直接读会递归
+    \\      return this._ln !== undefined ? this._ln : String(this._tn === undefined ? '' : this._tn).toLowerCase();
     \\    }
+    \\  });
+    \\  // Q14：tagName / nodeName 是「HTML 文档里的 HTML 元素才大写」。判据是**两个条件同时成立**：
+    \\  // 元素在 XHTML 命名空间 + 所属文档 contentType 是 text/html。SVG 的 `textPath`、XML 文档里的
+    \\  // `div` 都必须原样返回，adoptNode / importNode 换了文档以后还要跟着变 —— 所以只能现算。
+    \\  Object.defineProperty(Node.prototype, 'tagName', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      var t = this.nodeType;
+    \\      if (t === 1) {
+    \\        var q = qualName(this);
+    \\        return (isHTMLNSNode(this) && docIsHTMLNode(this)) ? q.toUpperCase() : q;
+    \\      }
+    \\      if (t === 3) return '#text';
+    \\      if (t === 8) return '#comment';
+    \\      if (t === 9) return '#document';
+    \\      if (t === 11) return '#document-fragment';
+    \\      return this._tn === undefined ? '' : String(this._tn);
+    \\    },
+    \\    set: function(v){ this._tn = String(v); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'nodeName', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      if (this.nodeType === 1) return this.tagName;
+    \\      return this._nn === undefined ? '' : this._nn;
+    \\    },
+    \\    set: function(v){ this._nn = String(v); }
     \\  });
     \\  Object.defineProperty(Node.prototype, 'prefix', {
     \\    get: function(){ return this._prefix === undefined ? null : this._prefix; }
@@ -707,6 +739,11 @@ pub const Prelude =
     \\        if (k === '__coll') return kind || 'node';
     \\        if (k === 'length') return a.length;
     \\        if (k === 'item') return function(i){ return a[i] || null; };
+    \\        // Q14：form.elements 要能 Array.from / for...of（namespaced-id 那 4 条就卡在这）
+    \\        if (k === Symbol.iterator) return function(){
+    \\          var idx = 0;
+    \\          return { next: function(){ var arr = getArr(); return idx < arr.length ? { value: arr[idx++], done: false } : { value: undefined, done: true }; } };
+    \\        };
     \\        if (typeof k === 'string' && k !== '' && /^[0-9]+$/.test(k)) return a[+k];
     \\        return t[k];
     \\      },
@@ -954,12 +991,113 @@ pub const Prelude =
     \\  // 尖括号、斜杠、等号这些真正会把属性名写坏的东西。
     \\  function isValidName(s){
     \\    if (!s || !s.length) return false;
+    \\    // Q14 实测修正：name-validation.html 把 0x01~0x08 / 0x0B / 0x0E~0x1F / 0x7F 全算合法属性名，
+    \\    // 只有 NUL、HTML 空白、'/'、'>'、'=' 必须抛。旧口径 c <= 0x20 把控制字符也拦了，多抛一轮。
     \\    for (var i = 0; i < s.length; i++) {
     \\      var c = s.charCodeAt(i);
-    \\      if (c <= 0x20 || c === 0x7f) return false;
-    \\      if (c === 60 || c === 62 || c === 47 || c === 61) return false;
+    \\      if (c === 0 || c === 0x20 || c === 0x09 || c === 0x0A || c === 0x0C || c === 0x0D) return false;
+    \\      if (c === 0x2F || c === 0x3E || c === 0x3D) return false;
     \\    }
     \\    return true;
+    \\  }
+    \\  // Q14：元素局部名的生产式（与 name-validation.html 里的 validNameRegex 逐字一致）
+    \\  function __validElemLocal(s){
+    \\return /^(?:[A-Za-z][^\0\t\n\f\r\u0020/>]*|[:_\u0080-\u{10FFFF}][A-Za-z0-9-.:_\u0080-\u{10FFFF}]*)$/u.test(String(s));
+    \\  }
+    \\  // Q14：命名空间前缀。实测口径 = 非空 + 不含 NUL/空白/'/'/'>'；'=' 反而是合法前缀。
+    \\  function __validNSPrefix(s){
+    \\    var t = String(s);
+    \\    if (!t.length) return false;
+    \\    for (var i = 0; i < t.length; i++) {
+    \\      var c = t.charCodeAt(i);
+    \\      if (c === 0 || c === 0x20 || c === 0x09 || c === 0x0A || c === 0x0C || c === 0x0D) return false;
+    \\      if (c === 0x2F || c === 0x3E) return false;
+    \\    }
+    \\    return true;
+    \\  }
+    \\  // Q14：DOCTYPE 名只禁 NUL / 空白 / '>'（'/' 和 '=' 在 doctype 名里合法）
+    \\  function __validDoctypeName(s){
+    \\    var t = String(s);
+    \\    for (var i = 0; i < t.length; i++) {
+    \\      var c = t.charCodeAt(i);
+    \\      if (c === 0 || c === 0x20 || c === 0x09 || c === 0x0A || c === 0x0C || c === 0x0D || c === 0x3E) return false;
+    \\    }
+    \\    return true;
+    \\  }
+    \\  // Q14：:disabled 的「真·禁用」。光看自己的 disabled 属性不够 ——
+    \\  // 禁用 fieldset 里的 button/input/select/textarea 也是 :disabled（其首个 legend 子树里的除外）。
+    \\  function __actuallyDisabled(el){
+    \\    if (__hasAttr(el, 'disabled')) return true;
+    \\    var t = asciiLower(el.tagName || '');
+    \\    if (t !== 'button' && t !== 'input' && t !== 'select' && t !== 'textarea') return false;
+    \\    var p = el.parentNode;
+    \\    while (p && p.nodeType === 1) {
+    \\      if (asciiLower(p.tagName || '') === 'fieldset' && __hasAttr(p, 'disabled')) {
+    \\        var kids = p.children || [], lg = null;
+    \\        for (var i = 0; i < kids.length; i++) {
+    \\          if (kids[i].nodeType === 1 && asciiLower(kids[i].tagName || '') === 'legend') { lg = kids[i]; break; }
+    \\        }
+    \\        if (lg) {
+    \\          var q = el;
+    \\          while (q && q !== p) { if (q === lg) return false; q = q.parentNode; }
+    \\        }
+    \\        return true;
+    \\      }
+    \\      p = p.parentNode;
+    \\    }
+    \\    return false;
+    \\  }
+    \\  // Q14：:invalid / :valid 的最小实现。只做「required 且值为空」这一条真正的约束，
+    \\  // fieldset 按浏览器实测行为聚合（子树里有无效控件，自己也 :invalid）。
+    \\  function __optValue(o){
+    \\    var A = o._attrs || {};
+    \\    var v = A[o.__attrKey('value')];
+    \\    if (v !== undefined) return String(v);
+    \\    return String(o.textContent === undefined || o.textContent === null ? '' : o.textContent);
+    \\  }
+    \\  function __selectValue(s){
+    \\    var opts = [];
+    \\    (function w(n){
+    \\      for (var i = 0; i < n.children.length; i++) {
+    \\        var c = n.children[i];
+    \\        if (c.nodeType === 1 && asciiLower(c.tagName || '') === 'option') opts.push(c);
+    \\        w(c);
+    \\      }
+    \\    })(s);
+    \\    var sel = null;
+    \\    for (var i = 0; i < opts.length; i++) {
+    \\      if (opts[i]._attrs && opts[i]._attrs[opts[i].__attrKey('selected')] !== undefined) { sel = opts[i]; break; }
+    \\    }
+    \\    if (!sel && opts.length) sel = opts[0];
+    \\    return sel ? __optValue(sel) : '';
+    \\  }
+    \\  function __ctrlInvalid(el){
+    \\    var t = asciiLower(el.tagName || '');
+    \\    if (t === 'fieldset') {
+    \\      var found = false;
+    \\      (function w(n){
+    \\        for (var i = 0; i < n.children.length; i++) {
+    \\          var c = n.children[i];
+    \\          if (c.nodeType !== 1) continue;
+    \\          var ct = asciiLower(c.tagName || '');
+    \\          if (ct === 'input' || ct === 'select' || ct === 'textarea' || ct === 'button') { if (__ctrlInvalid(c)) { found = true; return; } }
+    \\          w(c);
+    \\          if (found) return;
+    \\        }
+    \\      })(el);
+    \\      return found;
+    \\    }
+    \\    if (t !== 'input' && t !== 'select' && t !== 'textarea') return false;
+    \\    if (__hasAttr(el, 'disabled')) return false;
+    \\    if (!__hasAttr(el, 'required')) return false;
+    \\    var v = '';
+    \\    if (t === 'select') v = __selectValue(el);
+    \\    else {
+    \\      var A = el._attrs || {};
+    \\      var raw = A[el.__attrKey('value')];
+    \\      v = raw === undefined ? '' : String(raw);
+    \\    }
+    \\    return v === '';
     \\  }
     \\  // ---- ProcessingInstruction 的属性表 ----
     \\  // 新 DOM 规范（whatwg/dom#1511）把 PI 的 data 当属性串：`a="b" x="yy"`。
@@ -1147,7 +1285,9 @@ pub const Prelude =
     \\    var prefix = qparts.length > 1 ? qparts[0] : null;
     \\    var local = qparts.length > 1 ? qparts[1] : qparts[0];
     \\    var norm = (ns === undefined || ns === null || ns === '') ? null : String(ns);
-    \\    if (!isValidName(qname) || qparts.length > 2 || (qparts.length === 2 && (!isValidName(qparts[0]) || !isValidName(qparts[1])))) {
+    \\    // Q14：qualified name 必须**前缀与局部名分开校验** —— 实测前缀允许 '='（"=":attr 是合法的），
+    \\    // 整串过 isValidName 会把 '=' 拦掉、反过来多抛一轮。
+    \\    if (qparts.length > 2 || !isValidName(local) || (prefix !== null && !__validNSPrefix(prefix))) {
     \\      domError('setAttributeNS: invalid qualified name ' + qname, 'INVALID_CHARACTER_ERR');
     \\    }
     \\    // 命名空间约束（WPT attributes.html 有 5 条专测这个）
@@ -1654,6 +1794,95 @@ pub const Prelude =
     \\    get: function(){ return __formOwner(this); },
     \\    configurable: true
     \\  });
+    \\  // Q14：HTMLFormElement.elements —— 按「表单属主」收，不只后代（form="" 指过来的兄弟控件也算）
+    \\  Object.defineProperty(Node.prototype, 'elements', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      if (asciiLower(this.tagName || '') !== 'form') return undefined;
+    \\      var self = this;
+    \\      var d = self.ownerDocument || __docOfNode(self) || self;
+    \\      return listProxy(function(){
+    \\        return collectBy(d, function(n){
+    \\          return n.nodeType === 1 && !!__FORM_LISTED[asciiLower(n.tagName || '')] && __formOwner(n) === self;
+    \\        });
+    \\      }, 'html');
+    \\    }
+    \\  });
+    \\  Node.prototype.checkValidity = function(){
+    \\    var t = asciiLower(this.tagName || '');
+    \\    if (t === 'form') {
+    \\      var els = this.elements;
+    \\      if (!els) return true;
+    \\      for (var i = 0; i < els.length; i++) if (__ctrlInvalid(els[i])) return false;
+    \\      return true;
+    \\    }
+    \\    return !__ctrlInvalid(this);
+    \\  };
+    \\  Node.prototype.reportValidity = Node.prototype.checkValidity;
+    \\  // Q14：name / value / required / disabled 的 IDL 反射。StrictMode 下 WPT 直接 el.required = true，
+    \\  // 只在 setAttribute 上做事的桩读不回来，namespaced-id 那 4 条就先死在 Array.from(form.elements) 之前。
+    \\  Object.defineProperty(Node.prototype, 'name', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      if (this.nodeType === 10) return this._dn === undefined ? '' : this._dn;
+    \\      var A = this._attrs || {}, v = A[this.__attrKey('name')];
+    \\      return v === undefined ? '' : String(v);
+    \\    },
+    \\    set: function(v){ if (this.nodeType === 10) { this._dn = String(v); return; } this.setAttribute('name', v); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'required', {
+    \\    configurable: true,
+    \\    get: function(){ return __boolReflect(this, 'required'); },
+    \\    set: function(v){ __boolReflectSet(this, 'required', v); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'disabled', {
+    \\    configurable: true,
+    \\    get: function(){ return __boolReflect(this, 'disabled'); },
+    \\    set: function(v){ __boolReflectSet(this, 'disabled', v); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'value', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      var t = asciiLower(this.tagName || '');
+    \\      if (t === 'select') return __selectValue(this);
+    \\      if (t === 'option') return __optValue(this);
+    \\      if (t === 'textarea') return this.textContent === undefined ? '' : String(this.textContent);
+    \\      var A = this._attrs || {}, v = A[this.__attrKey('value')];
+    \\      return v === undefined ? '' : String(v);
+    \\    },
+    \\    set: function(v){ this.setAttribute('value', v); }
+    \\  });
+    \\  // Q14：FormData 的最小实现（namespaced-id 用例只要 new FormData(form).has(name)）
+    \\  function __formDataPairs(form){
+    \\    var out = [];
+    \\    if (!form || form.nodeType !== 1) return out;
+    \\    var els = form.elements;
+    \\    if (!els) return out;
+    \\    for (var i = 0; i < els.length; i++) {
+    \\      var el = els[i];
+    \\      if (__hasAttr(el, 'disabled')) continue;
+    \\      if (asciiLower(el.tagName || '') === 'fieldset') continue;
+    \\      var nm = el.name;
+    \\      if (!nm) continue;
+    \\      var A = el._attrs || {}, ty = asciiLower(A[el.__attrKey('type')] || '');
+    \\      if ((ty === 'checkbox' || ty === 'radio') && !__hasAttr(el, 'checked')) continue;
+    \\      out.push([String(nm), String(el.value === undefined ? '' : el.value)]);
+    \\    }
+    \\    return out;
+    \\  }
+    \\  g.FormData = function FormData(form){ this._p = __formDataPairs(form); };
+    \\  g.FormData.prototype.has = function(n){ var k = String(n); for (var i = 0; i < this._p.length; i++) if (this._p[i][0] === k) return true; return false; };
+    \\  g.FormData.prototype.get = function(n){ var k = String(n); for (var i = 0; i < this._p.length; i++) if (this._p[i][0] === k) return this._p[i][1]; return null; };
+    \\  g.FormData.prototype.getAll = function(n){ var k = String(n), o = []; for (var i = 0; i < this._p.length; i++) if (this._p[i][0] === k) o.push(this._p[i][1]); return o; };
+    \\  g.FormData.prototype.append = function(n, v){ this._p.push([String(n), String(v)]); };
+    \\  g.FormData.prototype.delete = function(n){ var k = String(n), o = []; for (var i = 0; i < this._p.length; i++) if (this._p[i][0] !== k) o.push(this._p[i]); this._p = o; };
+    \\  g.FormData.prototype.set = function(n, v){ var k = String(n), o = []; for (var i = 0; i < this._p.length; i++) if (this._p[i][0] !== k) o.push(this._p[i]); o.push([k, String(v)]); this._p = o; };
+    \\  g.FormData.prototype.entries = function(){
+    \\    var p = this._p, i = 0;
+    \\    return { next: function(){ return i < p.length ? { value: [p[i][0], p[i][1]], done: false } : { value: undefined, done: true }; } };
+    \\  };
+    \\  g.FormData.prototype.forEach = function(cb, thisArg){ for (var i = 0; i < this._p.length; i++) cb.call(thisArg, this._p[i][1], this._p[i][0], this); };
+    \\  if (g.Symbol && g.Symbol.iterator) g.FormData.prototype[g.Symbol.iterator] = g.FormData.prototype.entries;
     \\  // ---- 焦点：activeElement / :focus / :focus-within / focus()|blur() 与 focus|blur|focusin|focusout 事件 ----
     \\  function __docOfNode(n){
     \\    var p = n;
@@ -2288,11 +2517,19 @@ pub const Prelude =
     \\        if (dg !== dw) return false;
     \\      }
     \\      else if (nm === 'enabled' || nm === 'disabled') {
-    \\        var ct = String(el.tagName).toLowerCase();
+    \\        var ct = asciiLower(el.tagName || '');
     \\        if (ct !== 'button' && ct !== 'input' && ct !== 'select' && ct !== 'textarea' && ct !== 'optgroup' && ct !== 'option' && ct !== 'fieldset') return false;
-    \\        var cdis = (A[el.__attrKey('disabled')] !== undefined);
+    \\        // Q14：只看自身 disabled 属性会漏掉「禁用 fieldset 里的控件」这 4 条
+    \\        var cdis = __actuallyDisabled(el);
     \\        if (nm === 'disabled' && !cdis) return false;
     \\        if (nm === 'enabled' && cdis) return false;
+    \\      }
+    \\      else if (nm === 'invalid' || nm === 'valid') {
+    \\        var vt = asciiLower(el.tagName || '');
+    \\        if (vt !== 'input' && vt !== 'select' && vt !== 'textarea' && vt !== 'fieldset' && vt !== 'button' && vt !== 'form' && vt !== 'output' && vt !== 'object') return false;
+    \\        var vinv = __ctrlInvalid(el);
+    \\        if (nm === 'invalid' && !vinv) return false;
+    \\        if (nm === 'valid' && vinv) return false;
     \\      }
     \\      else if (nm === 'checked') {
     \\        var kt2 = String(el.tagName).toLowerCase();
@@ -2305,8 +2542,12 @@ pub const Prelude =
     \\      else if (nm === 'has') {
     \\        // :has(sel)：只看后代（含子）。本引擎不解析 :has(> x) 这种相对组合器，
     \\        // 但「:has(button)」「:has(.a)」这类简单用例够用（WPT moveBefore 那两条就靠它）。
-    \\        var hs = String(ps.arg === null ? '' : ps.arg).trim();
+    \\        var hs = String(ps.arg === null ? '' : ps.arg).replace(/^[\s]+/, '');
     \\        if (!hs) return false;
+    \\        // Q14：`:has(> :scope)` —— 前导 '>' 只找直接子元素；内层 `:scope` 指外层作用域元素
+    \\        // （closest 里就是起点那个元素），所以这里必须把 scope 透传下去，不能塞 el。
+    \\        var kidsOnly = false;
+    \\        if (hs.charAt(0) === '>') { kidsOnly = true; hs = hs.slice(1).replace(/^[\s]+/, ''); }
     \\        var hl = parseSelectorList(hs);
     \\        if (!hl || !hl.length) return false;
     \\        var hfound = false, hst = [];
@@ -2315,9 +2556,11 @@ pub const Prelude =
     \\        while (hst.length) {
     \\          var hc = hst.pop();
     \\          for (var hq = 0; hq < hl.length; hq++) {
-    \\            if (matchSelectorParts(hc, hl[hq], hl[hq].length - 1, el)) { hfound = true; break; }
+    \\            var hsc = (scope && scope.nodeType === 1) ? scope : el;
+    \\            if (matchSelectorParts(hc, hl[hq], hl[hq].length - 1, hsc)) { hfound = true; break; }
     \\          }
     \\          if (hfound) break;
+    \\          if (kidsOnly) continue;
     \\          var hk2 = hc.children || [];
     \\          for (var h1 = 0; h1 < hk2.length; h1++) hst.push(hk2[h1]);
     \\        }
@@ -3104,13 +3347,19 @@ pub const Prelude =
     \\    d.children = [d.documentElement];
     \\    // __nsForCreate 只有 iframe 子文档会设（typeof 判存在，主文档仍按根元素推）
     \\    d.createElement = function(t){
-    \\      var raw = String(t), ln = asciiLower(raw);
+    \\      var raw = String(t);
+    \\      // Q14：名字校验先于建节点（name-validation.html 逐码点位枚举，先抛再谈别的）
+    \\      if (!__validElemLocal(raw)) domError('createElement: invalid tag name ' + raw, 'INVALID_CHARACTER_ERR');
+    \\      var ln = asciiLower(raw);
     \\      var n = (g.HTMLIFrameElement && ln === 'iframe') ? g.HTMLIFrameElement() : new Node(ln, false, '');
     \\      n._ln = ln;
     \\      n._doc = d; n._ns = (d.__nsForCreate !== undefined) ? d.__nsForCreate : __docElemNs(d); return n; };
     \\    d.createElementNS = function(ns, t){
     \\      var s = String(t), parts = s.split(':');
+    \\      if (parts.length > 2) domError('createElementNS: invalid qualified name ' + s, 'INVALID_CHARACTER_ERR');
     \\      var local = parts.length > 1 ? parts[1] : s;
+    \\      if (parts.length > 1 && !__validNSPrefix(parts[0])) domError('createElementNS: invalid prefix in ' + s, 'INVALID_CHARACTER_ERR');
+    \\      if (!__validElemLocal(local)) domError('createElementNS: invalid local name ' + s, 'INVALID_CHARACTER_ERR');
     \\      var n = new Node(local, false, '');
     \\      n._doc = d;
     \\      n._ns = (ns === null || ns === undefined || ns === '') ? null : String(ns);
@@ -3122,8 +3371,16 @@ pub const Prelude =
     \\    d.createTextNode = function(t){ var n = new Node('#text', true, t); n._doc = d; return n; };
     \\    d.createComment = function(t){ var n = new Node('#comment', false, t, 8); n._doc = d; return n; };
     \\    d.createDocumentFragment = function(){ var n = new Node('#document-fragment', false, '', 11); n._doc = d; return n; };
-    \\    d.createAttribute = function(name){ return makeAttr(d, null, String(name), ''); };
-    \\    d.createAttributeNS = function(ns, name){ return makeAttr(d, ns === null ? null : String(ns), String(name), ''); };
+    \\    d.createAttribute = function(name){
+    \\      var n = String(name);
+    \\      if (!isValidName(n)) domError('createAttribute: invalid name ' + n, 'INVALID_CHARACTER_ERR');
+    \\      return makeAttr(d, null, n, ''); };
+    \\    d.createAttributeNS = function(ns, name){
+    \\      var q = String(name), ps = q.split(':');
+    \\      if (ps.length > 2) domError('createAttributeNS: invalid qualified name ' + q, 'INVALID_CHARACTER_ERR');
+    \\      if (ps.length > 1 && !__validNSPrefix(ps[0])) domError('createAttributeNS: invalid prefix in ' + q, 'INVALID_CHARACTER_ERR');
+    \\      if (!isValidName(ps[ps.length - 1])) domError('createAttributeNS: invalid local name ' + q, 'INVALID_CHARACTER_ERR');
+    \\      return makeAttr(d, ns === null ? null : String(ns), q, ''); };
     \\    d.createProcessingInstruction = function(target, data){
     \\      var n = new Node('#processing-instruction', false, data === undefined ? '' : String(data), 7);
     \\      n.target = String(target);
@@ -3208,7 +3465,9 @@ pub const Prelude =
     \\    d.implementation = {
     \\      hasFeature: function(){ return true; },
     \\      createDocumentType: function(name, publicId, systemId){
-    \\        return __makeDoctype(d, name, publicId, systemId);
+    \\        var q = String(name);
+    \\        if (!__validDoctypeName(q)) domError('createDocumentType: invalid name ' + q, 'INVALID_CHARACTER_ERR');
+    \\        return __makeDoctype(d, q, publicId, systemId);
     \\      },
     \\      createDocument: function(ns, qname, doctype){
     \\        var nd = newDocument();
@@ -4642,6 +4901,17 @@ pub const Prelude =
     \\        }
     \\        if (an) { if (el.__setAttrRaw) el.__setAttrRaw(an, av); else el._attrs[an] = av; }
     \\      }
+    \\      // Q14：XML 解析要认 xmlns。元素的命名空间是 tagName 大小写的判据之一：
+    \\      // DOMParser('text/xml') 解析 `<div xmlns="…xhtml">` 得到的元素本身在 XHTML 命名空间里，
+    \\      // 只是所在文档是 XML —— importNode 进 HTML 文档后 tagName 必须变 DIV。原先一律 _ns = null 就答成 div。
+    \\      var dnsFound = false, dnsVal = null;
+    \\      for (var dk in el._attrs) {
+    \\        var dnm = dk;
+    \\        if (el._attrNodes && el._attrNodes[dk] && el._attrNodes[dk].name) dnm = String(el._attrNodes[dk].name);
+    \\        if (dnm === 'xmlns') { dnsVal = String(el._attrs[dk]); dnsFound = true; break; }
+    \\      }
+    \\      if (dnsFound) el._ns = (dnsVal === '' ? null : dnsVal);
+    \\      else if (stack.length) el._ns = (stack[stack.length - 1]._ns === undefined ? null : stack[stack.length - 1]._ns);
     \\      push(el);
     \\      if (!selfClosed) stack.push(el);
     \\      i = j;
