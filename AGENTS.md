@@ -434,3 +434,27 @@ bench 抓外部 CSS 是**真发网络**的。必应页 108 个 `<link>` 里，88
 - 逐次打耗时（`FUN_IA_TIME=1`，QPC 在 `src/gfx/offscreen.zig` 的 `nowNs()`），**先看分布，再看均值**；
 - **确定性重现的离群点不是噪声**：两轮的慢点偏移正好差 94（一轮的调用次数），位置一一对应 → 是页面结构决定的，不是 CPU 抢占；
 - 拿「总数 ÷ 次数」倒推单次成本，是最容易把自己带沟里的算法（本轮就带沟里了一整天，白做了 T19-C）。
+
+
+### 9.12 段名要能被代码位置验证（2026-12-22 晚，一天栽两次）
+
+同一天踩了两次同一类坑：
+
+1. `parse` 段里混着网络（6 个跨域样式表的真实往返，占 86%）；
+2. `script` 段在**没有 `<script>` 的 `l` 页**上花了 120.3 ms，比真有脚本的页还贵 2.4 倍。
+
+两次都不是「代码写错」，是**段落名字骗了人**：名字是给人看的，实际测的范围只有 `bench.zig` 知道。
+规矩：**报任何一个段，先能回答「这一段在代码里从哪行到哪行」**。答不上来，就先别用这个数做归因。
+
+### 9.13 适配层只编一次（T20，构建结构）
+
+`src/platform/litehtml_adapter.cpp`（5000 行 C++）以前被 **25 个 module 各自 `addCSourceFiles` 编一遍**，
+全量 9 分钟、改一次 `host.zig` 赔 20 分钟（1 核机器实测）。
+
+现在：`build.zig` 里建 **一个** `adapter_obj`（`b.addObject`），25 处全部改成 `<mod>.addObject(adapter_obj)`；
+`-Dalloc-perf` 单独建 `adapter_obj_alloc`，只喂 `bench-res`，不把 `-DFUN_ALLOC_PERF` 传染给其它 exe。
+
+三条注意：
+- `adapter_obj` 的 flags 必须跟 litehtml 共用 `lh_cpp_flags`，否则 `perf.h` 的 `LITEHTML_PERF_SCOPE` 展开成空宏（§9.7 坑 1）；
+- 以后**新增任何 module 都不要自己 `addCSourceFiles(litehtml_adapter.cpp)`**，一律 `addObject(adapter_obj)`，否则债又长回来；
+- 改了 `build.zig` 的那一次全量编译躲不掉（依赖图整体重算），真正的收益看**下一次增量**。
