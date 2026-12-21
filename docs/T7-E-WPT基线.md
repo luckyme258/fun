@@ -2043,3 +2043,16 @@ files=391 tests=4356 pass=3963 fail=393 script_err=41 rate=90.98%
 4. `FormData` 无编码、无文件、无 `Blob`。
 5. `:has` 只支持前导 `>`；前导 `+` / `~` 仍抛 `SyntaxError`。
 6. `__xmlParse` 只处理**默认 `xmlns`**，`xmlns:prefix` 与前缀元素（`foo:div`）的 `localName` 仍旧是把整串塞进 `_ln`。
+
+#### 26-9 踩坑：`run_full2.ps1` 把日志写进了自己被重定向的同一个文件
+
+现象：`bg_wfull21.log` 涨到 **755 MB**，里面是 `SUMMARY` 两行成对重复上万次，`.done` 一直不出现，两个半区日志 `bg_wfull21_c123.log` / `bg_wfull21_c4.log` 被截成 **0 字节**。
+
+根因：`cc.ps1 run` 把子进程 stdout 重定向到 `C:\Windows\TEMP\bg_<tag>.log`，而 `run_full2.ps1` 结尾又用 `WriteAllLines` **写同一个路径**（合并半区日志），再用 `Get-Content` 把 SUMMARY 打回 stdout —— stdout 就是这个文件，于是自己读自己、自己写自己，越滚越大。
+
+代价与教训：**per-file 的 391 行 `F` 恰好只写了一次**（在滚大之前），所以对账还能做；但两个半区原始日志已经废了。以后：
+
+1. 合并日志另起名字（`bg_<tag>_merged.log`），绝不与 stdout 重定向路径同名 —— 已改。
+2. 判定"跑完"一律看 `.done`，不看日志里有没有 SUMMARY（这回 SUMMARY 出现了上万次，进程其实早就该退，是壳在自吃）。
+
+排查用的是最笨但最快的两步：先 `Get-CimInstance` 看还有没有 `wpt_run.exe`（**0 个**，说明两个半区早跑完了），再 `Get-Content run_full2.ps1` 看它往哪写（一眼看到同名）。
