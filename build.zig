@@ -76,10 +76,11 @@ pub fn build(b: *std.Build) void {
     // T16：图片解码（stb_image）挂在 gfx 模块上 —— 谁 import gfx 谁就带上这份 C 源
     addStbImage(b, gfx_mod, target, optimize);
     const smoke = b.addExecutable(.{ .name = "smoke_d3d11", .root_module = smoke_mod });
-    b.installArtifact(smoke);
+    const smoke_install = b.addInstallArtifact(smoke, .{});
+    b.getInstallStep().dependOn(&smoke_install.step);
 
     const smoke_run = b.addRunArtifact(smoke);
-    smoke_run.step.dependOn(b.getInstallStep());
+    smoke_run.step.dependOn(&smoke_install.step);
     b.step("smoke", "跑 D3D11 离屏探针（出 BMP + 像素对账）").dependOn(&smoke_run.step);
 
     // T4 探针：DrawList（矩形/圆角/边框/裁剪栈/alpha 混合）→ 提交 → 像素对账。
@@ -90,10 +91,11 @@ pub fn build(b: *std.Build) void {
     });
     probe4_mod.addImport("gfx", gfx_mod);
     const probe4 = b.addExecutable(.{ .name = "probe_t4_drawlist", .root_module = probe4_mod });
-    b.installArtifact(probe4);
+    const probe4_install = b.addInstallArtifact(probe4, .{});
+    b.getInstallStep().dependOn(&probe4_install.step);
 
     const probe4_run = b.addRunArtifact(probe4);
-    probe4_run.step.dependOn(b.getInstallStep());
+    probe4_run.step.dependOn(&probe4_install.step);
     b.step("t4", "跑 T4 DrawList 探针（圆角/边框/裁剪/混合 + 像素对账）").dependOn(&probe4_run.step);
 
     // 一把梭：外壳层单测 + T3 离屏 + T4 DrawList，提交前跑这个
@@ -110,10 +112,11 @@ pub fn build(b: *std.Build) void {
     });
     probe2_mod.addImport("gfx", gfx_mod);
     const probe2 = b.addExecutable(.{ .name = "probe_t2_text", .root_module = probe2_mod });
-    b.installArtifact(probe2);
+    const probe2_install = b.addInstallArtifact(probe2, .{});
+    b.getInstallStep().dependOn(&probe2_install.step);
 
     const probe2_run = b.addRunArtifact(probe2);
-    probe2_run.step.dependOn(b.getInstallStep());
+    probe2_run.step.dependOn(&probe2_install.step);
     b.step("t2", "跑 T2 文字探针（DWrite 度量 + 字形图集 + 像素对账）").dependOn(&probe2_run.step);
     check_step.dependOn(&probe2_run.step);
 
@@ -125,10 +128,11 @@ pub fn build(b: *std.Build) void {
     });
     probe5_mod.addImport("gfx", gfx_mod);
     const probe5 = b.addExecutable(.{ .name = "probe_t5_image", .root_module = probe5_mod });
-    b.installArtifact(probe5);
+    const probe5_install = b.addInstallArtifact(probe5, .{});
+    b.getInstallStep().dependOn(&probe5_install.step);
 
     const probe5_run = b.addRunArtifact(probe5);
-    probe5_run.step.dependOn(b.getInstallStep());
+    probe5_run.step.dependOn(&probe5_install.step);
     b.step("t5", "跑 T5 图片探针（WIC 解图 + 纹理 + background-size 几何）").dependOn(&probe5_run.step);
     check_step.dependOn(&probe5_run.step);
 
@@ -140,10 +144,11 @@ pub fn build(b: *std.Build) void {
     });
     probe6_mod.addImport("gfx", gfx_mod);
     const probe6 = b.addExecutable(.{ .name = "probe_t6_damage", .root_module = probe6_mod });
-    b.installArtifact(probe6);
+    const probe6_install = b.addInstallArtifact(probe6, .{});
+    b.getInstallStep().dependOn(&probe6_install.step);
 
     const probe6_run = b.addRunArtifact(probe6);
-    probe6_run.step.dependOn(b.getInstallStep());
+    probe6_run.step.dependOn(&probe6_install.step);
     b.step("t6", "跑 T6 脏矩形探针（合并 + 区域提交 + 增量==全量像素对账）").dependOn(&probe6_run.step);
     check_step.dependOn(&probe6_run.step);
 
@@ -162,9 +167,10 @@ pub fn build(b: *std.Build) void {
     probe7b_mod.addImport("gfx", gfx_mod);
     probe7b_mod.addImport("win32", win32_mod);
     const probe7b = b.addExecutable(.{ .name = "probe_t7b_window", .root_module = probe7b_mod });
-    b.installArtifact(probe7b);
+    const probe7b_install = b.addInstallArtifact(probe7b, .{});
+    b.getInstallStep().dependOn(&probe7b_install.step);
     const probe7b_run = b.addRunArtifact(probe7b);
-    probe7b_run.step.dependOn(b.getInstallStep());
+    probe7b_run.step.dependOn(&probe7b_install.step);
     b.step("t7b", "跑 T7-B 真窗口探针（swapchain + 事件驱动脏区 + 关窗 left=0）").dependOn(&probe7b_run.step);
 
     // ------------------------------------------------------------------
@@ -308,10 +314,11 @@ pub fn build(b: *std.Build) void {
         .name = "smoke_adapter",
         .root_module = adapter_mod,
     });
-    b.installArtifact(adapter_exe);
+    const adapter_exe_install = b.addInstallArtifact(adapter_exe, .{});
+    b.getInstallStep().dependOn(&adapter_exe_install.step);
 
     const adapter_run = b.addRunArtifact(adapter_exe);
-    adapter_run.step.dependOn(b.getInstallStep());
+    adapter_run.step.dependOn(&adapter_exe_install.step);
     b.step("adapter", "T7-A：litehtml 适配层 C ABI 探针（纯 C 驱动）").dependOn(&adapter_run.step);
     check_step.dependOn(&adapter_run.step);
 
@@ -343,10 +350,11 @@ pub fn build(b: *std.Build) void {
         .name = "probe_t7c_rebuild",
         .root_module = probe7c_mod,
     });
-    b.installArtifact(probe7c_exe);
+    const probe7c_exe_install = b.addInstallArtifact(probe7c_exe, .{});
+    b.getInstallStep().dependOn(&probe7c_exe_install.step);
 
     const probe7c_run = b.addRunArtifact(probe7c_exe);
-    probe7c_run.step.dependOn(b.getInstallStep());
+    probe7c_run.step.dependOn(&probe7c_exe_install.step);
     b.step("t7c", "T7-C：整页重建耗时实测（create/render/draw 分段计时）").dependOn(&probe7c_run.step);
 
     // ------------------------------------------------------------------
@@ -377,10 +385,11 @@ pub fn build(b: *std.Build) void {
         .name = "probe_t7d_mutate",
         .root_module = probe7d_mod,
     });
-    b.installArtifact(probe7d_exe);
+    const probe7d_exe_install = b.addInstallArtifact(probe7d_exe, .{});
+    b.getInstallStep().dependOn(&probe7d_exe_install.step);
 
     const probe7d_run = b.addRunArtifact(probe7d_exe);
-    probe7d_run.step.dependOn(b.getInstallStep());
+    probe7d_run.step.dependOn(&probe7d_exe_install.step);
     b.step("t7d", "T7-D：可变树验证（改文本/样式/追加/清空 + 重排 + 指令对账）").dependOn(&probe7d_run.step);
     check_step.dependOn(&probe7d_run.step);
 
@@ -414,8 +423,9 @@ pub fn build(b: *std.Build) void {
         .name = "probe_site",
         .root_module = probeSite_mod,
     });
-    b.installArtifact(probeSite_exe);
-    b.step("t7site", "T7-SITE：真实站点体检（解析/布局/绘制耗时 + 指令统计）").dependOn(b.getInstallStep());
+    const probeSite_exe_install = b.addInstallArtifact(probeSite_exe, .{});
+    b.getInstallStep().dependOn(&probeSite_exe_install.step);
+    b.step("t7site", "T7-SITE：真实站点体检（解析/布局/绘制耗时 + 指令统计）").dependOn(&probeSite_exe_install.step);
 
     // ------------------------------------------------------------------
     // T7-E：QuickJS-ng（JS 引擎）接入
@@ -477,10 +487,11 @@ pub fn build(b: *std.Build) void {
         .name = "probe_t7e_js",
         .root_module = probe7e_mod,
     });
-    b.installArtifact(probe7e);
+    const probe7e_install = b.addInstallArtifact(probe7e, .{});
+    b.getInstallStep().dependOn(&probe7e_install.step);
 
     const probe7e_run = b.addRunArtifact(probe7e);
-    probe7e_run.step.dependOn(b.getInstallStep());
+    probe7e_run.step.dependOn(&probe7e_install.step);
     b.step("t7e", "T7-E：JS 引擎接入探针（QuickJS 求值 + 原生函数 + 状态回读）").dependOn(&probe7e_run.step);
 
     // --- T7-E A 级：DOM 桥（JS 建树 -> litehtml 树 -> 出字）---
@@ -571,10 +582,11 @@ pub fn build(b: *std.Build) void {
         .name = "probe_t7c_page",
         .root_module = probe7cpage_mod,
     });
-    b.installArtifact(probe7cpage);
+    const probe7cpage_install = b.addInstallArtifact(probe7cpage, .{});
+    b.getInstallStep().dependOn(&probe7cpage_install.step);
 
     const probe7cpage_run = b.addRunArtifact(probe7cpage);
-    probe7cpage_run.step.dependOn(b.getInstallStep());
+    probe7cpage_run.step.dependOn(&probe7cpage_install.step);
     b.step("t7c-page", "T7-C：真页面 + 地址栏 + 滚动 + 前进/后退（像素与内存对账）").dependOn(&probe7cpage_run.step);
 
     // ------------------------------------------------------------------
@@ -655,10 +667,11 @@ pub fn build(b: *std.Build) void {
         .name = "probe_net",
         .root_module = probe_net_mod,
     });
-    b.installArtifact(probe_net);
+    const probe_net_install = b.addInstallArtifact(probe_net, .{});
+    b.getInstallStep().dependOn(&probe_net_install.step);
 
     const probe_net_run = b.addRunArtifact(probe_net);
-    probe_net_run.step.dependOn(b.getInstallStep());
+    probe_net_run.step.dependOn(&probe_net_install.step);
     // 本版 Build 没有 b.args，URL 走环境变量：set FUN_NET_URL=https://... && zig build net
     b.step("net", "T13：WinHTTP 抓真网页 + 字符集转换 + 排版（需要联网）").dependOn(&probe_net_run.step);
     // --- T7-F-B：iframe 子文档真上屏（多文档 + 盒子裁剪）---
@@ -716,9 +729,10 @@ pub fn build(b: *std.Build) void {
     probe_css_mod.linkLibrary(litehtml_lib);
 
     const probe_css = b.addExecutable(.{ .name = "probe_css", .root_module = probe_css_mod });
-    b.installArtifact(probe_css);
+    const probe_css_install = b.addInstallArtifact(probe_css, .{});
+    b.getInstallStep().dependOn(&probe_css_install.step);
     const probe_css_run = b.addRunArtifact(probe_css);
-    probe_css_run.step.dependOn(b.getInstallStep());
+    probe_css_run.step.dependOn(&probe_css_install.step);
     b.step("css", "T15：外链 CSS（link / @import / 四道闸；真站靠 FUN_CSS_URL）").dependOn(&probe_css_run.step);
     check_step.dependOn(&probe_css_run.step);
 
@@ -762,9 +776,10 @@ pub fn build(b: *std.Build) void {
     probe_images_mod.linkLibrary(litehtml_lib);
 
     const probe_images = b.addExecutable(.{ .name = "probe_images", .root_module = probe_images_mod });
-    b.installArtifact(probe_images);
+    const probe_images_install = b.addInstallArtifact(probe_images, .{});
+    b.getInstallStep().dependOn(&probe_images_install.step);
     const probe_images_run = b.addRunArtifact(probe_images);
-    probe_images_run.step.dependOn(b.getInstallStep());
+    probe_images_run.step.dependOn(&probe_images_install.step);
     b.step("images", "T16：图片抓取/解码即缩放/LRU（真站靠 FUN_IMG_URL）").dependOn(&probe_images_run.step);
     check_step.dependOn(&probe_images_run.step);
     const probe7edom_mod = b.createModule(.{
@@ -790,10 +805,11 @@ pub fn build(b: *std.Build) void {
         .name = "probe_t7e_dom",
         .root_module = probe7edom_mod,
     });
-    b.installArtifact(probe7edom);
+    const probe7edom_install = b.addInstallArtifact(probe7edom, .{});
+    b.getInstallStep().dependOn(&probe7edom_install.step);
 
     const probe7edom_run = b.addRunArtifact(probe7edom);
-    probe7edom_run.step.dependOn(b.getInstallStep());
+    probe7edom_run.step.dependOn(&probe7edom_install.step);
     b.step("t7e-dom", "T7-E A 级：JS 建树 -> 排版 -> 出字对账").dependOn(&probe7edom_run.step);
 
     // --- T7-E B 级：样式生效（内联 style / classList / 挂树后改色）---
@@ -820,10 +836,11 @@ pub fn build(b: *std.Build) void {
         .name = "probe_t7e_style",
         .root_module = probe7estyle_mod,
     });
-    b.installArtifact(probe7estyle);
+    const probe7estyle_install = b.addInstallArtifact(probe7estyle, .{});
+    b.getInstallStep().dependOn(&probe7estyle_install.step);
 
     const probe7estyle_run = b.addRunArtifact(probe7estyle);
-    probe7estyle_run.step.dependOn(b.getInstallStep());
+    probe7estyle_run.step.dependOn(&probe7estyle_install.step);
     b.step("t7e-style", "T7-E B 级：内联样式 / classList / 挂树后改色对账").dependOn(&probe7estyle_run.step);
 
 
@@ -851,10 +868,11 @@ pub fn build(b: *std.Build) void {
         .name = "probe_t7e_rect",
         .root_module = probe7erect_mod,
     });
-    b.installArtifact(probe7erect);
+    const probe7erect_install = b.addInstallArtifact(probe7erect, .{});
+    b.getInstallStep().dependOn(&probe7erect_install.step);
 
     const probe7erect_run = b.addRunArtifact(probe7erect);
-    probe7erect_run.step.dependOn(b.getInstallStep());
+    probe7erect_run.step.dependOn(&probe7erect_install.step);
     b.step("t7e-rect", "T7-E：getBoundingClientRect / getComputedStyle 对账").dependOn(&probe7erect_run.step);
     check_step.dependOn(&probe7erect_run.step);
 
@@ -881,10 +899,11 @@ pub fn build(b: *std.Build) void {
         .name = "probe_t7e_script",
         .root_module = probe7escript_mod,
     });
-    b.installArtifact(probe7escript);
+    const probe7escript_install = b.addInstallArtifact(probe7escript, .{});
+    b.getInstallStep().dependOn(&probe7escript_install.step);
 
     const probe7escript_run = b.addRunArtifact(probe7escript);
-    probe7escript_run.step.dependOn(b.getInstallStep());
+    probe7escript_run.step.dependOn(&probe7escript_install.step);
     b.step("t7e-script", "T7-E：内联脚本 / 微任务抽干 / 滚动注入对账").dependOn(&probe7escript_run.step);
     check_step.dependOn(&probe7escript_run.step);
     // --- T7-E 哨兵：真 React 18.2 跑一遍，把第一个卡点找出来 ---
@@ -1198,9 +1217,10 @@ pub fn build(b: *std.Build) void {
     bench_mod.addImport("bench_opts", bench_opts.createModule());
 
     const bench_exe = b.addExecutable(.{ .name = "bench", .root_module = bench_mod });
-    b.installArtifact(bench_exe);
+    const bench_exe_install = b.addInstallArtifact(bench_exe, .{});
+    b.getInstallStep().dependOn(&bench_exe_install.step);
     const bench_run = b.addRunArtifact(bench_exe);
-    bench_run.step.dependOn(b.getInstallStep());
+    bench_run.step.dependOn(&bench_exe_install.step);
     b.step("bench", "T10：性能仪表（canvas/parse/layout/script/draw/raster 六段 + JSON）").dependOn(&bench_run.step);
     // ------------------------------------------------------------------
     // T10-B：资源仪表（bench-res）——内存 / 分配 / CPU / 体积，口径见 docs/PERF-资源.md
@@ -1242,9 +1262,10 @@ pub fn build(b: *std.Build) void {
     res_mod.addImport("res_opts", res_opts.createModule());
 
     const res_exe = b.addExecutable(.{ .name = "bench_res", .root_module = res_mod });
-    b.installArtifact(res_exe);
+    const res_exe_install = b.addInstallArtifact(res_exe, .{});
+    b.getInstallStep().dependOn(&res_exe_install.step);
     const res_run = b.addRunArtifact(res_exe);
-    res_run.step.dependOn(b.getInstallStep());
+    res_run.step.dependOn(&res_exe_install.step);
     b.step("bench-res", "T10-B：资源仪表（rss/分配/存活/CPU/体积 + JSON）").dependOn(&res_run.step);
 
     // ------------------------------------------------------------------
@@ -1275,9 +1296,10 @@ pub fn build(b: *std.Build) void {
     parse_mod.linkLibrary(litehtml_lib);
 
     const parse_exe = b.addExecutable(.{ .name = "parse_split", .root_module = parse_mod });
-    b.installArtifact(parse_exe);
+    const parse_exe_install = b.addInstallArtifact(parse_exe, .{});
+    b.getInstallStep().dependOn(&parse_exe_install.step);
     const parse_run = b.addRunArtifact(parse_exe);
-    parse_run.step.dependOn(b.getInstallStep());
+    parse_run.step.dependOn(&parse_exe_install.step);
     b.step("parse-split", "诊断：拆开 parse 段（纯 gumbo vs createFromString），一次性实验").dependOn(&parse_run.step);
 }
 
