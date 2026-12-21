@@ -2505,3 +2505,67 @@ assert_equals(iframe.contentDocument.characterSet, "windows-1252");
 **不许进清单**：命名空间、`DOMException` 名字、classList token 规则 —— 这些是实现缺口，写实现去。
 
 `run_full2.ps1` 会对 c1–c4 四块**都**过这张表（早先只过 c123，c4 漏过滤是坑），并打印 `=== SKIP n files ===` 自证。
+
+---
+
+## 32　Q20：classList 补齐 + window 事件与 load 派发
+
+### 32-1 数字
+
+| | wfull30 | **wfull31** | 差 |
+| --- | --- | --- | --- |
+| pass | 5835 | **6481** | **+646** |
+| fail | 2352 | **1706** | **−646** |
+| tests | 8187 | 8187 | 0 |
+| 通过率 | 71.27% | **79.16%** | +7.89pt |
+
+**逐文件对账：DOWN 0，UP 只有 3 个文件**（+445 / +153 / +48 = 646，一分不差，没有连带）：
+
+| 文件 | 前 | 后 |
+| --- | --- | --- |
+| `Element-classlist.html` | 945 | **1390**（余 30） |
+| `Document-createElementNS.html` | 2 | **155**（余 441） |
+| `Document-createElement.html` | — | **+48** |
+
+### 32-2 真正的元凶：`window.addEventListener` 根本不存在
+
+`createElementNS` 那 594 条一开始全报 `TypeError: not a function`，看着像 `createElementNS` 没实现。**实测同步跑同一条链全过**（探针 `probe_ns6.html`：`createElementNS(null,null)` → `nodeType=1`、`localName="null"` 全对）。
+
+真正的断点在用例的写法上：
+
+```js
+async_test(function(testObj){
+  window.addEventListener("load", function(){ testObj.step(...) });   // ← 这里就炸
+});
+```
+
+`window` 就是全局对象，**不是 Node、没有事件表**，所以 `window.addEventListener` 是 `undefined`，`t.step` 把它记成 `TypeError: not a function`。于是所有「等 load 再断言」的用例整篇哑火，名字一模一样、根因完全不同 —— 这类失败必须先看清是哪一行抛的，不能照着用例标题去改实现。
+
+顺带补第二刀：跑测器**从来没派发过 `load`**（没有事件循环，parse 完也不会自动发）。两条一起修：
+
+- `bridge.zig`：`g.addEventListener / removeEventListener / dispatchEvent` 转发给当前 document；新增 `g.__fireLoad()`，`readyState='complete'` → iframe 先派发 load → 顶层 document 后派发（照规范的顺序）。
+- `tools/wpt_run.zig`：脚本跑完、drainJobs 之后调一次 `__fireLoad()`。
+
+### 32-3 classList 补齐的六件事
+
+原 api 只有 `length / item / contains / add / remove / toggle`，缺的都是能一次拿一大片的：
+
+1. **`replace(token, newToken)` 根本不存在**（475 条失败里的第一大类）。语义：token 不在集合里返回 `false` 且**不动属性**；在就替换；同值只返回 `true`。
+2. **`length` 不去重**：`"a a"` 给 2，规范是 1。`cur()` 改成有序集合（保序去重），`write()` 落盘前也去重。
+3. **`toString()` 返回 `[object Object]`**：应该是 class 属性**原值**（不去重、不改空白，WPT 拿 `"   a  a b"` 比）。
+4. **`value` 读写**（get 给原值、set 写 class 属性）。
+5. **`supports()`**：注意它和 add/remove 的规则**不一样** —— 空串抛 `SyntaxError`，带空白抛 **`TypeError`**（不是 `InvalidCharacterError`）。用 `__classTokens` 图省事会抛错类型，`assert_throws_js(TypeError)` 直接挂。
+6. **`classList[0]` 下标读**：这是 DOMTokenList 的 legacy indexed getter。对象是缓存的，所以每次取用前把 `0..n-1` 刷新成当前 token、多出来的删掉。
+7. 迭代器（`Symbol.iterator` / `entries` / `keys` / `values` / `forEach`）一并补上，`[...el.classList]` 和 `for..of` 才算通。
+
+### 32-4 剩下的 441 条（下一批的入口）
+
+`Document-createElementNS.html` 余 441 条，失败消息集中在一条：
+
+```
+AssertionError: Should not be an HTML Element: got true
+```
+
+即 `createElementNS("http://example.com/", "elem")` 造出来的元素**不该是 HTMLElement**，而我们的节点只有一条原型链，谁都 `instanceof HTMLElement`。这要按「元素接口由命名空间决定」重构原型选择（`Element` / `HTMLElement` / `SVGElement` 三个族），不是补方法能解决的，单列一批。
+
+`Element-classlist.html` 余 30 条同理（是 value/属性记录类的细节），先记着。

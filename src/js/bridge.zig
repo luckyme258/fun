@@ -3834,44 +3834,107 @@ pub const Prelude =
     \\    set: function(v){ this.setAttribute('class', String(v)); },
     \\    get: function(){
     \\      var self = this;
+    \\      // DOMTokenList 是「有序集合」：同一个 token 出现多次只算一个（WPT: 'a a' 的 length 期望 1）
     \\      function cur(){
     \\        var s = self._attrs['class'] || '';
-    \\        return s.split(/[\t\n\f\r ]+/).filter(function(x){ return x.length > 0; });
+    \\        var parts = s.split(/[\t\n\f\r ]+/), out = [];
+    \\        for (var i = 0; i < parts.length; i++) {
+    \\          var p = parts[i];
+    \\          if (p && out.indexOf(p) < 0) out.push(p);
+    \\        }
+    \\        return out;
     \\      }
     \\      // add/remove 的 update steps 是「无条件把 token 集合写回 class 属性」：
     \\      // 同一个值再 add 一次、去掉一个不存在的 token，浏览器都会留一条 class 属性记录
     \\      // （WPT: classList.add: same value mutation / remove: missing token removal mutation）
-    \\      function write(list){ self.setAttribute('class', list.join(' ')); }
-    \\      if (self.__classListObj) return self.__classListObj;
+    \\      function write(list){
+    \\        var out = [];
+    \\        for (var i = 0; i < list.length; i++) if (out.indexOf(list[i]) < 0) out.push(list[i]);
+    \\        self.setAttribute('class', out.join(' '));
+    \\      }
+    \\      // classList[0] 这种下标读是 DOMTokenList 的 legacy indexed getter（WPT 直接下标断言），
+    \\      // 对象是缓存的，所以每次取用前把 0..n-1 的数值属性刷成当前 token，旧的删掉。
+    \\      function syncIndex(api){
+    \\        var l = cur();
+    \\        var old = api.__nat || 0;
+    \\        for (var i = 0; i < l.length; i++) api[i] = l[i];
+    \\        for (var j = l.length; j < old; j++) delete api[j];
+    \\        if (!api.__natDef) { Object.defineProperty(api, '__nat', { value: 0, writable: true, enumerable: false }); api.__natDef = true; }
+    \\        api.__nat = l.length;
+    \\      }
+    \\      if (self.__classListObj) { syncIndex(self.__classListObj); return self.__classListObj; }
+    \\      // DOMTokenList 迭代器：values / keys / entries 三口径共用
+    \\      function __classIter(list, kind){
+    \\        var i = 0;
+    \\        var it = {
+    \\          next: function(){
+    \\            if (i >= list.length) return { value: undefined, done: true };
+    \\            var idx = i, v = list[i]; i++;
+    \\            if (kind === 'entries') return { value: [idx, v], done: false };
+    \\            return { value: v, done: false };
+    \\          }
+    \\        };
+    \\        it[Symbol.iterator] = function(){ return it; };
+    \\        return it;
+    \\      }
+    \\
     \\      var api = {
     \\        get length(){ return cur().length; },
     \\        item: function(i){ return cur()[i] || null; },
     \\        contains: function(x){ return cur().indexOf(String(x)) >= 0; },
+    \\        // value / toString 给 class 属性**原值**：不去重、不改空白（WPT 比 '   a  a b'）
+    \\        get value(){ var s = self._attrs['class']; return s === undefined ? '' : s; },
+    \\        set value(v){ self.setAttribute('class', String(v)); },
+    \\        toString: function(){ var s = self._attrs['class']; return s === undefined ? '' : s; },
     \\        add: function(){
-    \\          var toks = __classTokens(arguments), list = cur(), changed = false;
-    \\          for (var i = 0; i < toks.length; i++) {
-    \\            if (list.indexOf(toks[i]) < 0) { list.push(toks[i]); changed = true; }
-    \\          }
+    \\          var toks = __classTokens(arguments), list = cur();
+    \\          for (var i = 0; i < toks.length; i++) if (list.indexOf(toks[i]) < 0) list.push(toks[i]);
     \\          write(list);
     \\        },
     \\        remove: function(){
-    \\          var toks = __classTokens(arguments), list = cur(), changed = false;
+    \\          var toks = __classTokens(arguments), list = cur();
     \\          for (var i = 0; i < toks.length; i++) {
     \\            var at = list.indexOf(toks[i]);
-    \\            if (at >= 0) { list.splice(at, 1); changed = true; }
+    \\            if (at >= 0) list.splice(at, 1);
     \\          }
     \\          write(list);
     \\        },
     \\        toggle: function(x, force){
-    \\          var t = __classTokens([x])[0], list = cur(), has = list.indexOf(t) >= 0;
+    \\          var tk = __classTokens([x])[0], list = cur(), has = list.indexOf(tk) >= 0;
     \\          var want = (force === undefined) ? !has : !!force;
-    \\          if (want === has) return has;   // force 与现状一致：不写、不留记录
-    \\          if (want) list.push(t); else list.splice(list.indexOf(t), 1);
+    \\          if (want === has) return has;
+    \\          if (want) list.push(tk); else list.splice(list.indexOf(tk), 1);
     \\          write(list);
     \\          return want;
-    \\        }
+    \\        },
+    \\        // replace：token 不在集合里 → false 且不动属性；在就换成 newToken（同值只返 true）
+    \\        replace: function(t, nt){
+    \\          var toks = __classTokens([t, nt]), a = toks[0], b = toks[1], list = cur(), at = list.indexOf(a);
+    \\          if (at < 0) return false;
+    \\          if (a !== b) { list[at] = b; write(list); }
+    \\          return true;
+    \\        },
+    \\        // supports：先过 token 规则（该抛就抛），再恒 true
+    \\        // supports 的规则和 add/remove 不同：空串抛 SyntaxError，带空白抛**TypeError**（规范原文），
+    \\        // 用 __classTokens 会抛成 InvalidCharacterError，WPT 的 assert_throws_js(TypeError) 就过不去
+    \\        supports: function(t){
+    \\          var s = String(t);
+    \\          if (s === '') domError('supports: the token must not be empty', 'SyntaxError');
+    \\          if (/[\t\n\f\r ]/.test(s)) throw new TypeError('supports: the token must not contain whitespace');
+    \\          return true;
+    \\        },
+    \\        forEach: function(fn, thisArg){
+    \\          var l = cur();
+    \\          for (var i = 0; i < l.length; i++) fn.call(thisArg, l[i], l[i], api);
+    \\        },
+    \\        entries: function(){ return __classIter(cur(), 'entries'); },
+    \\        keys: function(){ return __classIter(cur(), 'keys'); },
+    \\        values: function(){ return __classIter(cur(), 'values'); }
     \\      };
+    \\      // 迭代器协议单挂，避免 for..in 把它扫进属性表
+    \\      api[Symbol.iterator] = function(){ return __classIter(cur(), 'values'); };
     \\      self.__classListObj = api;
+    \\      syncIndex(api);
     \\      return api;
     \\    }
     \\  });
@@ -5691,6 +5754,26 @@ pub const Prelude =
     \\    return xd;
     \\  };
     \\  g.window = g;
+    \\  // WPT 的异步用例几乎都是 window.addEventListener('load', …) 起跑。
+    \\  // window 就是全局对象，不是 Node、没有事件表 —— 转发给当前 document（load 派发在 document 上）。
+    \\  g.addEventListener = function(t, fn, o){ return g.document.addEventListener(t, fn, o); };
+    \\  g.removeEventListener = function(t, fn, o){ return g.document.removeEventListener(t, fn, o); };
+    \\  g.dispatchEvent = function(ev){ return g.document.dispatchEvent(ev); };
+    \\  // 跑测器在脚本跑完后显式派发 load：真浏览器 parse 完就发，这里没有事件循环自动发。
+    \\  // 顺序照规范：iframe 的 load 先于顶层文档的 load（用例靠它等 contentDocument）。
+    \\  g.__fireLoad = function(){
+    \\    var d = g.document || doc;
+    \\    try { d.readyState = 'complete'; } catch (e) {}
+    \\    try {
+    \\      var frames = d.getElementsByTagName ? d.getElementsByTagName('iframe') : [];
+    \\      for (var i = 0; i < frames.length; i++) {
+    \\        var f = frames[i];
+    \\        if (f.__frameDoc && !f.__loadFired) { f.__loadFired = true; try { dispatchTo(f, new FunEvent('load')); } catch (e) {} }
+    \\      }
+    \\    } catch (e) {}
+    \\    try { dispatchTo(d, new FunEvent('load')); } catch (e) {}
+    \\    return 1;
+    \\  };
     \\  g.self = g;
     \\  // React 的 scheduler 只要发现 MessageChannel 是函数就走 port 消息，否则退到 setTimeout。
     \\  // 这里用 Promise 微任务实现 MessageChannel：postMessage 到 A 必须触发 B.onmessage，

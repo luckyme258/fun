@@ -752,6 +752,11 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
     }
 
     drainJobs(rt, 256);
+    // WPT 的异步用例几乎都以 window.addEventListener('load', …) 起跑，而这里没有事件循环
+    // 自动发 load —— 不显式派发，整篇就是 TypeError: not a function（window 上没有该方法）
+    // 或 timeout: async test never completed。顺序照规范：iframe 先、document 后。
+    _ = evalQuiet(ctx, "if (typeof __fireLoad === 'function') __fireLoad();", &g_err_buf);
+    drainJobs(rt, 256);
     // 串行跑测试队列（2026-12-21）：test / promise_test 按声明顺序一条跑完再下一条，
     // 语义对齐真 WPT。驱动方式就是抽干微任务——rAF 是微任务垫片，抽一轮推进一帧。
     _ = evalQuiet(ctx, "if (typeof __runQueued === 'function') __runQueued();", &g_err_buf);

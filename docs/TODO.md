@@ -1616,3 +1616,17 @@ option 拆成 selectedness（可脏）+ defaultSelected（内容属性），inde
 
 **新基线（今后一律对这条）**：`wfull30` = files 407 / **tests 8187 / pass 5835 / fail 2352 / script_err 28 = 71.27%**。
 旧 `wfull28` 的 8841/5853 作废（分母含了跑测器给不出前提的 654 条）。
+
+---
+
+## Q20　classList 补齐 + window 事件/load 派发（2026-12-21 收）
+
+**状态**：已完成　**基线**：wfull31
+
+**结果**：pass 5835 → **6481**（+646），fail 2352 → **1706**，通过率 71.27% → **79.16%**。逐文件 DOWN 0，提升只落在 3 个文件：classList 945→1390（+445）、createElementNS 2→155（+153）、createElement 另 +48。
+
+**踩到的坑（值得记）**：`createElementNS` 报 594 条 `TypeError: not a function`，看着像方法没实现，实际是同一条链同步跑全过 —— 是用例里 `window.addEventListener("load", …)` 炸的，`window` 是全局对象、没有事件表。同时跑测器从未派发 `load`。两处一起修才解锁。教训：**同一句错误消息背后可能是一整类用例的起跑线断了**，先看是哪一行抛。
+
+**classList 补齐**：replace / value / supports（空白 token 抛 TypeError，与 add 的 InvalidCharacterError 不同）/ toString（属性原值）/ length 去重 / `classList[0]` 下标 / 迭代器。
+
+**下一批候选**：`createElementNS` 余 441 条全指向「非 HTML 命名空间的元素不该是 HTMLElement」，需要按命名空间重构原型族（Element / HTMLElement / SVGElement），不是补方法能解决的。
