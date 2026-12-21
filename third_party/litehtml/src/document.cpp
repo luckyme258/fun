@@ -2782,11 +2782,20 @@ namespace litehtml
             return;
         }
         m_root->clear_renders();
-        m_root_render = m_root->create_render_item(nullptr);
-        fix_tables_layout();
+        {
+            LITEHTML_PERF_SCOPE("pa: create_render_item");
+            m_root_render = m_root->create_render_item(nullptr);
+        }
+        {
+            LITEHTML_PERF_SCOPE("pa: fix_tables_layout");
+            fix_tables_layout();
+        }
         if(m_root_render)
         {
-            m_root_render = m_root_render->init();
+            {
+                LITEHTML_PERF_SCOPE("pa: render_init");
+                m_root_render = m_root_render->init();
+            }
             if(!scroll_views.empty())
             {
                 const auto restore_scroll_views = [&](const auto&                         self,

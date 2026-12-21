@@ -458,3 +458,49 @@ bench 抓外部 CSS 是**真发网络**的。必应页 108 个 `<link>` 里，88
 - `adapter_obj` 的 flags 必须跟 litehtml 共用 `lh_cpp_flags`，否则 `perf.h` 的 `LITEHTML_PERF_SCOPE` 展开成空宏（§9.7 坑 1）；
 - 以后**新增任何 module 都不要自己 `addCSourceFiles(litehtml_adapter.cpp)`**，一律 `addObject(adapter_obj)`，否则债又长回来；
 - 改了 `build.zig` 的那一次全量编译躲不掉（依赖图整体重算），真正的收益看**下一次增量**。
+
+### 9.14 perf 输出不带页名 —— 归属必须靠不漂移的量验证（2026-12-22 深夜）
+
+`litehtml::perf::print_all()` 每页打一组计数器，但**不打页名**。bench 一次跑 4 页 × N 轮，输出是 20 组连续文本，
+按位置猜「第几组是哪一页」极易搞错。
+
+**当天的坑**：按 `run{page}` 的顺序取 `l` 页，实际循环是 **`page{run}`（页面在外层）**，
+拿到的是 `s` 页第 3 轮，于是得出「l 页 finalize 只有 10 ms，与 `ph.parse` 90 ms 差 79 ms」的错误结论，
+差点去查一个不存在的时钟问题。
+
+**判页的可靠办法**：看纯计数（不含时间，不受埋点开销影响）：
+
+```
+layout: line boxes: N
+layout: block layouts: N
+```
+
+| 页面 | line boxes | block layouts |
+|---|---|---|
+| s | 25 | 13 |
+| l | 364 | 157 |
+| script | 78 | 38 |
+
+组序（4 页 × 5 轮）：`0–4 = s`、`5–9 = m`、`10–14 = l`、`15–19 = script`。
+
+这与 §9.12 是同一类纪律的延伸：**段名要能被代码位置验证，输出的归属要能被一个不随时间漂移的量验证。**
+
+### 9.15 `-Dlh-perf=true` 的数字不是基线（2026-12-22 深夜）
+
+`LITEHTML_PERF_SCOPE` 每个都构造/析构一个对象并做一次 `unordered_map` 查找累加。
+
+实测同一页同一档：
+
+| l 页 parse | 值 |
+|---|---|
+| `-Dlh-perf=false` | **81.8 ms** |
+| `-Dlh-perf=true` | **90.3 ms** |
+
+**约 10% 开销。** 所以：
+
+- perf 档的数字**只能看相对比例**，不能与口径基线混着比；
+- 报 perf 拆解时必须同时报「关闭埋点时的同一段耗时」；
+- 别拿 perf 档的总和去解释 perf 关掉时的总时间——这是两条不同的账。
+
+**另外**：`rebuild_render_tree` 的耗时只有开埋点才看得见，而开埋点本身会让它变慢，
+所以拆解出来的四段（`create_render_item` / `fix_tables_layout` / `render_init`）也只能看比例。
