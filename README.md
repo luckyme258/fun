@@ -9,16 +9,16 @@
 - 面向低配 Windows 机器（如 AMD A4-5300 + HD 7480D 核显 + 8GB DDR3）的轻量浏览体验。
 - 不套壳 Chromium / Electron，不啃大型 C++ 引擎（Ladybird、Servo 等）。
 - 策略：**不翻译任何现成库的源码，能拿来用的直接拿来组合**——Windows 系统 API 优先，其次宽松协议的纯 C 开源库；自写的只留胶水层、浏览器壳和 D3D11 渲染对接。
-- 参考对象：Ladybird（独立引擎理念，BSD-2-Clause，不使用其代码）、NetSurf 系列库、Lexbor（仅浅克隆阅读源码，**未参与构建**）、QuickJS、litehtml。
+- 参考对象：[Ladybird](https://github.com/LadybirdBrowser/ladybird)（独立引擎理念，BSD-2-Clause，不使用其代码）、[netsurf-browser](https://github.com/netsurf-browser) 系列库、[Lexbor](https://github.com/lexbor/lexbor)（仅浅克隆阅读源码，**未参与构建**）、[QuickJS-NG](https://github.com/quickjs-ng/quickjs)、[litehtml](https://github.com/litehtml/litehtml)。
 
 ## 自研 / 引用 / 仅参考：一眼看清
 
 | 类别 | 定义 | 本项目对应 |
 | --- | --- | --- |
 | **自研**（GPL-3.0-or-later） | 本仓库自己写的代码 | 胶水层（`src/js/bridge.zig` + `script.zig`）、D3D11 渲染对接（`src/gfx/*`）、网络层（`src/net/*`）、页面层（`src/page/*`）、外壳层（`src/shell/*`，从作者另一个项目 QuickShark 改造而来）、工具与探针（`tools/*`、`test/*`、`include/fun/*`） |
-| **引用**（静态链接，不改源码） | 宽松协议的纯 C / C++ 库，原样编进二进制 | gumbo（Apache-2.0）、litehtml（BSD-3）、QuickJS-NG（MIT）、stb_image（MIT / 公有领域） |
-| **系统 API**（零依赖，不打包） | Windows 自带 DLL | Direct3D 11、DirectWrite、WIC、WinHTTP、Media Foundation、Win32 |
-| **仅参考**（不进构建、不链接、不拷代码） | 只读源码看写法 | [zfly](https://github.com/luckyme258/zfly)（**AGPL-3.0**，同作者，已公开）、[Lexbor](https://github.com/lexbor/lexbor)（参考克隆已 gitignore）、Ladybird（理念参考，BSD-2） |
+| **引用**（静态链接，不改源码） | 宽松协议的纯 C / C++ 库，原样编进二进制 | [gumbo](https://github.com/google/gumbo-parser)（Apache-2.0）、[litehtml](https://github.com/litehtml/litehtml)（BSD-3）、[QuickJS-NG](https://github.com/quickjs-ng/quickjs)（MIT）、[stb_image](https://github.com/nothings/stb)（MIT / 公有领域） |
+| **系统 API**（零依赖，不打包） | Windows 自带 DLL | [Direct3D 11](https://learn.microsoft.com/windows/win32/direct3d11/dx-graphics-overviews)、[DirectWrite](https://learn.microsoft.com/windows/win32/directwrite/direct-write-portal)、[WIC](https://learn.microsoft.com/windows/win32/wic/-wic-lh)、[WinHTTP](https://learn.microsoft.com/windows/win32/winhttp/winhttp-start-page)、[Media Foundation](https://learn.microsoft.com/windows/win32/medfound/microsoft-media-foundation-sdk)、[Win32](https://learn.microsoft.com/windows/win32/) |
+| **仅参考**（不进构建、不链接、不拷代码） | 只读源码看写法 | [zfly](https://github.com/luckyme258/zfly)（**AGPL-3.0**，同作者，已公开）、[Lexbor](https://github.com/lexbor/lexbor)（Apache-2.0，参考克隆已 gitignore）、[Ladybird](https://github.com/LadybirdBrowser/ladybird)（理念参考，BSD-2-Clause） |
 
 一句话记法：**`third_party/` 里的都是"引用"；`src/`、`tools/`、`test/`、`include/` 里的是"自研"；`ref/` 里的只是"参考"，连构建都不进。**
 
@@ -32,31 +32,31 @@
 
 | 模块 | 选用 | 语言 / 协议 | 说明 |
 |---|---|---|---|
-| HTML5 解析 | **【引用】gumbo**（`third_party/litehtml/src/gumbo`，0.14.1） | C / Apache-2.0 | 随 litehtml 入库的 12 个 `.c`，解析结果直接建 litehtml 元素树 |
-| JS 引擎 | **【引用】QuickJS-NG**（`third_party/quickjs`，源码已入库） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
+| HTML5 解析 | **【引用】**[gumbo](https://github.com/google/gumbo-parser)（`third_party/litehtml/src/gumbo`，0.14.1；**上游仓库已归档**，故随 litehtml 固定版本入库） | C / Apache-2.0 | 随 litehtml 入库的 12 个 `.c`，解析结果直接建 litehtml 元素树 |
+| JS 引擎 | **【引用】**[QuickJS-NG](https://github.com/quickjs-ng/quickjs)（`third_party/quickjs`，源码已入库） | C / MIT | 小巧完整，支持 ES2020，自带测试集 |
 | QuickJS 的 Zig 绑定 | **【自研】**（`translate-c` 生成 `quickjs_c` 模块，见 `build.zig`） | Zig | 直接绑 C API：DOM 桥要摸 `JSValue`、`JS_SetPropertyStr` 这类底层调用，多一层封装反而碍事；不引第三方绑定包 |
-| CSS 语法 / 层叠 / 计算样式 / 选择器匹配 | **【引用】litehtml 内置**（`src/css_parser`、`css_properties`、`css_selector`、`stylesheet`、`style`） | C++ / BSD-3 | 不引 libcss；选择器匹配、继承、`var()` 均已实测可用（见 `docs/T7-SITE-真实站点体检.md`） |
-| 布局排版 | **【引用】litehtml** | C++ / BSD-3 | 现成 HTML/CSS 布局+渲染库（block/inline/flex/表格）；用 `zig c++` 编成静态库，C 接口包一层调用 |
-| Bidi 双向文本（若需跨平台） | **【未引入】SheenBidi** | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
-| SVG | **【未引入】plutosvg / nanosvg** | C/C++ / MIT、Zlib | 起步可暂缓，后续再补 |
-| Canvas 2D | **【未引入】nanovg / Blend2D** | C / C++ | 起步可直接用 D3D11 画矩形/文字，够用再说 |
-| CPU 软件光栅兜底（二期可选） | **【未引入】vancluever/z2d**（上游 URL 依赖） | 纯 Zig / MPL-2.0 | 无 GPU/WARP 时的纯 Zig 2D 光栅，可做离屏和 SVG 底；仅作为独立依赖链接，不改其源码（MPL-2.0 是文件级 copyleft，与 GPLv3 显式兼容，不影响本项目 GPL-3.0-or-later 主体） |
+| CSS 语法 / 层叠 / 计算样式 / 选择器匹配 | **【引用】**[litehtml](https://github.com/litehtml/litehtml) **内置**（`src/css_parser`、`css_properties`、`css_selector`、`stylesheet`、`style`） | C++ / BSD-3 | 不引 libcss；选择器匹配、继承、`var()` 均已实测可用（见 `docs/T7-SITE-真实站点体检.md`） |
+| 布局排版 | **【引用】**[litehtml](https://github.com/litehtml/litehtml) | C++ / BSD-3 | 现成 HTML/CSS 布局+渲染库（block/inline/flex/表格）；用 `zig c++` 编成静态库，C 接口包一层调用 |
+| Bidi 双向文本（若需跨平台） | **【未引入】**[SheenBidi](https://github.com/Tehreer/SheenBidi) | C / Apache-2.0 | 备用；Windows 上 DirectWrite 已覆盖 |
+| SVG | **【未引入】**[plutosvg](https://github.com/sammycage/plutosvg) / [nanosvg](https://github.com/memononen/nanosvg) | C/C++ / MIT、Zlib | 起步可暂缓，后续再补 |
+| Canvas 2D | **【未引入】**[nanovg](https://github.com/memononen/nanovg) / [Blend2D](https://github.com/blend2d/blend2d) | C / C++ / Zlib | 起步可直接用 D3D11 画矩形/文字，够用再说 |
+| CPU 软件光栅兜底（二期可选） | **【未引入】**[z2d](https://github.com/vancluever/z2d)（上游 URL 依赖） | 纯 Zig / MPL-2.0 | 无 GPU/WARP 时的纯 Zig 2D 光栅，可做离屏和 SVG 底；仅作为独立依赖链接，不改其源码（MPL-2.0 是文件级 copyleft，与 GPLv3 显式兼容，不影响本项目 GPL-3.0-or-later 主体） |
 
-NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、libparserutils、libwapcaplet、libsvgtiny、libnsgif、libnsbmp 等。
+NetSurf 全家桶（均为 C + MIT，可按需取用，镜像见 [netsurf-browser](https://github.com/netsurf-browser)）：[libdom](https://github.com/netsurf-browser/libdom)、[libhubbub](https://github.com/netsurf-browser/libhubbub)、[libparserutils](https://github.com/netsurf-browser/libparserutils)、[libwapcaplet](https://github.com/netsurf-browser/libwapcaplet)、[libsvgtiny](https://github.com/netsurf-browser/libsvgtiny)、[libnsgif](https://github.com/netsurf-browser/libnsgif)、[libnsbmp](https://github.com/netsurf-browser/libnsbmp)。
 
 ### 系统 API（Windows 自带，零依赖，不翻译不编译）
 
 | 模块 | 选用 | 说明 |
 |---|---|---|
-| 图形渲染 | **【系统 API】Direct3D 11**（DXGI SwapChain） | d3d11.h / dxgi.h 经 `zig translate-c` 生成绑定后调用（`@cImport` 已从 0.17.1 移除），COM 虚表零开销 |
-| 文字排版 | **【系统 API】DirectWrite**（+ D2D1 可选） | 字形整形、字体回退、Bidi、文本测量 |
-| 图片解码 | **【系统 API】WIC**（Windows Imaging Component） | 直接解 PNG / JPEG / GIF / WebP / TIFF |
-| 网络 HTTP/HTTPS | **【系统 API】WinHTTP** | TLS、代理、重定向、Cookie 管理全带 |
-| 加密 / 证书 | **【系统 API】CNG / Schannel** | 随 WinHTTP/Schannel 使用 |
-| 音视频播放 | **【系统 API】Media Foundation** | H.264/AAC 等系统硬解 |
-| 窗口 / 输入 / IME | **【系统 API】Win32 API** | 窗口、消息循环、鼠标键盘、中文输入法、剪贴板 |
+| 图形渲染 | **【系统 API】**[Direct3D 11](https://learn.microsoft.com/windows/win32/direct3d11/dx-graphics-overviews)（DXGI SwapChain） | d3d11.h / dxgi.h 经 `zig translate-c` 生成绑定后调用（`@cImport` 已从 0.17.1 移除），COM 虚表零开销 |
+| 文字排版 | **【系统 API】**[DirectWrite](https://learn.microsoft.com/windows/win32/directwrite/direct-write-portal)（+ D2D1 可选） | 字形整形、字体回退、Bidi、文本测量 |
+| 图片解码 | **【系统 API】**[WIC](https://learn.microsoft.com/windows/win32/wic/-wic-lh)（Windows Imaging Component） | 直接解 PNG / JPEG / GIF / WebP / TIFF |
+| 网络 HTTP/HTTPS | **【系统 API】**[WinHTTP](https://learn.microsoft.com/windows/win32/winhttp/winhttp-start-page) | TLS、代理、重定向、Cookie 管理全带 |
+| 加密 / 证书 | **【系统 API】**[CNG](https://learn.microsoft.com/windows/win32/seccng/cng-portal) / [Schannel](https://learn.microsoft.com/windows/win32/com/schannel) | 随 WinHTTP/Schannel 使用 |
+| 音视频播放 | **【系统 API】**[Media Foundation](https://learn.microsoft.com/windows/win32/medfound/microsoft-media-foundation-sdk) | H.264/AAC 等系统硬解 |
+| 窗口 / 输入 / IME | **【系统 API】**[Win32 API](https://learn.microsoft.com/windows/win32/) | 窗口、消息循环、鼠标键盘、中文输入法、剪贴板 |
 
-图片解码用 **【引用】stb_image**（C，MIT / 公有领域双选，已入库 `third_party/stb`，见 T16）。备选替代（非首选）：libcurl（C）联网；HarfBuzz（C++, MIT）+ SheenBidi 做文字；libmpv 做媒体（注意 GPL/LGPL）。
+图片解码用 **【引用】**[stb_image](https://github.com/nothings/stb)（C，MIT / 公有领域双选，已入库 `third_party/stb`，见 T16）。备选替代（非首选）：libcurl（C）联网；HarfBuzz（C++, MIT）+ SheenBidi 做文字；libmpv 做媒体（注意 GPL/LGPL）。
 
 ## 需要自己写的部分（仅剩这些）
 
@@ -108,7 +108,7 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 - **外部 Zig 包**默认直接引上游 URL（`build.zig.zon` 的 `.url`/`.hash`，`zig fetch --save` 自动填），不 clone 到项目、不 vendor。二期 z2d 这样引入即可（`minimum_zig_version = "0.17.0"`，与 0.17.1 兼容）。
 - **例外：QuickJS 引擎源码已 vendor 进 `third_party/`**（只 vendor 引擎本体，不 vendor 任何 Zig 绑定包）。原因：固定 0.18.0 这一版、离线可编、构建可复现。处理：
   - （历史）曾 vendor `mitchellh/zig-quickjs-ng` 并为 Zig 0.17.1 打过 5 处补丁；T7-E-0 起改为 `translate-c` 自绑，该目录已于 2026-12-20 剔除（它自带一份 quickjs 源码，与固定版引擎重复）。
-  - `third_party/quickjs`：quickjs-ng 上游 c73f301 的源码（去除 `.git`），原样保留 + 其 `LICENSE`（MIT）。
+  - `third_party/quickjs`：[QuickJS-NG](https://github.com/quickjs-ng/quickjs) 上游 commit `c73f301` 的源码（去除 `.git`），原样保留 + 其 `LICENSE`（MIT）。
   - 项目 `build.zig` 直接把 `third_party/quickjs` 的 5 个 C 文件编成静态库 `quickjs-ng`，再用 `translate-c` 生成 `quickjs_c` 模块，供 `src/js/script.zig` 以 `@import("quickjs_c")` 调用。
 - **[zfly](https://github.com/luckyme258/zfly)（原 MyZig / zcat，AGPL-3.0）**：仅作实现参考与移植来源，**不进构建、不链库**。本项目 `build.zig` 无外部模块依赖，`zig build` 只吃仓库内源码 + `third_party/`。协议关系见上节说明。
 

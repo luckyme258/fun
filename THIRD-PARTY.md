@@ -7,11 +7,11 @@
 
 | 组件 | 版本 / 来源 | 许可证 | 版权 | 位置 | 进产物 | 改过 |
 |---|---|---|---|---|---|---|
-| litehtml | 上游 commit `646872a4`（2026-12-16） | BSD-3-Clause | Copyright (c) 2013, Yuri Kobets (tordex) | `third_party/litehtml` | 是（静态库 `litehtml`） | 否 |
-| gumbo（litehtml 自带 HTML 解析器） | 随 litehtml 固定 | Apache-2.0 | Google Inc. | `third_party/litehtml/src/gumbo` | 是 | 否 |
-| quickjs-ng | 0.18.0 | MIT | Fabrice Bellard、Charlie Gordon、Ben Noordhuis、Saúl Ibarra Corretgé | `third_party/quickjs` | 是（静态库 `quickjs`） | 否 |
-| stb_image（stb_image.h 单头文件） | 上游 master 快照（经 zfly / 原 MyZig 转抄） | 双许可：**MIT 或 Public Domain（二选一）** | Sean Barrett / stb contributors | `third_party/stb` | 是（编进 gfx 模块） | 否（只加了 3 个宏开关的包装头 stb_c.h） |
-| Zig 编译器与标准库 | 0.17.1，仅构建期 | MIT | Zig contributors | 构建机 | 否 | — |
+| [litehtml](https://github.com/litehtml/litehtml) | 上游 commit `646872a4`（2026-12-16） | BSD-3-Clause | Copyright (c) 2013, Yuri Kobets (tordex) | `third_party/litehtml` | 是（静态库 `litehtml`） | 否 |
+| [gumbo](https://github.com/google/gumbo-parser)（litehtml 自带 HTML 解析器，上游仓库已归档） | 随 litehtml 固定 | Apache-2.0 | Google Inc. | `third_party/litehtml/src/gumbo` | 是 | 否 |
+| [quickjs-ng](https://github.com/quickjs-ng/quickjs) | 0.18.0 | MIT | Fabrice Bellard、Charlie Gordon、Ben Noordhuis、Saúl Ibarra Corretgé | `third_party/quickjs` | 是（静态库 `quickjs`） | 否 |
+| [stb_image](https://github.com/nothings/stb)（stb_image.h 单头文件） | 上游 master 快照（经 zfly / 原 MyZig 转抄） | 双许可：**MIT 或 Public Domain（二选一）** | Sean Barrett / stb contributors | `third_party/stb` | 是（编进 gfx 模块） | 否（只加了 3 个宏开关的包装头 stb_c.h） |
+| [Zig 编译器与标准库](https://ziglang.org) | 0.17.1，仅构建期 | MIT | Zig contributors | 构建机 | 否 | — |
 
 许可证全文位置：
 
