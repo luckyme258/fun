@@ -2,7 +2,7 @@
 
 用 **Zig + D3D11** 打造的低性能电脑友好的轻量级浏览器。
 
-> 仓库：`github.com/luckyme258/fun`（PRIVATE）。代码前缀已是 `fun_*`/`include/fun/`、模块名 `fun_canvas`（T8 改名 2026-12-20 完成）。唯一保留的旧字是 T2 字号度量样本 `"Zigfly 中文渲染"`。
+> 仓库：`github.com/luckyme258/fun`（**PUBLIC**，GPL-3.0-or-later；2026-12-22 实测页面标注 Public，此前写 PRIVATE 是错的）。代码前缀已是 `fun_*`/`include/fun/`、模块名 `fun_canvas`（T8 改名 2026-12-20 完成）。唯一保留的旧字是 T2 字号度量样本 `"Zigfly 中文渲染"`。
 
 ## 定位
 
@@ -137,7 +137,7 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 | T7-C | 真页面上屏 + 导航与地址栏 | ✅ 完成 17/17（`zig build t7c-page`） |
 | — | JS 路线评估：整页重建到底多贵 | ✅ 完成，ReleaseSmall 实测 16.25 / 53.63 / 189.40 ms（S/M/L = 2.8/11.5/41.9 KB），**否决整页重建**；同时确认 litehtml 的树可变（`appendChild`/`set_attr`/`render_if_needed`），改走「改树 + 重排」= 0.81 / 5.28 / 20.50 ms。详见 `docs/T7-JS支持路线评估.md` |
 | T7-D | 可变树验证（改节点 + 重排 + 指令对账） | ✅ 完成，34/34 断言 PASS。改属性 0.13 ms、改结构 6 ms（渲染树重建固定税）、重排 4–5.9 ms；6.4 KB 页面单次改动 ≈4.9–11.9 ms，对照整页重建 ≈24 ms。上游零改动，`docs/T7-D-可变树验证.md` |
-| T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 进行中，已到 **C17**：WPT `dom/nodes` **64.62%**（2,374 条 / **1,534 过** / 840 失败，2026-12-20 复跑；失败已按原因聚类，见 `docs/T7-E-失败聚类-2026-12-20.md`）、`dom/ranges` 41/88（46.59%，仍是 C13 时点未复跑）；哨兵 React 18.2 与 Vue 3.5 均通过。逐档：E 1.82% → C5 21.13% → C7 25.79% → C9 42.84% → C11 53.43% → C12（Range）61.27% → C13 64.36%。**C14 排版量测**：`getBoundingClientRect`（视口坐标 = 文档坐标 − 滚动量）+ `getComputedStyle`（13 属性）。**C15 页面脚本宿主**：`src/js/script.zig` 接进 `Page`（内联脚本 + 微任务抽干 + 滚动注入）。**C16 初始树同步**：litehtml 解析出的整棵树镜像进 JS 层（`fun_node_attrs_dump` 按 78 个名字白名单取**源 HTML 属性** + `__mirrorKids` 贴 `__p`）。**C17 真页面挂 React**：`zig build t7e-mount` PASS —— `#root` 来自 litehtml，`createRoot().render()` 后页高 114→181、画出 `Mounted React`，点击 → `setState` → `count 0` 变 `count 1`（React 合成事件委托在我们这套 DOM 上通了）。回归：`check` 全绿（`t7d` 34/34 + 各探针 PASS）、`t7c-page` 17/17。**下一步**：任意名属性（`data-*`）、镜像一致性、`setTimeout`/`rAF` 宿主、CSS 选择器转义、活体集合。目标 G1+G2 = 4,504 条断言（`dom/nodes` 3,356 + `events` 706 + `collections` 174 + `traversal` 268）。`docs/T7-E-WPT基线.md` |
+| T7-E | QuickJS 接入 + DOM 绑定（**唯一自研核心**） | 🚧 **90.04%**：WPT `dom/nodes` **7,371 / 8,187**（2026-12-22 `wfull38`，逐文件 DOWN 0；开工基线 2,374 条 / 65.96%，累计 **+4,503 过**）、`dom/ranges` 41/88（仍是 C13 时点未复跑）；哨兵 React 18.2 与 Vue 3.5 全绿。逐档：E 1.82% → C13 64.36% → C17 64.62% → 2026-12-22 **90.04%**。`docs/T7-E-WPT基线.md`（**只读快照**，判断当前进度只认本表与 `docs/TODO.md` 顶部） |
 | T7-W | WPT 跑测器（判卷器）语义对齐 | 🚧 进行中。已修三处：`setup()` 同步执行回调、`async_test(fn)` 把 `t` 传进回调、`__finalize()` 把未结束用例记 timeout（防 tests 分母缩水）。`docs/TODO.md` §T7-W |
 | T7-F | iframe / 子文档加载（多文档模型 + load 事件） | ✅ 完成（2026-12-20）：**T7-F-A** DOM/事件层（`contentDocument`/`contentWindow`/12 个 `on*`/异步 `load`，`zig build t7e-iframe` A1–A22 PASS）；**T7-F-B** 子文档真上屏（`src/page/frames.zig`：同一 canvas 上第二份文档、画在父文档之后、裁剪 = 盒子 ∩ 内容区、命中翻译到子文档坐标，`zig build frames` B1–B9 PASS）。已知限制：不参与父页面层叠上下文、内容来自宿主回调（`net` 未接）、点击尚未穿透到 shell、嵌套 iframe 不扫。`docs/TODO.md` §T7-F |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml） | ✅ 完成，`onlyeuro`（Shopify，内联 CSS 后 871.7 KB）首屏 **≈441 ms**（建树 424 ms / 布局 13.2 ms / 绘制 3.8 ms），页高 5,765 px，522 条文字指令；删 CSS 后页高 30,499 px（**CSS 压缩 5.3×**，flex/grid 生效）。**纠正**：litehtml 其实支持 `var()`（最小样例像素精确）。真实短板是**宿主没加载图片**：适配层的 `load_image` / `get_image_size` / `draw_image` 三个回调都已转发（`src/platform/litehtml_adapter.cpp`），是 `src/page/host.zig` 的 `cbLoadImage` 只登记 URL 并直接 `return 0`，所以 `image_id` 恒 0。`docs/T7-SITE-真实站点体检.md` |
@@ -145,6 +145,13 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 | T10-B | 资源仪表（内存 / 分配 / CPU / 体积 + JSON 基线） | ✅ 完成：`zig build bench-res -Dfast -Dalloc-perf=true`。实测每元素 **18.7 KB 存活 + 62.5 次分配**（四夹具线性拟合误差 <1%），单页固定成本仅 147 KB/文档；l 页 rss 34.2 MB、CPU 234 ms。`docs/PERF-资源.md` §11 |
 | T15 | 外链 CSS（`<link rel=stylesheet>` + `@import` + 硬限） | ✅ 完成：`zig build css` PASS（相对/绝对 URL 解析、`@import` 递归、字节上限、失败不阻塞主文档）；钩子 `FUN_DBG_CSS` 打每次 `import_css` 的去向。`docs/TODO.md` §T15 |
 | T16 | 图片管线（内存解码 + 解码即缩放 + LRU + 宿主三个回调） | ✅ 完成：弃 WIC 内存流，改 `src/gfx/imgdec.zig` + `third_party/stb`（按 myzig 做法：内存解码、解码即缩放），`zig build images` 14/14 PASS；`src/page/images.zig` 做 LRU 纹理槽；宿主 `load_image`/`get_image_size`/`draw_image` 全接上，钩子 `FUN_DBG_IMG`。**T16-B**（大图解码代价进资源仪表）是工单，未开工 |
+| T17 | 外壳体验四件（可感知反馈） | ✅ 2026-12-22，`ae59dea`：地址栏下 3px 进度条（按真实经过时间推进，完成后再亮 240ms）/ `WM_MOUSEMOVE` 命中 `<a href>` 变手型 + 链接盒子铺淡蓝底 / 按下位置 170ms 淡出蓝点 / `[perf]` 抓取·解析排版·脚本 分段日志 |
+| T17-A | 首屏先出（脚本前先上屏一帧） | ✅ `page.zig` 拆成 `openShell` / `runScripts`，`host.defer_scripts` 让探针与 bench 语义不变；实测必应页「可滚高度」早于脚本阶段打印 |
+| T17-B | 4xx 错误页说人话 | 🚧 编译通过，**未真机复验**：4xx 单独出「网站拒绝了这次请求（HTTP nnn）」，不再把 650 字节错误页当正文排版；空白页给三行成因 |
+| T18 | **发布档崩溃** | ⛔ **P0 阻塞**：`-Drelease`(ReleaseSmall) 与 `-Dfast`(ReleaseFast) 都在「脚本跑完的第二次 `fun_doc_render`」崩 0xC0000005，WER 偏移 `0x69b42`（两次一致），debug 不崩。**它不解决就拿不到任何有意义的性能数字** |
+| T19 | **parse 慢的真因归因** | ✅ 2026-12-22：必应页 104 KB / 478 元素，2.8 s 里 gumbo **7 ms**、建 DOM **24 ms**、图片 **56 ms**、**`el_link` 2.25 s**。网络已被证伪（bench 用假地址，94 次 `import_css` 全 `bad_scheme`，一次 HTTP 没发，2.2 秒照样在）。`docs/PERF-parse归因-2026-12-22.md` |
+| T19-A | `import_css` 复用接收缓冲 | ✅ `828ca33`：原来每次回调都 `std::vector<char>(512*1024)`（值初始化=整块清零），94 次 = 48 MB 无谓写；改 `thread_local` + `new char[]`。`pa: el_link` **2277 → 745 ms**，file 页 parse **2808 → 1392 ms**（debug 档） |
+| T19-B | `Caps.max_sheets = 8` 太小 | ⛔ **P0 正确性**：必应一页 94 张样式表，真机（真实 `doc_url`）只抓前 8 张、**86 张被 `too_many` 丢弃** → 排版必然失真。不是性能问题，要单独修 |
 
 跑法：`zig build check`（一把梭，**16 个 step**：外壳层单测 10/10 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK` + `net` 单测 + `url` 单测 + T7-D 可变树 34/34 + `css` + `images` + `t7e-rect` + `t7e-script` + `t7e-iframe` + `frames`；**不含脏矩形单测**——那条只在 `zig build test` 里；本机实测：热缓存 15.8 s、冷缓存十几分钟（2026-12-20 23:07 实测，16 个 step 全绿 exit=0）。
 单跑清单（分六类，**完整 34 个 step 与 14 个自建选项以 `zig build --help` 为准**，列表见 `docs/项目梳理-2026-12-19.md` §3）：
@@ -156,15 +163,19 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 - **仪表**：`bench -Dfast -Dbench-runs=20`（时间，六段分档 + `zig-out\bench.json`，口径 `docs/PERF-口径.md`）；`bench-res -Dfast -Dalloc-perf=true -Dbench-runs=10`（资源，rss/分配/存活/CPU/体积 + `zig-out\bench_res.json`，口径 `docs/PERF-资源.md`；不给 `-Dalloc-perf` 也能跑，但分配与存活两列恒 0）。`-Dfast` = 全局 ReleaseFast，`-Drelease` 是 ReleaseSmall 体积档，两者别混。
 - **其他**：`parse-split`（解析分段）、`t7b`（真窗口联调）。
 
-待办与工单统一记在 **`docs/TODO.md`**（T1–T7-D/S/F 已完成（T7-F A+B 都完成）；T7-E 进行中 64.62%；T7-W 进行中；T7-C 已完成；T15/T16 已完成（T16-B 待开工）；T8 改名已完成（2026-12-20）；T9 已定案：`-Doptimize` 不存在，`-Drelease`=ReleaseSmall）。已完成的实施记录在 `docs/TODO-归档.md`，仓库整体盘点见 `docs/项目梳理-2026-12-19.md`。
+待办与工单统一记在 **`docs/TODO.md`**（顶部状态总览是唯一权威）。**一句话现状：能上网了，正在解决「慢」。** T1–T7（含 T7-F A+B）、T10、T13、T15、T16、T17 已完成；T7-E 进行中 **90.04%**；T7-W 进行中；**T18（发布档崩溃）是唯一 P0 阻塞**，它挡住全部性能验收；**T19-B（`max_sheets=8`）是并列的正确性缺陷**。实施记录见 `docs/TODO-归档.md`，整体盘点见 `docs/项目梳理-2026-12-19.md`（已复核到 12-22）。
 
-## 里程碑（草案）
+## 里程碑
 
 1. **骨架**：`build.zig` + Win32 窗口 + D3D11 清屏渲染，跑通 Zig 调 D3D11。
 2. **文本**：DirectWrite 字形渲染 + 缓存，显示一行中文。
 3. **解析 + 布局**：litehtml（自带 gumbo 解析 HTML）→ 排版 → 经 `fun_host` 的 C 回调出绘制指令。**T7-A 已落地**：`zig build adapter` 出 `RESULT: OK`。不引 Lexbor——litehtml 的 gumbo 已经够用，多一个解析器只是多一份维护面。
 4. **脚本**：接入 QuickJS（`third_party/quickjs`），跑通简单 `<script>`。
 5. **导航**：WinHTTP 抓取 + 页面加载流程。
+
+**1–5 全部已完成**（2026-12-22 复核）：骨架、文本、解析布局、脚本、导航都跑通了，真窗口里能打开必应 / 百度 / CSDN / GitHub。
+
+6. **性能与真实体验**（进行中）：先把发布档崩溃修掉（T18）拿到真实数字，再修样式表被丢（T19-B）、外链脚本并发与缓存（T17-C/D）、跳过无变化重排（T17-E）。
 
 ## 外壳层（`src/shell/`）来源
 
@@ -208,7 +219,7 @@ fun/                           # 仓库根（原 zigfly）
 │  └─ page/                    # page.zig（文档 + 容器 + 滚动 + draw + 子文档挂载）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）/ frames.zig（T7-F-B 子文档上屏）/ images.zig（图片 LRU 纹理槽）/ url.zig / address.zig
 ├─ test/                       # 32 个文件（27 .zig + 4 .c + wpt_harness.js）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
 ├─ tools/                      # wpt_run.zig（WPT 跑测器）+ check_text.py（文本编码自检：全项目 UTF-8 无 BOM）
-└─ docs/                       # 接入验证报告、T1–T6 说明、T7-JS 路线评估、T7-D 可变树验证、T7-S 真实站点体检、T7-JS与DOM 资产盘点与路线、T7-E DOM 绑定规格、T7-E WPT 基线与失败聚类、壳层来源清单、TODO.md（待办工单）
+└─ docs/                       # 一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22**、网站兼容清单、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单）+ TODO-归档
 ```
 
 ## 许可证
