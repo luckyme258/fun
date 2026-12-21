@@ -11,6 +11,11 @@
 # 用法：
 #   .\tools\site_probe.ps1 -Sites .\tools\sites_23.txt -Width 1280
 #   .\tools\site_probe.ps1 -Sites ... -Csv C:\Windows\TEMP\sites\report.csv
+#   .\tools\site_probe.ps1 -Sites ... -MaxBytes 2097152 -Timeout 15   # 单页上限 2MB / 单站 15s
+#
+# 两条硬闸（2026-12-21 加，起因是 edition.cnn.com 的 7MB 单页把整轮卡死 10 分钟）：
+#   -Timeout   ：单站超时，管连接、头、以及**每一次**读；超了立刻中断，不空等
+#   -MaxBytes  ：单页字节上限，先看 Content-Length 预判，再边读边数，超了当场掐断
 #
 # sites 文件每行：档位<TAB>名称<TAB>URL，`#` 开头为注释。
 # 输出：每个站点一份 <序号>_<名称>.html / .bmp，外加一张 CSV 与控制台表。
@@ -20,6 +25,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Sites,
     [int]$Width = 1280,
     [int]$Timeout = 25,
+    [int]$MaxBytes = 4194304,
     [string]$OutDir = "$env:TEMP\sites",
     [string]$Probe = "",
     [string]$Csv = ""
@@ -68,32 +74,64 @@ function Normalize-Meta([string]$html) {
     return $html
 }
 
-# 抓原始字节：用 WebClient.DownloadData 拿 byte[]。
-# 两条踩过的坑：
+# 抓原始字节：HttpWebRequest 流式读，边读边数，两道硬闸。
+# 踩过的坑，别改回去：
 #   1) Invoke-WebRequest 在 chunked / 无 Content-Length 的响应上 RawContentStream 是 $null；
-#   2) PS 5.1 里 HttpClient.SendAsync(...).Result 会静默给 $null（Task 绑定问题），
-#      表现成「状态码 0 + 不能对 Null 值表达式调用方法」，把真错误（DNS 劫持 / TLS 被重置）全遮掉。
+#   2) PS 5.1 里 HttpClient.SendAsync(...).Result 会静默给 $null，真错误（DNS 劫持 / TLS 重置）全被遮掉；
+#   3) WebClient 没有超时也没有字节上限 —— CNN 那个 7MB 页就是在这里挂死 10 分钟的。
 function Fetch([string]$url, [ref]$bytes, [ref]$status, [ref]$ctype) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 -bor [Net.SecurityProtocolType]::Tls
-    $wc = New-Object System.Net.WebClient
-    $wc.Headers.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) fun-site-probe/1.0')
-    $wc.Headers.Add('Accept', 'text/html,application/xhtml+xml,*/*;q=0.8')
+    $req = [System.Net.HttpWebRequest]::Create($url)
+    $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) fun-site-probe/1.0'
+    $req.Accept = 'text/html,application/xhtml+xml,*/*;q=0.8'
+    $req.Timeout = $Timeout * 1000
+    # 单次读最多等 8s（比总预算小），这样「超时」判定最多晚 8s 落地，不会一路空等
+    $req.ReadWriteTimeout = [Math]::Min($Timeout, 8) * 1000
+    $req.AllowAutoRedirect = $true
+    $req.MaximumAutomaticRedirections = 3
+    try { $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate } catch { }
+    $resp = $null
+    $stream = $null
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $bytes.Value = $wc.DownloadData($url)
-        $status.Value = 200
-        $raw = [string]$wc.ResponseHeaders['Content-Type']
-        if (-not [string]::IsNullOrWhiteSpace($raw)) { $ctype.Value = $raw }
+        try {
+            $resp = $req.GetResponse()
+        }
+        catch {
+            $e = $_.Exception
+            while ($null -ne $e.InnerException) { $e = $e.InnerException }
+            $code = 0
+            if ($e -is [System.Net.WebException] -and $null -ne $e.Response) { $code = [int]$e.Response.StatusCode }
+            $status.Value = $code
+            throw ("{0}: {1}" -f $e.GetType().Name, $e.Message)
+        }
+        $status.Value = [int]$resp.StatusCode
+        if (-not [string]::IsNullOrWhiteSpace($resp.ContentType)) { $ctype.Value = $resp.ContentType }
+        if ($sw.Elapsed.TotalSeconds -gt $Timeout) {
+            throw ("超时：拿到响应头已用 {0:N1}s > -Timeout {1}s（跳转累计，不继续读）" -f $sw.Elapsed.TotalSeconds, $Timeout)
+        }
+        $len = $resp.ContentLength
+        if ($len -gt $MaxBytes) {
+            throw ("超上限：Content-Length {0} B > -MaxBytes {1} B（不下载）" -f $len, $MaxBytes)
+        }
+        $stream = $resp.GetResponseStream()
+        $ms = New-Object System.IO.MemoryStream
+        $buf = New-Object byte[] 65536
+        while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) {
+            $ms.Write($buf, 0, $n)
+            if ($sw.Elapsed.TotalSeconds -gt $Timeout) {
+                throw ("超时：读正文已用 {0:N1}s > -Timeout {1}s（已读 {2} B）" -f $sw.Elapsed.TotalSeconds, $Timeout, $ms.Length)
+            }
+            if ($ms.Length -gt $MaxBytes) {
+                throw ("超上限：已读 {0} B > -MaxBytes {1} B（已掐断）" -f $ms.Length, $MaxBytes)
+            }
+        }
+        $bytes.Value = $ms.ToArray()
     }
-    catch {
-        # 剥到最内层才有真原因（SocketException / WebException 402/403…）
-        $e = $_.Exception
-        while ($null -ne $e.InnerException) { $e = $e.InnerException }
-        $code = 0
-        if ($e -is [System.Net.WebException] -and $null -ne $e.Response) { $code = [int]$e.Response.StatusCode }
-        $status.Value = $code
-        throw ("{0}: {1}" -f $e.GetType().Name, $e.Message)
+    finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+        if ($null -ne $resp) { $resp.Dispose() }
     }
-    finally { $wc.Dispose() }
 }
 
 function Parse-ProbeOutput([string[]]$lines) {
