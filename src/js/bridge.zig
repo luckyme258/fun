@@ -5462,6 +5462,11 @@ pub const Prelude =
     \\    sub.__nsForCreate = (sub.contentType === 'text/html' || sub.contentType === 'application/xhtml+xml')
     \\                        ? 'http://www.w3.org/1999/xhtml' : null;
     \\    sub.readyState = 'loading';
+    \\    // XML 声明（<?xml version=…?>）不是根元素的一部分：HTML 解析器会把它当 PI 塞进 body，
+    \\    // documentElement.textContent 就多出 'version="1.0" encoding="utf-8"'（WPT 逐字比这条）。
+    \\    // 帧内容一律先剥掉声明再喂解析器。
+    \\    if (html === undefined || html === null) html = "";
+    \\    html = String(html).replace(/^\s*<\?xml[^>]*\?>/, '');
     \\    var box = (node._doc || doc).createElement("div");
     \\    box.innerHTML = html === undefined || html === null ? "" : String(html);
     \\    __adoptFrameTree(sub, box);
@@ -5768,6 +5773,10 @@ pub const Prelude =
     \\      var frames = d.getElementsByTagName ? d.getElementsByTagName('iframe') : [];
     \\      for (var i = 0; i < frames.length; i++) {
     \\        var f = frames[i];
+    \\        // 用例里的 iframe 多是「body 静态 HTML 里就有的」，那条路进不了 appendChild 的钩子，
+    \\        // __frameStart 从来没被调过 → contentDocument 恒 null（createElementNS 那 441 条就是这个）。
+    \\        // 派发 load 之前先补一刀：所有还没抓过的 iframe 都拉一次源。
+    \\        try { if (typeof __frameStart === 'function') __frameStart(f); } catch (e) {}
     \\        if (f.__frameDoc && !f.__loadFired) { f.__loadFired = true; try { dispatchTo(f, new FunEvent('load')); } catch (e) {} }
     \\      }
     \\    } catch (e) {}

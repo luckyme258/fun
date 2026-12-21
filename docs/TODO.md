@@ -1630,3 +1630,17 @@ option 拆成 selectedness（可脏）+ defaultSelected（内容属性），inde
 **classList 补齐**：replace / value / supports（空白 token 抛 TypeError，与 add 的 InvalidCharacterError 不同）/ toString（属性原值）/ length 去重 / `classList[0]` 下标 / 迭代器。
 
 **下一批候选**：`createElementNS` 余 441 条全指向「非 HTML 命名空间的元素不该是 HTMLElement」，需要按命名空间重构原型族（Element / HTMLElement / SVGElement），不是补方法能解决的。
+
+---
+
+## Q21　iframe 帧源三处断点（2026-12-21 收）
+
+**状态**：已完成　**基线**：wfull33
+
+**结果**：pass 6481 → **6883**（+402），fail 1706 → **1304**，通过率 79.16% → **84.07%**，DOWN 0。`Document-createElementNS.html` 155 → 461。
+
+**三处断点**：① 帧加载器拒根相对路径（`/common/dummy.xml`）→ 改为按 `FUN_WPT_ROOT` 解析；② 静态 iframe 不走 `appendChild`，`__frameStart` 从未被调 → 派发 load 前补扫一遍；③ XML 声明被 HTML 解析器塞进 body，污染 `documentElement.textContent` → 入解析器前剥掉。
+
+**前置**：sparse 检出没有 `common/`，需补 `dummy.xml` / `dummy.xhtml` 两个夹具（不进仓库）。
+
+**下一批**：元素接口族（命名空间 + 小写标签名决定 `Element` / `HTMLElement` / `HTMLXxxElement` / `SVGElement`），`Document-createElementNS.html` 余 135 条主力在这里；另 `Element-classlist.html` 余 30 条属性记录细节。

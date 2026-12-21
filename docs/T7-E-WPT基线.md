@@ -2569,3 +2569,37 @@ AssertionError: Should not be an HTML Element: got true
 即 `createElementNS("http://example.com/", "elem")` 造出来的元素**不该是 HTMLElement**，而我们的节点只有一条原型链，谁都 `instanceof HTMLElement`。这要按「元素接口由命名空间决定」重构原型选择（`Element` / `HTMLElement` / `SVGElement` 三个族），不是补方法能解决的，单列一批。
 
 `Element-classlist.html` 余 30 条同理（是 value/属性记录类的细节），先记着。
+
+---
+
+## 33　Q21：iframe 帧源三处断点（根相对路径 / 静态 iframe / XML 声明）
+
+### 33-1 数字
+
+| | wfull31 | **wfull33** | 差 |
+| --- | --- | --- | --- |
+| pass | 6481 | **6883** | **+402** |
+| fail | 1706 | **1304** | **−402** |
+| 通过率 | 79.16% | **84.07%** | +4.91pt |
+
+DOWN 0；提升只在 2 个文件：`Document-createElementNS.html` 155→**461**（+306）、`Document-createElement.html`（+96）。
+
+### 33-2 三处断点，一处比一处隐蔽
+
+`Document-createElementNS.html` 剩下的 441 条里，绝大多数报的是 `TypeError: cannot read property 'documentElement' of null` —— 意思是 `xmlIframe.contentDocument` 是 `null`，用例连门都没进。三处叠在一起：
+
+1. **帧加载器拒根相对路径**。用例写的是 `src="/common/dummy.xml"`，而 `frameLoader` 里一句 `if (u[0] == '/') return false` 直接挡掉。WPT 检出的路径语义需要「WPT 根」，不是「用例所在目录」。改成：`/` 开头按 `FUN_WPT_ROOT` 解析，其余仍按用例目录。
+2. **静态 iframe 从来不会被拉源**。`__frameStart` 只挂在 `appendChild` / `insertBefore` 的钩子上，可 WPT 的 iframe 是**写死在 body 里的静态 HTML**，走的是跑测器的 body 注入通路，压根不经过那两个钩子。于是 `contentDocument` 恒 `null`、也不会有 `FRAME-MISS` 日志 —— 沉默的失败。修法：派发 `load` 之前先扫一遍所有 iframe，没抓过的补拉一次。
+3. **XML 声明被当成正文**。前两处修完后 `contentDocument` 有了，`textContent` 却多出一截 `version="1.0" encoding="utf-8"`：`<?xml …?>` 是处理指令、不在根元素里，但 HTML 解析器把它当 PI 塞进了 body。帧内容入解析器前先剥掉声明。
+
+### 33-3 跑测前置（重要）
+
+sparse 检出里**没有 `common/` 目录**，而 `dom/nodes/Document-createElementNS.html` 依赖 `/common/dummy.xml`、`/common/dummy.xhtml`。两文件已补进检出（内容就是根元素里一句话，`textContent` 必须逐字等于 `Dummy XML document` / `Dummy XHTML document`），不进仓库 —— 换台机器重跑要重新补。
+
+### 33-4 还剩什么
+
+`Document-createElementNS.html` 余 135 条，主因两条：
+- 元素接口：「`test` 命名空间造出来的元素不该 `instanceof HTMLElement`」，而我们的接口对象全是 `Node` 的别名，谁都 `instanceof` 一切。
+- 少量 `classList` 属性记录类细节（`Element-classlist.html` 余 30 条同一族）。
+
+接口这条要按「命名空间 + 小写标签名」决定接口，动的是原型族，风险比补方法大，单列下一批。

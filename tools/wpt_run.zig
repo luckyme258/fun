@@ -631,6 +631,9 @@ fn injectBody(ctx: ?*c.JSContext, html: []const u8) ?usize {
 // 文件读法跟本文件其它地方一致：Zig 0.17 顶层 std.fs 没有 cwd()/readFileAlloc，直接走 libc stdio。
 const FrameCtx = struct {
     dir: []const u8,
+    // WPT 里 iframe 大量用根相对路径（"/common/dummy.xml"）：按用例目录拼一定读不到，
+    // 必须按检出根拼。根由 FUN_WPT_ROOT 给，缺省退化成「拒绝根相对路径」。
+    root: []const u8,
     path_buf: [4096]u8 = undefined,
 };
 
@@ -644,9 +647,14 @@ fn frameLoader(ctx: ?*anyopaque, url: []const u8, out: *std.ArrayListUnmanaged(u
     if (u.len == 0) return false;
     if (std.mem.indexOf(u8, u, "://") != null) return false;
     if (u.len > 1 and u[0] == '/' and u[1] == '/') return false;
-    if (u[0] == '/' or u[0] == '\\') return false;
     if (std.mem.indexOf(u8, u, "..") != null) return false;
-    const p = joinPath(fc.dir, u, &fc.path_buf);
+    var p: []const u8 = undefined;
+    if (u[0] == '/' or u[0] == '\\') {
+        if (fc.root.len == 0) return false;
+        p = joinPath(fc.root, u[1..], &fc.path_buf);
+    } else {
+        p = joinPath(fc.dir, u, &fc.path_buf);
+    }
     const f = fopen(toCString(p), "rb") orelse {
         std.debug.print("L FRAME-MISS {s}\n", .{u});
         return false;
@@ -709,7 +717,8 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
 
     const dir = dirOf(path, &g_dir_buf);
     // T7-W-C：把这一例的目录交给 bridge 的 iframe 帧源（runOne 返回前一直有效）
-    var frame_ctx = FrameCtx{ .dir = dir };
+    const wpt_root: []const u8 = if (std.c.getenv("FUN_WPT_ROOT")) |r| std.mem.span(r) else "";
+    var frame_ctx = FrameCtx{ .dir = dir, .root = wpt_root };
     bridge.setFrameLoader(@ptrCast(&frame_ctx), &frameLoader);
     defer bridge.setFrameLoader(null, null);
     var script_errors: usize = 0;
