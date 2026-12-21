@@ -1,3 +1,4 @@
+#include "perf.h"
 #include "el_link.h"
 #include "document.h"
 #include "document_container.h"
@@ -10,6 +11,7 @@ litehtml::el_link::el_link(const std::shared_ptr<document>& doc) :
 
 void litehtml::el_link::parse_attributes()
 {
+    LITEHTML_PERF_SCOPE("pa: el_link");
     html_tag::parse_attributes();
     bool processed = false;
 

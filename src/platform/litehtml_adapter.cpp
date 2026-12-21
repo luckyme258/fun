@@ -1,3 +1,4 @@
+#include <memory>
 // SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -36,6 +37,11 @@ namespace
 {
     long g_calls_create_font = 0;
     long g_calls_create_element = 0;
+namespace
+{
+constexpr size_t kCssRxBytes   = 512 * 1024;
+constexpr size_t kCssBaseBytes = 2048;
+}
 }
 
 extern "C" void fun_dbg_reset_calls()
@@ -578,19 +584,28 @@ class zig_canvas final : public litehtml::document_container
     {
         if (!m_host.import_css) return;
         // 512 KB 的接收缓冲够一张正常样式表；真正的上限在 Zig 侧（css.Caps.max_sheet_bytes）
-        std::vector<char> buf(512 * 1024);
-        std::vector<char> basebuf(2048);
+        //
+        // 这里必须**复用**缓冲，不能每次新建：`std::vector<char> v(512*1024)` 是值初始化，
+        // 每来一张表就 512 KB 全清零 + 一次大块分配。必应把样式切成 90 多个小表，
+        // 连续 94 次 = 48 MB 的重复清零 —— 实测 debug 下吃掉 2.2 秒（el_link 埋点）。
+        // 用裸 new char[]（不初始化）+ thread_local 复用，只分配一次。
+        static thread_local std::unique_ptr<char[]> css_rx;
+        static thread_local std::unique_ptr<char[]> css_base;
+        if (!css_rx) css_rx.reset(new char[kCssRxBytes]);
+        if (!css_base) css_base.reset(new char[kCssBaseBytes]);
+        char* const buf = css_rx.get();
+        char* const basebuf = css_base.get();
         basebuf[0] = 0;
-        int32_t n = m_host.import_css(m_host.user, buf.data(), static_cast<int32_t>(buf.size()), url.c_str(),
-                                      baseurl.c_str(), basebuf.data(), static_cast<int32_t>(basebuf.size()));
-        if (n > 0 && static_cast<size_t>(n) < buf.size())
+        int32_t n = m_host.import_css(m_host.user, buf, static_cast<int32_t>(kCssRxBytes), url.c_str(),
+                                      baseurl.c_str(), basebuf, static_cast<int32_t>(kCssBaseBytes));
+        if (n > 0 && static_cast<size_t>(n) < kCssRxBytes)
         {
-            text.assign(buf.data(), static_cast<size_t>(n));
+            text.assign(buf, static_cast<size_t>(n));
         }
         // 宿主把这张表的绝对地址回填进 basebuf
         // 宿主回填了这张表的绝对地址 → 交给 litehtml 当本表 baseurl；
         // 没回填就沿用传进来的值（<link> 时是空串，@import 时是父表地址）
-        if (basebuf[0] != 0) baseurl.assign(basebuf.data());
+        if (basebuf[0] != 0) baseurl.assign(basebuf);
     }
 
     // ---- 壳与事件 ----

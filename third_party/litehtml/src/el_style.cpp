@@ -1,3 +1,4 @@
+#include "perf.h"
 #include "el_style.h"
 #include "document.h"
 
@@ -8,6 +9,7 @@ litehtml::el_style::el_style(const std::shared_ptr<document>& doc) :
 
 void litehtml::el_style::parse_attributes()
 {
+    LITEHTML_PERF_SCOPE("pa: el_style");
     std::string text;
 
     for(auto& el : m_children)

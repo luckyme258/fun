@@ -1,3 +1,4 @@
+#include "perf.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -1035,6 +1036,7 @@ namespace litehtml
 
     void litehtml::html_tag::parse_attributes()
     {
+        LITEHTML_PERF_SCOPE("pa: html_tag::recursive");
         if(const char* dir = get_attr("dir"))
         {
             const auto value = lowcase(dir);

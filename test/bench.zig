@@ -167,9 +167,14 @@ const State = struct {
     host: *page.Host,
 };
 
+extern fn fun_dbg_perf_start() void;
+extern fn fun_dbg_perf_print() void;
+
 fn runOnce(st: *State, html: []const u8, out: *[phase_count]f64, shapes_out: *usize, height_out: *i32) !void {
     var ph: page.Page.PhaseNs = .{};
+    fun_dbg_perf_start();
     var p = try page.Page.openTimed(st.host, "bench://page", html, @intCast(viewport_w), @intCast(viewport_h), &ph);
+    fun_dbg_perf_print();
     defer p.close();
 
     // draw 段的口径是「视口内一次绘制」：litehtml 自己按文档视口高度裁剪，
