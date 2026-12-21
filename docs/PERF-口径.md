@@ -110,6 +110,57 @@ JSON 里 `"mode"` 字段记录实际档位，别把它看成装饰。
 
 ---
 
+### 4-C　交互帧口径（T22，2026-12-22）—— bench 六段之外的第二种仪器
+
+`bench` 六段（canvas/parse/layout/script/draw/raster）量的都是「打开一个页面」。
+「交互零延迟」是另一条路径：`pump()` → 处理消息 → 标脏 → 重绘 → 上屏。
+在 2026-12-22 之前，**这条路径一行计时都没有**，等于没有仪表。
+
+开关：`FUN_FRAME=1`，stderr 每帧一行：
+
+```
+[frame] content build=2.64 submit=0.21 present=4.80 total=7.81 ms
+```
+
+三个入口（与三个 paint 函数一一对应）：
+
+| 标签 | 触发时机 | 做什么 |
+|---|---|---|
+| `full` | 首帧 / 导航完成 / 尺寸变化 | reset → paintContent → paintChrome → syncAtlas → clear → submitList → present |
+| `chrome` | 只动外壳（地址栏、历史面板） | 同上但去掉 paintContent，submit 用 chromeRect 裁剪 |
+| `content` | **滚动** / 内容重绘 | 同上但去掉 paintChrome，submit 用 contentRect 裁剪 |
+
+四段定义：
+
+| 段 | 起止 | 含什么 |
+|---|---|---|
+| `build` | t0 → 命令列表建完 | `list.reset` + paintContent + paintChrome + syncAtlas |
+| `submit` | → 命令列表交给渲染器 | `r.clear` + `submitList` / `submitListClipped` |
+| `present` | → 上屏返回 | DXGI：`Present`；**GDI：`readback`（读回 1000×700 RGBA ≈ 2.8 MB）+ `blitRgba`（BitBlt）** |
+| `total` | t0 → traceFrame | 必须能被前三段之和解释，差 >5% 就是有段没埋到 |
+
+**实测（2026-12-22，本机 1 核 2 逻辑，GDI 上屏，页面为 40 KB / 80 段长页）**：
+
+| 帧 | build | submit | present | total |
+|---|---|---|---|---|
+| full 空页首帧 | 11.38 | 0.11 | 8.77 | 20.42 |
+| full 真页首帧（含 layout） | 35.31 | 0.19 | 8.65 | **44.59** |
+| content 首次滚动（冷） | 5.48 | 0.24 | 13.63 | 19.83 |
+| content 稳态滚动 | 2.0–3.4 | 0.21–0.24 | 4.8–6.0 | **7.8–10.1** |
+
+判读要点（三条，少一条都会读错）：
+
+1. **滚动是纯重绘、不重排**（`scrollBy` 只改 `scroll_y` 并 clamp）。所以 content 帧的 build 只有
+   2–3 ms，而真页 full 首帧的 35 ms 主要花在 layout，不在绘制。拿 full 的数推滚动是错的。
+2. **present 是滚动的主成本（4.8–6.0 ms，占 60%+）**，且它是纯 GDI 像素搬运。本机
+   `CreateSwapChain` 返回 `0x887A0022`（`DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`，远程会话典型），
+   全程 GDI，没有 GPU 可借。要压这一段只能从「少搬像素」入手（脏区上屏/复用读回缓冲）。
+3. **不要用空页数推真实页面。** 空页 shapes=14，真页一屏图元是它的几十倍，
+   build 从 11 → 35 ms。报交互数必须用真页面，且必须确认页面真加载了
+   （看 `[app] 抓取 … 解析 … ok=true`，`ok=false` 时形状数只有十几，那是错误页）。
+
+---
+
 ## 5　与 Chrome 的指标映射
 
 | 我们 | Chrome（CDP / tracing） | 能不能直接比 |

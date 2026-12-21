@@ -504,3 +504,63 @@ layout: block layouts: N
 
 **另外**：`rebuild_render_tree` 的耗时只有开埋点才看得见，而开埋点本身会让它变慢，
 所以拆解出来的四段（`create_render_item` / `fix_tables_layout` / `render_init`）也只能看比例。
+
+### 9.16 埋点要埋在「实际走的那条路」上：`present=0` 是假象（2026-12-22）
+
+给交互帧加 `FUN_FRAME` 之后，第一版数据长这样：
+
+```
+[frame] full build=11.47 submit=0.11 present=0.00 total=21.52 ms
+```
+
+`11.47 + 0.11 + 0.00 = 11.58`，`total = 21.52`，**中间 9.94 ms 凭空消失**。
+
+不是测量抖动，是埋点埋错了位置：
+
+- 设计上上屏走 `.dxgi => s.r.present()`，那里本来就返回纳秒，白捡；
+- 但 `.gdi` 分支写的是 `readback(...); blitRgba(...); return 0;` —— **硬编码 0**，
+  理由是「GDI 没有 swapchain」；
+- 而这台机器全程走的就是 GDI（见 9.17）。于是最贵的那一段刚好落在盲区里。
+
+三条规矩：
+
+1. **先确认实际走哪条路，再决定埋哪里。** 有分支的路径每个分支都要能被计时，
+   不能只埋「设计上应该走」的那条。
+2. **`total` 必须能被各段之和解释。** 差值超过 5% 一律当成「有段没埋到」，回去补埋点；
+   不许先怀疑机器抖动，也不许解释成「上屏反正不花钱」。
+3. GDI 上屏的真实成本是 `readback` + `blitRgba`，实测 4.8–6.0 ms（滚动）/ 8.5–8.8 ms（整窗），
+   占滚动帧 60% 以上。它不记为 0。
+
+### 9.17 本机（云桌面 / SESSION 0）没有 D3D11：`CreateSwapChain` = 0x887A0022（2026-12-22）
+
+这台 DEEP-2026MWNNHS 云桌面上，fun 起窗就报：
+
+```
+[gfx] CreateSwapChain 失败 hr=0x887A0022（1000x700）
+[app] 挂 swapchain 失败（SwapChainCreateFailed）→ GDI 1:1 上屏
+```
+
+`0x887A0022` = `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`，远程会话里 DXGI swapchain 的典型返回值。
+**可见窗口和隐藏窗口都同样失败**，已排除「窗口不可见导致建链失败」这一可能。
+
+这条决定了两件事：
+
+1. **所有「快」只能从 CPU 和像素搬运上要**，GPU 这条路在本机不存在。
+   本机测出的性能结论，不要假设换到有 GPU 的机器会自动更快。
+2. **Agent 进程在 SESSION 0（SYSTEM）**：配置目录落在
+   `C:\Windows\system32\config\systemprofile\AppData\Local\fun`，
+   且 `Get-Process *.MainWindowHandle` 为 0、`IsWindowVisible` 全为假——
+   **窗口存在、能收消息、能画帧，但不在交互桌面上**。
+   所以给 fun 投事件**不能靠 MainWindowHandle**，必须用 `EnumWindows` 按 PID 枚举、
+   不过滤可见性，再按客户区面积挑主窗口（探针：`C:\Windows\TEMP\scroll_probe.ps1`）。
+
+给探针的两条硬要求（不满足就是白测）：
+
+- `FUN_OPEN` **只在 `FUN_SHOT` 非空时生效**（`main.zig` 里包在 `if (shot.len > 0)` 内）。
+  想让 fun 打开指定页面并跑真消息循环，必须
+  `FUN_SHOT=<bmp> FUN_SHOT_HOLD=<ms> FUN_OPEN=<url>` 三个一起给。
+  否则页面从不加载，你测到的全是默认空白起始页（shapes=14），数字看着正常、结论全错。
+- `fetchPage` **只认 http/https，不认 `file://`**（`ok=false`、抓取 0 ms 就是它）。
+  本地页面先起 `python -m http.server 8765 --bind 127.0.0.1 --directory <dir>`，
+  再用 `http://127.0.0.1:8765/x.html`。
+

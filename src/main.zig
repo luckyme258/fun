@@ -374,6 +374,8 @@ const State = struct {
     atlas_bound: bool = false,
     hwnd: ?win32.HWND = null,
 
+    /// `FUN_FRAME=1`：每帧打印 build / submit / present 分段耗时（交互延迟归因用）
+    frame_trace: bool = false,
     content_dirty: bool = true,
     chrome_dirty: bool = true,
     loading: bool = false,
@@ -592,44 +594,75 @@ fn syncAtlas(s: *State) void {
     }
 }
 
-fn presentShown(s: *State) void {
+/// 返回 present 本身的耗时（纳秒）。
+/// GDI 分支没有 swapchain，真实成本是 readback + BitBlt；此前这里直接 return 0，
+/// 导致 FUN_FRAME 的 present 恒为 0、8~9 ms 上屏成本被记到盲区。现改为实测。
+fn presentShown(s: *State) i64 {
     switch (s.mode) {
-        .dxgi => _ = s.r.present(),
+        .dxgi => return s.r.present(),
         .gdi => {
-            const buf = s.r.readback(std.heap.page_allocator) catch return;
+            const t = gfx.nowNs();
+            const buf = s.r.readback(std.heap.page_allocator) catch return 0;
             defer std.heap.page_allocator.free(buf);
             if (s.hwnd) |hw| win32.blitRgba(hw, buf, canvas_w, canvas_h);
+            return gfx.nowNs() - t;
         },
     }
 }
 
+/// `FUN_FRAME=1` 时打印一帧的分段耗时（build / submit / present / total，单位 ms）。
+fn traceFrame(kind: []const u8, t0: i64, t1: i64, t2: i64, tp: i64, t3: i64) void {
+    std.debug.print("[frame] {s} build={d:.2} submit={d:.2} present={d:.2} total={d:.2} ms\n", .{
+        kind,
+        @as(f64, @floatFromInt(t1 - t0)) / 1_000_000.0,
+        @as(f64, @floatFromInt(t2 - t1)) / 1_000_000.0,
+        @as(f64, @floatFromInt(tp)) / 1_000_000.0,
+        @as(f64, @floatFromInt(t3 - t0)) / 1_000_000.0,
+    });
+}
+
 fn paintFull(s: *State) void {
+    const tr = s.frame_trace;
+    const t0 = if (tr) gfx.nowNs() else 0;
     s.list.reset(bg_page);
     paintContent(s);
     paintChrome(s);
     syncAtlas(s);
+    const t1 = if (tr) gfx.nowNs() else 0;
     s.r.clear(bg_page);
     s.r.submitList(s.list);
-    presentShown(s);
+    const t2 = if (tr) gfx.nowNs() else 0;
+    const tp = presentShown(s);
+    if (tr) traceFrame("full", t0, t1, t2, tp, gfx.nowNs());
     s.content_dirty = false;
     s.chrome_dirty = false;
 }
 
 fn paintChromeOnly(s: *State) void {
+    const tr = s.frame_trace;
+    const t0 = if (tr) gfx.nowNs() else 0;
     s.list.reset(bg_page);
     paintChrome(s);
     syncAtlas(s);
+    const t1 = if (tr) gfx.nowNs() else 0;
     s.r.submitListClipped(s.list, chromeRect());
-    presentShown(s);
+    const t2 = if (tr) gfx.nowNs() else 0;
+    const tp = presentShown(s);
+    if (tr) traceFrame("chrome", t0, t1, t2, tp, gfx.nowNs());
     s.chrome_dirty = false;
 }
 
 fn paintContentOnly(s: *State) void {
+    const tr = s.frame_trace;
+    const t0 = if (tr) gfx.nowNs() else 0;
     s.list.reset(bg_page);
     paintContent(s);
     syncAtlas(s);
+    const t1 = if (tr) gfx.nowNs() else 0;
     s.r.submitListClipped(s.list, contentRect());
-    presentShown(s);
+    const t2 = if (tr) gfx.nowNs() else 0;
+    const tp = presentShown(s);
+    if (tr) traceFrame("content", t0, t1, t2, tp, gfx.nowNs());
     s.content_dirty = false;
 }
 
@@ -1243,6 +1276,11 @@ pub fn main() !void {
     st.font = &font;
     st.small = &small;
     st.atlas = &atlas;
+    {
+        var eb: [16]u8 = undefined;
+        const fv = envStr("FUN_FRAME", &eb);
+        st.frame_trace = fv.len > 0 and !std.mem.eql(u8, fv, "0");
+    }
     g_ready = true;
     paintFull(&st);
 
