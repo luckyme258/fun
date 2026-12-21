@@ -20,6 +20,45 @@ const bridge = @import("bridge");
 
 const dbg_dump = false;
 
+extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+
+fn nowMs() i64 {
+    return @intCast(GetTickCount64());
+}
+
+/// 单页脚本总执行预算。百度那种页面光跑脚本能烧掉 100 秒（实测 103 s），
+/// 老机器上这不是"慢"，是"打不开"。抓取有闸门，执行也必须有。
+pub const exec_budget_ms: i64 = 1500;
+
+/// 现场的预算（`FUN_JS_MS=3000` 可以现场试更宽的闸；不设就用默认）。
+var g_budget_ms: i64 = exec_budget_ms;
+
+extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, n: u32) callconv(.winapi) u32;
+
+fn readBudgetEnv() i64 {
+    // 名字就地转 UTF-16（"FUN_JS_MS" 9 个字符），不引分配器
+    const name = [_]u16{ 'F', 'U', 'N', '_', 'J', 'S', '_', 'M', 'S', 0 };
+    var buf: [32]u16 = undefined;
+    const n = GetEnvironmentVariableW(@ptrCast(&name), &buf, buf.len);
+    if (n == 0 or n >= buf.len) return exec_budget_ms;
+    var ms: i64 = 0;
+    for (buf[0..n]) |ch| {
+        if (ch < '0' or ch > '9') return exec_budget_ms;
+        ms = ms * 10 + @as(i64, @intCast(ch - '0'));
+    }
+    return if (ms > 0) ms else exec_budget_ms;
+}
+
+/// 当前这一轮的截止时刻（0 = 不设限）。单线程串行 eval，所以一个全局够用。
+var g_deadline: i64 = 0;
+
+fn onInterrupt(ctx: ?*c.JSContext, o: ?*anyopaque) callconv(.c) c_int {
+    _ = ctx;
+    _ = o;
+    if (g_deadline == 0) return 0;
+    return if (nowMs() > g_deadline) -1 else 0;
+}
+
 /// 把源码拷成 NUL 结尾再交给 quickjs。
 ///
 /// 这条是实测踩出来的，不是保险：eval(tail[0..10]) 里 tail 是
@@ -48,6 +87,12 @@ pub const Script = struct {
     ok: bool = false,
     /// 成功执行过的脚本段数（失败的不算）
     ran: u32 = 0,
+    /// 页里遇到的 `<script src>` 个数（含后面被闸门挡下的）
+    external: u32 = 0,
+    /// 被跳过/被挡的脚本段数
+    skipped: u32 = 0,
+    /// 这一页有脚本被时间闸门打断（页面通常只渲染了一半）
+    timed_out: bool = false,
     /// 最后一次异常的文本（ASCII 兜底，真错因以它为准）
     err: [512]u8 = undefined,
     err_len: usize = 0,
@@ -58,6 +103,8 @@ pub const Script = struct {
         self.rt = rt;
         // 默认 1MB 栈只够 14 层递归（React 的 fiber 会更深），给到 4MB。
         c.JS_SetMaxStackSize(rt, 4 * 1024 * 1024);
+        // 执行闸门：超预算就让引擎自己抛 interrupt，把页面还回来
+        c.JS_SetInterruptHandler(rt, &onInterrupt, null);
         const ctx = c.JS_NewContext(rt) orelse {
             c.JS_FreeRuntime(rt);
             self.rt = null;
@@ -109,6 +156,7 @@ pub const Script = struct {
         var n: u32 = 0;
         var pctx: ?*c.JSContext = null;
         while (c.JS_ExecutePendingJob(rt, &pctx) > 0) {
+            if (g_deadline != 0 and nowMs() > g_deadline) self.timed_out = true;
             n += 1;
             if (n > 4096) break; // 站点死循环的话别把构建卡死
         }
@@ -117,10 +165,16 @@ pub const Script = struct {
 
     /// 跑一段脚本。成功 = 没有异常（返回值丢弃）。
     pub fn eval(self: *Script, src: []const u8) bool {
+        return self.evalAs(src, "inline.js");
+    }
+
+    /// 同 `eval`，但给探针/外链脚本一个可辨认的文件名（异常里能看出是哪一段）。
+    pub fn evalAs(self: *Script, src: []const u8, name: [:0]const u8) bool {
         const ctx = self.ctx orelse return false;
-        const r = evalNul(self, src, "inline.js") orelse return false;
+        const r = evalNul(self, src, name) orelse return false;
         if (c.JS_IsException(r)) {
             self.captureError(ctx);
+            if (std.mem.indexOf(u8, self.lastError(), "interrupt") != null) self.timed_out = true;
             c.JS_FreeValue(ctx, r);
             return false;
         }
@@ -174,7 +228,20 @@ pub const Script = struct {
 
     /// 扫出页面里的内联 `<script>` 并逐段执行。返回执行成功的段数。
     pub fn runInline(self: *Script, html: []const u8) u32 {
+        return self.runAll(html, .{});
+    }
+
+    /// 扫 `<script>` 并**按文档顺序**执行：内联的直接跑，外链的交给 loader 取回来再跑。
+    ///
+    /// 顺序这条必须守住：站点几十个脚本互相挂单例（工具包在前、业务在后），
+    /// 乱序跑等于把站点拆了。`async` 也按文档顺序跑——老机器上并发只会更慢。
+    /// loader 里已经带了单脚本/总量/耗时三道闸门（见 `net/script.zig`）。
+    /// 返回执行成功的段数。
+    pub fn runAll(self: *Script, html: []const u8, loader: Loader) u32 {
         if (!self.ok) return 0;
+        g_budget_ms = readBudgetEnv();
+        g_deadline = nowMs() + g_budget_ms;
+        defer g_deadline = 0;
         var ran: u32 = 0;
         var from: usize = 0;
         while (true) {
@@ -185,8 +252,25 @@ pub const Script = struct {
             const body = html[gt + 1 .. close_rel];
             from = close_rel + "</script>".len;
             if (dbg_dump) std.debug.print("scan: open={d} gt={d} close={d} body={d} head='{s}'\n", .{ open_rel, gt, close_rel, body.len, body });
-            // 外链脚本跳过：没有网络栈，硬跑只会报错
-            if (indexOfNoCase(tag, 0, "src=") != null) continue;
+            // type="module" / 非 JS 类型：没有 import 解析，跳过（但计数，别静默）
+            if (isNonJsType(tag)) {
+                self.skipped += 1;
+                continue;
+            }
+            if (srcOf(tag)) |href| {
+                self.external += 1;
+                const load = loader.load orelse {
+                    self.skipped += 1;
+                    continue;
+                };
+                const code = load(loader.ctx, href) orelse {
+                    self.skipped += 1;
+                    continue;
+                };
+                defer if (loader.free) |f| f(loader.ctx, code);
+                if (self.evalAs(code, "external.js")) ran += 1;
+                continue;
+            }
             const trimmed = std.mem.trim(u8, body, " \t\r\n");
             if (trimmed.len == 0) continue;
             const ev = self.eval(trimmed);
@@ -196,6 +280,60 @@ pub const Script = struct {
         return ran;
     }
 };
+
+/// 告诉桥「这一页的地址」：prelude 建 location 时拿它当 href 初值。
+/// 必须在 `Script.init` 之前调用（prelude 在 install 里就跑了）。
+pub fn setDocUrl(url: []const u8) void {
+    bridge.setUrl(url);
+}
+
+/// 取走一条 JS 侧发起的跳转（location.href / replace / assign）。
+pub fn takeNav(buf: []u8) ?[]const u8 {
+    return bridge.takeNav(buf);
+}
+
+pub fn hasNav() bool {
+    return bridge.hasNav();
+}
+
+/// 宿主提供的外链脚本加载器：取回 UTF-8 源码，用完由 `free` 还。
+/// 取不回来返回 null（被闸门挡、抓取失败都算），原因记在 `net/script.zig` 的 Budget 里。
+pub const Loader = struct {
+    ctx: ?*anyopaque = null,
+    load: ?*const fn (ctx: ?*anyopaque, src: []const u8) ?[]u8 = null,
+    free: ?*const fn (ctx: ?*anyopaque, code: []u8) void = null,
+};
+
+/// `type="module"` 之外的非 JS 类型不跑。
+fn isNonJsType(tag: []const u8) bool {
+    const i = indexOfNoCase(tag, 0, "type=") orelse return false;
+    const rest = tag[i + 5 ..];
+    if (rest.len == 0) return false;
+    const q = rest[0];
+    if (q != '"' and q != '\'') return false;
+    const close = std.mem.indexOfScalar(u8, rest[1..], q) orelse return false;
+    const v = std.mem.trim(u8, rest[1 .. 1 + close], " \t");
+    if (v.len == 0) return false;
+    return !(std.mem.eql(u8, v, "text/javascript") or
+        std.mem.eql(u8, v, "application/javascript") or
+        std.mem.eql(u8, v, "module"));
+}
+
+/// 从开标签里取 `src` 的值。属性顺序任意，值可带引号。
+fn srcOf(tag: []const u8) ?[]const u8 {
+    const i = indexOfNoCase(tag, 0, "src=") orelse return null;
+    const rest = tag[i + 4 ..];
+    if (rest.len == 0) return null;
+    if (rest[0] == '"' or rest[0] == '\'') {
+        const close = std.mem.indexOfScalar(u8, rest[1..], rest[0]) orelse return null;
+        const v = rest[1 .. 1 + close];
+        return if (v.len == 0) null else v;
+    }
+    var e: usize = 0;
+    while (e < rest.len and rest[e] != ' ' and rest[e] != '>') : (e += 1) {}
+    const v = rest[0..e];
+    return if (v.len == 0) null else v;
+}
 
 fn indexOfNoCase(hay: []const u8, from: usize, needle: []const u8) ?usize {
     if (needle.len == 0 or hay.len < needle.len) return null;

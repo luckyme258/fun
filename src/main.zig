@@ -545,7 +545,7 @@ fn updateTitle(s: *State) void {
 fn afterNavigate(s: *State) void {
     if (s.nav.current()) |p| {
         p.scroll_y = 0;
-        std.debug.print("[page] 可滚高度={d} 宽={d} 内容顶={d}\n", .{ p.maxScroll(), p.width, p.content_top });
+        std.debug.print("[page] 可滚高度={d} 宽={d} 内容顶={d} 脚本={d}/{d}跳{d} 超时={} 脚本字节={d}\n", .{ p.maxScroll(), p.width, p.content_top, p.scripts_ran, p.scripts_external, p.scripts_skipped, p.script.timed_out, p.script_budget.bytes });
     }
     shell.history.record(currentUrl(s), s.host.captionText());
     syncAddress(s);
@@ -609,6 +609,19 @@ fn onLoaded(s: *State, ok: bool) void {
         return;
     };
     afterNavigate(s);
+}
+
+/// JS 侧发起的跳转：脚本不自己发网络请求，只把地址丢进待导航队列，这里接走。
+/// 相对地址按当前页拼绝对（`location.href='/login'` 是站点最常见的写法）。
+fn pollScriptNav(s: *State) void {
+    const p = s.nav.current() orelse return;
+    if (!p.hasNav()) return;
+    var raw: [2048]u8 = undefined;
+    const href = p.takeNav(&raw) orelse return;
+    var abs_buf: [2048]u8 = undefined;
+    const abs = net.url_join.join(&abs_buf, s.host.baseUrl(), href) orelse return;
+    std.debug.print("[jsnav] {s}\n", .{abs});
+    startLoad(std.heap.page_allocator, s, abs);
 }
 
 /// 地址栏提交：像网址就直连，否则交给国际版必应搜索（规则在 page/url.zig，有单测）
@@ -1027,6 +1040,8 @@ pub fn main() !void {
     }
 
     while (win.pump()) {
+        // JS 侧跳转随时可能来（location.href / replace / 定时器里改地址），每帧查一次
+        pollScriptNav(&st);
         if (st.content_dirty and st.chrome_dirty) {
             paintFull(&st);
         } else if (st.content_dirty) {

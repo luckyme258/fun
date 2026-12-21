@@ -8,10 +8,12 @@ pub const http = @import("http.zig");
 pub const encoding = @import("encoding.zig");
 pub const url_join = @import("url_join.zig");
 pub const css = @import("css.zig");
+pub const script = @import("script.zig");
 
 test {
     _ = @import("http.zig");
     _ = @import("encoding.zig");
     _ = @import("url_join.zig");
     _ = @import("css.zig");
+    _ = @import("script.zig");
 }

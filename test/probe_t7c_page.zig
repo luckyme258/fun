@@ -232,6 +232,8 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
     if (!g_ready) return;
     const s: *State = @ptrCast(@alignCast(ctx));
     switch (ev) {
+        // 外壳层后加的滚轮/载入事件，这个探针不关心
+        .wheel, .loaded => {},
         .paint => {
             if (s.content_dirty) paintContent(s) catch {};
             if (s.chrome_dirty) paintChrome(s) catch {};

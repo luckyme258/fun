@@ -5996,7 +5996,34 @@ pub const Prelude =
     \\  };
     \\  if (!g.cancelAnimationFrame) g.cancelAnimationFrame = function(){};
     \\  if (!g.navigator) g.navigator = { userAgent: 'fun/0.1', language: 'zh-CN', platform: 'Win32' };
-    \\  if (!g.location) g.location = { href: 'about:blank', protocol: 'about:', host: '', hostname: '', pathname: 'blank', search: '', hash: '' };
+    \\  // location：href 可读可写，replace/assign/reload 都变成「宿主待导航」。
+    \\  // 网页里最常见的跳转就这四种写法（百度那种壳页就是 location.replace）。
+    \\  if (!g.location) {
+    \\    var __loc_url = (typeof g.__fun_url === 'string' && g.__fun_url) ? g.__fun_url : 'about:blank';
+    \\    var __loc = { protocol: 'about:', host: '', hostname: '', pathname: '/', search: '', hash: '' };
+    \\    var __syncLoc = function(u){
+    \\      __loc_url = String(u);
+    \\      var m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(__loc_url);
+    \\      if (m) {
+    \\        __loc.protocol = m[1]; __loc.hostname = (m[2] || '').split(':')[0]; __loc.host = m[2] || '';
+    \\        __loc.pathname = m[3] || '/'; __loc.search = m[4] || ''; __loc.hash = m[5] || '';
+    \\      }
+    \\    };
+    \\    __syncLoc(__loc_url);
+    \\    var __go = function(u){ try { g.__zf_nav(String(u)); } catch (e) {} };
+    \\    try {
+    \\      Object.defineProperty(__loc, 'href', {
+    \\        get: function(){ return __loc_url; },
+    \\        set: function(v){ __syncLoc(v); __go(v); },
+    \\        configurable: true
+    \\      });
+    \\    } catch (e) { __loc.href = __loc_url; }
+    \\    __loc.replace = function(u){ __syncLoc(u); __go(u); };
+    \\    __loc.assign = function(u){ __syncLoc(u); __go(u); };
+    \\    __loc.reload = function(){ __go(__loc_url); };
+    \\    g.location = __loc;
+    \\  }
+
     \\  // 主文档有浏览上下文：document.location 就是 window.location（没有上下文的文档保持 null）
     \\  if (doc && !doc.location) doc.location = g.location;
     \\  if (!g.console) g.console = { log: function(){}, warn: function(){}, error: function(){} };
@@ -6288,6 +6315,55 @@ fn zfChildAt2(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.
 }
 
 /// 把原生函数和 DOM 预置脚本装进 context。doc 必须是已经建好的 litehtml 文档。
+/// 待处理的导航（`location.href=…` / `location.replace(…)` 落在这里）。
+/// 脚本不自己发起网络请求：宿主每帧取一次，交给真正的导航栈去加载。
+/// 只留最后一条：同一轮里连跳多次，真浏览器也只落到最后那个地址。
+/// 当前文档地址：prelude 建 location 时拿它当 href 初值（相对跳转由宿主拼绝对）。
+var g_url_buf: [1024]u8 = undefined;
+var g_url_len: usize = 0;
+
+pub fn setUrl(u: []const u8) void {
+    const n = @min(u.len, g_url_buf.len);
+    @memcpy(g_url_buf[0..n], u[0..n]);
+    g_url_len = n;
+}
+
+var g_nav_buf: [2048]u8 = undefined;
+var g_nav_len: usize = 0;
+
+fn pushNav(url: []const u8) void {
+    const n = @min(url.len, g_nav_buf.len);
+    @memcpy(g_nav_buf[0..n], url[0..n]);
+    g_nav_len = n;
+}
+
+/// 宿主取走待导航地址；没有就 null（取走即清空）。
+pub fn takeNav(out: []u8) ?[]const u8 {
+    if (g_nav_len == 0) return null;
+    const n = @min(g_nav_len, out.len);
+    @memcpy(out[0..n], g_nav_buf[0..n]);
+    g_nav_len = 0;
+    return out[0..n];
+}
+
+pub fn hasNav() bool {
+    return g_nav_len > 0;
+}
+
+fn zfNav(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
+    _ = this_val;
+    if (argc >= 1 and !c.JS_IsUndefined(argv[0])) {
+        var len: usize = 0;
+        const cs = c.JS_ToCStringLen2(ctx, &len, argv[0], false);
+        if (cs != null) {
+            defer c.JS_FreeCString(ctx, cs);
+            if (len > 0) pushNav(cs[0..len]);
+        }
+    }
+    // JS_UNDEFINED 是 comptime 常量（内部 zeroInit 不许 comptime 用），这里造一个
+    return c.JS_NewInt32(ctx, 0);
+}
+
 pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     g_doc = doc;
     const global = c.JS_GetGlobalObject(ctx);
@@ -6315,6 +6391,12 @@ pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     if (!defineFn(ctx, global, "__zf_child_at2", &zfChildAt2)) return false;
     if (!defineFn(ctx, global, "__zf_now", &zfNow)) return false;
     if (!defineFn(ctx, global, "__zf_frame_fetch", &zfFrameFetch)) return false;
+    if (!defineFn(ctx, global, "__zf_nav", &zfNav)) return false;
+    if (g_url_len > 0) {
+        const u = c.JS_NewStringLen(ctx, &g_url_buf, g_url_len);
+        if (c.JS_IsException(u)) return false;
+        _ = c.JS_SetPropertyStr(ctx, global, "__fun_url", u);
+    }
 
     const r = c.JS_Eval(ctx, Prelude.ptr, Prelude.len, "prelude.js", c.JS_EVAL_TYPE_GLOBAL);
     if (c.JS_IsException(r)) {

@@ -15,6 +15,7 @@ const zf = @import("fun_canvas");
 const host_mod = @import("host.zig");
 const frames_mod = @import("frames.zig");
 const script_mod = @import("script");
+const net = @import("net");
 
 const drawlist = gfx.drawlist;
 
@@ -34,6 +35,12 @@ pub const Page = struct {
     renders: u32 = 0,
     /// 页面脚本宿主（一份文档一个 QuickJS 运行时）。doc 一建好就装上 DOM 绑定。
     script: script_mod.Script = .{},
+    /// 这页的外链脚本预算账本（单脚本 512 KB / 总量 2 MB / 3 秒）
+    script_budget: net.script.Budget = .{},
+    /// 脚本段数：成功跑了几段 / 页里遇到几个外链 / 被挡了几段
+    scripts_ran: u32 = 0,
+    scripts_external: u32 = 0,
+    scripts_skipped: u32 = 0,
 
     /// iframe 子文档（T7-F-B）：同一 canvas 上的第二份/第 N 份文档，画在父文档之后、裁到各自盒子里。
     /// 内容来源由宿主给（`Host.frame_source`）；没给就一个都不挂。
@@ -101,9 +108,25 @@ pub const Page = struct {
         };
         // 页面脚本：真站点全靠它，探针也走这条路径，不另开一条假路。
         const t_script = gfx.nowNs();
+        // prelude 要靠文档地址给 location.href 初值，必须在 init 之前塞进去
+        script_mod.setDocUrl(url);
         p.script = script_mod.Script.init(doc);
-        _ = p.script.runInline(html);
+        p.script_budget.reset();
+        var lctx = LoaderCtx{
+            .alloc = alloc,
+            .budget = &p.script_budget,
+            .doc_url = url,
+        };
+        p.scripts_ran = p.script.runAll(html, .{
+            .ctx = &lctx,
+            .load = &loadExternal,
+            .free = &freeExternal,
+        });
+        p.scripts_external = p.script.external;
+        p.scripts_skipped = p.script.skipped;
         out.script += gfx.nowNs() - t_script;
+        // 脚本改的 DOM 必须重排一次才上屏：以前少了这一步，内联脚本等于白跑
+        if (p.scripts_ran > 0) p.rerender();
         p.script.setScroll(0, p.scroll_y);
 
         // T7-F-B：子文档挂载。source 为空就是空表，一行都不画（默认行为不变）。
@@ -141,6 +164,29 @@ pub const Page = struct {
         self.renders += 1;
         _ = self.frames.relayout(self.doc);
         self.clampScroll();
+    }
+
+    /// 脚本跑完 / JS 改了 DOM 之后重排一次，并把新高度接回 Page。
+    /// 幂等：同一个宽度重排两次只多花一次布局，不会错位。
+    pub fn rerender(self: *Page) void {
+        const h = zf.fun_doc_render(self.doc, self.width);
+        self.height = if (h > 0) @intFromFloat(@ceil(h)) else 0;
+        self.layout_gen = zf.fun_doc_layout_generation(self.doc);
+        self.renders += 1;
+        _ = self.frames.relayout(self.doc);
+        self.clampScroll();
+    }
+
+    /// JS 侧 `location.href=…` / `replace` / `assign` 留下的跳转，取走一条（取完清空）。
+    pub fn takeNav(self: *Page, buf: []u8) ?[]const u8 {
+        _ = self;
+        return script_mod.takeNav(buf);
+    }
+
+    /// 有未处理的跳转？主循环每帧问一次，没有就不做任何分配。
+    pub fn hasNav(self: *Page) bool {
+        _ = self;
+        return script_mod.hasNav();
     }
 
     fn viewportH(self: *const Page) i32 {
@@ -202,4 +248,21 @@ fn hostClipSink(ctx: ?*anyopaque, clip: ?zf.fun_rect) void {
     } else {
         h.setPageClip(null);
     }
+}
+
+/// 外链脚本 loader 的上下文：Page 自己不做网络，额度与基准都从这里拿。
+const LoaderCtx = struct {
+    alloc: std.mem.Allocator,
+    budget: *net.script.Budget,
+    doc_url: []const u8,
+};
+
+fn loadExternal(ctx: ?*anyopaque, src: []const u8) ?[]u8 {
+    const l: *LoaderCtx = @ptrCast(@alignCast(ctx.?));
+    return (net.script.load(l.alloc, l.budget, l.doc_url, src, "") catch null) orelse null;
+}
+
+fn freeExternal(ctx: ?*anyopaque, code: []u8) void {
+    const l: *LoaderCtx = @ptrCast(@alignCast(ctx.?));
+    l.alloc.free(code);
 }
