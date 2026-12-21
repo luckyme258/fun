@@ -90,6 +90,8 @@
     return String(v);
   }
 
+  // testharness 的 format_value：断言消息里格式化值（option-text-spaces 直接调它）
+  g.format_value = function (v) { return show(v); };
   // ---- 断言 ----
   g.assert_true = function (v, msg) { if (!v) fail((msg || 'assert_true') + ': got ' + show(v)); };
   g.assert_false = function (v, msg) { if (v) fail((msg || 'assert_false') + ': got ' + show(v)); };

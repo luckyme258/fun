@@ -1579,3 +1579,11 @@ eportValidity
 step 的整除改成 BigInt 精确十进制（浮点商法在 /3e-15\ 与 \-12345678.9/1e-12\ 上同时judgment错）。
 表单语料：**862/914 → 885/914 = 96.83%**（+23）。全量 \wfull27\ = **4042/4438 = 91.08%**，对 \wfull26\ DOWN 0。
 剩余 29 条已归口 Q18（option 两套状态 12、option.text 5、radio 4、textarea.defaultValue 3、manual 3、其它 2）。详见 §29。
+
+## Q18 · option 两套状态 / radio 组 / 戳破假基线 —— 完成（2026-12-21）
+
+option 拆成 selectedness（可脏）+ defaultSelected（内容属性），index/form/text-setter 一起修；option.text 按命名空间判 replaced 与 script；radio 的 valueMissing 改组级；补 click() 激活行为；min>max 反向区间两头都判越界。
+表单语料：**885/914 → 958/963 = 99.48%**。
+
+**基线换了**：harness 缺 \ormat_value\，凡在断言消息里调它的文件整篇 ReferenceError 被吞（script_err=1、tests=0，看起来像没内容）。补上后全量 \wfull28\ = **5853/8841 = 66.20%**（断言数从 4438 涨到 8841，13 个文件从「整篇死掉」变成真跑），逐文件 **DOWN 0**，并通过数净增 1811。
+今后全量基线一律对 \wfull28\（8841 / 5853），旧的 91.08% 是虚高。详见 §30。

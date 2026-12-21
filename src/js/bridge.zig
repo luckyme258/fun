@@ -950,6 +950,7 @@ pub const Prelude =
     \\    v = String(v);
     \\    var moOld = Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
     \\    this._attrs[k] = v;
+    \\    if (k === 'selected' && !this.__optDirty && asciiLower(this.tagName || '') === 'option') this.__optSel = true;
     \\    if (k === 'id' || k === 'name') __nmRefresh(this);
     \\    if (g.__moNotify) g.__moNotify(this, 'attributes', { name: k, oldValue: moOld });
     \\    if (k === 'style') { this._styleStore = {}; }
@@ -972,6 +973,7 @@ pub const Prelude =
     \\    var moHad = Object.prototype.hasOwnProperty.call(this._attrs, k);
     \\    var moOld = moHad ? this._attrs[k] : null;
     \\    delete this._attrs[k];
+    \\    if (k === 'selected' && !this.__optDirty && asciiLower(this.tagName || '') === 'option') this.__optSel = false;
     \\    if (k === 'id' || k === 'name') __nmRefresh(this);
     \\    if (moHad && g.__moNotify) g.__moNotify(this, 'attributes', { name: k, oldValue: moOld });
     \\    if (this._attrNodes) {
@@ -1054,6 +1056,9 @@ pub const Prelude =
     \\  // fieldset 按浏览器实测行为聚合（子树里有无效控件，自己也 :invalid）。
     \\  // option 的文本口径：规范是「strip and collapse ASCII whitespace」。
     \\  // 用例直接比字符串（"child node"），所以不能把缩进和换行原样吐出去。
+    \\  var __CT_REPLACED = { img: 1, input: 1, video: 1, audio: 1, canvas: 1, iframe: 1, object: 1, embed: 1 };
+    \\  var __CT_SCRIPTY = { script: 1, style: 1 };
+    \\  function __ctIsSVG(n){ return n && n.namespaceURI === 'http://www.w3.org/2000/svg'; }
     \\  function __ctOptionText(el){
     \\    var parts = [];
     \\    (function walk(n){
@@ -1068,8 +1073,10 @@ pub const Prelude =
     \\        }
     \\        if (nt !== 1) continue;
     \\        var tg = asciiLower(c.tagName || '');
-    \\        // 图片是 replaced element，它的 alt 不算 option 的文本
-    \\        if (tg === 'img' || tg === 'script' || tg === 'style' || tg === 'template') continue;
+    \\        // 只有 HTML 命名空间的 replaced element 才「占位不产文本」：
+    \\        // SVG/MathML 里同名的 img / script 是普通元素，文本要照常递归进去（用例口径）。
+    \\        if (isHTMLNSNode(c) && __CT_REPLACED[tg]) continue;
+    \\        if (__CT_SCRIPTY[tg] && (isHTMLNSNode(c) || __ctIsSVG(c))) continue;
     \\        walk(c);
     \\      }
     \\    })(el);
@@ -1092,7 +1099,7 @@ pub const Prelude =
     \\    })(s);
     \\    var sel = null;
     \\    for (var i = 0; i < opts.length; i++) {
-    \\      if (opts[i]._attrs && opts[i]._attrs[opts[i].__attrKey('selected')] !== undefined) { sel = opts[i]; break; }
+    \\      if (__optSelOf(opts[i])) { sel = opts[i]; break; }
     \\    }
     \\    if (!sel && opts.length) sel = opts[0];
     \\    return sel ? __optValue(sel) : '';
@@ -1975,7 +1982,17 @@ pub const Prelude =
     \\  };
     \\  g.__namedRescan = __namedRescan;
     \\  Object.defineProperty(Node.prototype, 'form', {
-    \\    get: function(){ return __formOwner(this); },
+    \\    get: function(){
+    \\      // option 自己不是「可列出元素」，它的 form 取祖先 select 的属主（option-form.html 口径）
+    \\      if (asciiLower(this.tagName || '') === 'option') {
+    \\        var p = this.parentNode;
+    \\        while (p && p.nodeType === 1 && asciiLower(p.tagName || '') !== 'select') p = p.parentNode;
+    \\        if (!p || p.nodeType !== 1) return null;
+    \\        var sf = __formOwner(p);
+    \\        return sf === undefined ? null : sf;
+    \\      }
+    \\      var f = __formOwner(this); return f === undefined ? null : f;
+    \\    },
     \\    configurable: true
     \\  });
     \\  // Q14：HTMLFormElement.elements —— 按「表单属主」收，不只后代（form="" 指过来的兄弟控件也算）
@@ -2190,18 +2207,31 @@ pub const Prelude =
     \\    try { return new RegExp(body); } catch (e3) {}
     \\    return null;
     \\  }
-    \\  function __ctRadioChecked(el){
+    \\  // radio 的「组」＝同 name（None 时只有自己）+ 同表单属主。缺 name 的 radio 自成一组。
+    \\  function __ctRadioGroup(el){
     \\    var nm = __ctAttr(el, 'name');
-    \\    if (nm === null) return false;
+    \\    if (nm === null) return [el];
     \\    var d = el.ownerDocument || __docOfNode(el);
-    \\    if (!d || !d.getElementById) return false;
+    \\    if (!d || !d.getElementById) return [el];
     \\    var f = __formOwner(el);
-    \\    var all = collectBy(d, function(n){
+    \\    var self = __ctRadioGroupRaw(d, f, nm, el);
+    \\    return self;
+    \\  }
+    \\  function __ctRadioGroupRaw(d, f, nm, el){
+    \\    var out = collectBy(d, function(n){
     \\      if (n.nodeType !== 1 || asciiLower(n.tagName || '') !== 'input') return false;
     \\      if (String(n.type === undefined ? '' : n.type).toLowerCase() !== 'radio') return false;
     \\      if (__ctAttr(n, 'name') !== nm) return false;
     \\      return __formOwner(n) === f;
     \\    });
+    \\    // 克隆 / 游离控件不在文档里，收不到自己 —— 至少算「自己一组」
+    \\    var has = false;
+    \\    for (var i = 0; i < out.length; i++) if (out[i] === el) { has = true; break; }
+    \\    if (!has && el) out.push(el);
+    \\    return out;
+    \\  }
+    \\  function __ctRadioChecked(el){
+    \\    var all = __ctRadioGroup(el);
     \\    for (var i = 0; i < all.length; i++) if (__hasAttr(all[i], 'checked')) return true;
     \\    return false;
     \\  }
@@ -2253,9 +2283,17 @@ pub const Prelude =
     \\    if (t !== 'input' && t !== 'select' && t !== 'textarea') { st.valid = !st.customError; return st; }
     \\    var ty = __ctType(el);
     \\    var v = __ctValueOf(el);
-    \\    if (__hasAttr(el, 'required')) {
+    \\    if (t === 'input' && ty === 'radio') {
+    \\      // Q18：radio 的 valueMissing 是组级的 —— 组里任意一个带 required（哪怕它自己 disabled）、
+    \\      // 且全组没人 checked，则**组内每个成员**都报 true。
+    \\      var rg = __ctRadioGroup(el), rgReq = false, rgChecked = false;
+    \\      for (var ri = 0; ri < rg.length; ri++) {
+    \\        if (__hasAttr(rg[ri], 'required')) rgReq = true;
+    \\        if (__hasAttr(rg[ri], 'checked')) rgChecked = true;
+    \\      }
+    \\      st.valueMissing = rgReq && !rgChecked;
+    \\    } else if (__hasAttr(el, 'required')) {
     \\      if (t === 'input' && ty === 'checkbox') st.valueMissing = !__hasAttr(el, 'checked');
-    \\      else if (t === 'input' && ty === 'radio') st.valueMissing = !__ctRadioChecked(el);
     \\      else if (t === 'input' && ty === 'file') st.valueMissing = !(el.files && el.files.length);
     \\      else st.valueMissing = (v === '');
     \\      // Q16：disabled / readonly 的文本框 valueMissing 报 false（required 只对可变控件生效）；
@@ -2287,6 +2325,13 @@ pub const Prelude =
     \\        } else {
     \\          var mn = __ctDateVal(ty, __ctAttr(el, 'min'));
     \\          var mx = __ctDateVal(ty, __ctAttr(el, 'max'));
+    \\          // Q18：min > max 是「绕回来的区间」[min, ∞) ∪ (-∞, max]，
+    \\          // 落在 (max, min) 之间同时算 overflow 与 underflow（两个 time 用例都这么期望）
+    \\          if (mn !== null && mx !== null && mn > mx) {
+    \\            if (pv > mx && pv < mn) { st.rangeOverflow = true; st.rangeUnderflow = true; }
+    \\            mn = null; mx = null;
+    \\            if (st.rangeOverflow) { /* 已判完，下面不再覆盖 */ }
+    \\          }
     \\          if (mn !== null && pv < mn) st.rangeUnderflow = true;
     \\          if (mx !== null && pv > mx) st.rangeOverflow = true;
     \\          var stp = __ctStepOf(el, ty);
@@ -2328,9 +2373,21 @@ pub const Prelude =
     \\    if (!__ctCandidate(el)) return true;
     \\    if (__hasAttr(el, 'disabled')) return true;
     \\    if (__hasAttr(el, 'readonly')) return true;
-    \\    var p = el.parentNode;
+    \\    var p = el.parentNode, firstLegend = null;
     \\    while (p && p.nodeType === 1) {
-    \\      if (asciiLower(p.tagName || '') === 'datalist') return true;
+    \\      var pt = asciiLower(p.tagName || '');
+    \\      if (pt === 'datalist') return true;
+    \\      // Q18：disabled 的 fieldset 会禁用它所有后代控件；第一个 legend 里的除外。
+    \\      if (pt === 'fieldset' && __hasAttr(p, 'disabled')) {
+    \\        firstLegend = null;
+    \\        for (var i = 0; i < p.children.length; i++) {
+    \\          var c = p.children[i];
+    \\          if (c.nodeType === 1 && asciiLower(c.tagName || '') === 'legend') { firstLegend = c; break; }
+    \\        }
+    \\        var inFirst = false, q = el;
+    \\        while (q && q.nodeType === 1) { if (q === firstLegend) { inFirst = true; break; } q = q.parentNode; }
+    \\        if (!inFirst) return true;
+    \\      }
     \\      p = p.parentNode;
     \\    }
     \\    return false;
@@ -2446,10 +2503,33 @@ pub const Prelude =
     \\    })(sel);
     \\    return out;
     \\  }
+    \\  // Q18：option 的 selectedness 与 defaultSelected 分开。
+    \\  //   - 内容属性 selected 变化时，只要没脏，就把 selectedness 同步成属性值；
+    \\  //   - `selected` 的 IDL 写一次就置脏，此后属性怎么变都不再影响它。
+    \\  function __optSelOf(o){
+    \\    if (o.__optDirty) return !!o.__optSel;
+    \\    if (o.__optSel === undefined) return __hasAttr(o, 'selected');
+    \\    return !!o.__optSel;
+    \\  }
+    \\  function __optSetSel(o, v){
+    \\    v = !!v;
+    \\    o.__optSel = v;
+    \\    o.__optDirty = true;
+    \\    if (!v) return;
+    \\    // 单选 select：设一个就把同组的其它收掉
+    \\    var s = o.parentNode;
+    \\    while (s && s.nodeType === 1 && asciiLower(s.tagName || '') !== 'select') s = s.parentNode;
+    \\    if (s && s.nodeType === 1 && !__hasAttr(s, 'multiple')) {
+    \\      var list = __optionsOf(s);
+    \\      for (var i = 0; i < list.length; i++) {
+    \\        if (list[i] !== o) { list[i].__optSel = false; list[i].__optDirty = true; }
+    \\      }
+    \\    }
+    \\  }
     \\  function __optIndexOf(o){
     \\    var s = o.parentNode;
     \\    while (s && s.nodeType === 1 && asciiLower(s.tagName || '') !== 'select') s = s.parentNode;
-    \\    if (!s) return 0;
+    \\    if (!s || s.nodeType !== 1) return 0;
     \\    var list = __optionsOf(s);
     \\    for (var i = 0; i < list.length; i++) if (list[i] === o) return i;
     \\    return 0;
@@ -2470,7 +2550,12 @@ pub const Prelude =
     \\      return __ctOptionText(this);
     \\    },
     \\    set: function(v){
-    \\      if (asciiLower(this.tagName || '') === 'option') this.textContent = (v === null || v === undefined) ? '' : String(v);
+    \\      if (asciiLower(this.tagName || '') !== 'option') return;
+    \\      // 规范口径：这是「替换全部孩子」，不是改老文本节点的值 —— 用例会拿旧节点判 isConnected
+    \\      var s = (v === null || v === undefined) ? '' : String(v);
+    \\      var kids = this.children ? this.children.slice() : [];
+    \\      for (var i = 0; i < kids.length; i++) this.removeChild(kids[i]);
+    \\      if (s !== '') this.appendChild(doc.createTextNode(s));
     \\    }
     \\  });
     \\  Object.defineProperty(Node.prototype, 'label', {
@@ -2484,14 +2569,33 @@ pub const Prelude =
     \\  });
     \\  Object.defineProperty(Node.prototype, 'defaultSelected', {
     \\    configurable: true,
-    \\    get: function(){ return __boolReflect(this, 'selected'); },
+    \\    get: function(){ return __hasAttr(this, 'selected'); },
     \\    set: function(v){ __boolReflectSet(this, 'selected', v); }
     \\  });
     \\  Object.defineProperty(Node.prototype, 'selected', {
     \\    configurable: true,
-    \\    get: function(){ return __boolReflect(this, 'selected'); },
-    \\    set: function(v){ __boolReflectSet(this, 'selected', v); }
+    \\    get: function(){ return __optSelOf(this); },
+    \\    set: function(v){ __optSetSel(this, v); }
     \\  });
+    \\  // Q18：click() 的最小实现 —— 派发 click 事件 + checkbox/radio 的激活行为（打勾/取消）。
+    \\  if (!Node.prototype.click) {
+    \\    Node.prototype.click = function(){
+    \\      var t = asciiLower(this.tagName || ''), ty = __ctType(this);
+    \\      try { this.dispatchEvent(new g.MouseEvent('click', { bubbles: true, cancelable: true, view: g })); } catch (e) {}
+    \\      if (t === 'input' && (ty === 'checkbox' || ty === 'radio')) {
+    \\        if (ty === 'radio') {
+    \\          if (!__hasAttr(this, 'checked')) {
+    \\            var rg = __ctRadioGroup(this);
+    \\            for (var i = 0; i < rg.length; i++) if (rg[i] !== this) rg[i].removeAttribute('checked');
+    \\            this.setAttribute('checked', '');
+    \\          }
+    \\        } else if (__hasAttr(this, 'checked')) this.removeAttribute('checked');
+    \\        else this.setAttribute('checked', '');
+    \\        try { this.dispatchEvent(new g.Event('input', { bubbles: true })); } catch (e) {}
+    \\        try { this.dispatchEvent(new g.Event('change', { bubbles: true })); } catch (e) {}
+    \\      }
+    \\    };
+    \\  }
     \\  Object.defineProperty(Node.prototype, 'index', {
     \\    configurable: true,
     \\    get: function(){ return asciiLower(this.tagName || '') === 'option' ? __optIndexOf(this) : undefined; }
@@ -2524,9 +2628,11 @@ pub const Prelude =
     \\    var el = doc.createElement('option');
     \\    if (text !== undefined) el.textContent = String(text);
     \\    if (value !== undefined) el.setAttribute('value', String(value));
-    \\    // selected 参数改的是「当前选中态」，不是 defaultSelected 的那个属性；
-    \\    // 本轮还没有两套状态（§28-6），所以只让 defaultSelected 落到属性上，避免把默认选中也一起改掉。
+    \\    // defaultSelected 落内容属性（会顺手把 selectedness 同步成 true）；
+    \\    // 然后 selected 参数覆盖「当前选中态」——false 时连脏位一起清掉，保持「属性还能继续驱动」。
     \\    if (defaultSelected) el.setAttribute('selected', '');
+    \\    if (selected) el.__optSel = true;
+    \\    else { el.__optSel = false; el.__optDirty = false; }
     \\    return el;
     \\  };
     \\  g.__ctProbe = function(el){ var s = __ctState(el); return JSON.stringify({ type: __ctType(el), value: __ctValueOf(el), barred: __ctBarred(el), state: s }); };

@@ -2382,3 +2382,80 @@ week/month 的 range 与 step 每文件 2–3 条（`__ctDateVal` 已返回 null
 | `textarea.defaultValue` 与 `input` 事件 | 3 | Q18（要 `test_driver`，可能是 manual） |
 | `test_driver is not defined`（manual 交互类） | 3 | 不做（跑测器不支持 manual） |
 | `time` 反向区间 / 其它 | 2 | 挂账 |
+
+## 30 Q18：option 的两套状态、radio 组、以及一个「假基线」被戳破
+
+### 30-1 option：selectedness 与 defaultSelected 拆开
+
+以前 `selected` / `defaultSelected` 都只是 `selected` 内容属性的布尔反射，于是两件事做不出来：
+脚本改 `selected` 之后属性还会把它拽回去；构造函数给的「默认选中」和「当前选中」也不能不一致。
+
+现在的模型（照 `the-option-element` 的用例反推）：
+
+| 概念 | 存哪 | 规则 |
+|---|---|---|
+| defaultSelected | 内容属性 `selected` | IDL 只读写属性 |
+| selectedness | `el.__optSel` | `selected` 的 getter 返回它 |
+| 脏位 | `el.__optDirty` | IDL 写 `selected` 即置脏；脏了之后属性怎么变都不影响 selectedness |
+
+属性变化（`setAttribute` / `removeAttribute` 里挂的钩子）在**没脏**时把 selectedness 同步成属性值。
+`new Option(text, value, defaultSelected, selected)`：先按 defaultSelected 落属性（顺带同步成 true），
+再用 selected 覆盖 selectedness —— `selected` 为假时连脏位一起清掉，这样属性还能继续驱动。
+
+`option.index` 的 bug 也一起修了：老实现找不到 select 祖先时会一路走到 document，把整篇的 option 都算进去
+（datalist 里的 option 报 index=2）；现在要求真正的 select 祖先，否则一律 0。
+
+### 30-2 option.text 的「HTML-aware text content」
+
+两条口径，都是命名空间相关的，用标签名判会错：
+
+1. `img` / `input` / `video` / `canvas` … 只有 **HTML 命名空间**里才「占位不产文本」；
+   `createElementNS(svg, "img")` 是普通元素，里面的文本要递归（用例期望 `before svg after`）。
+2. `script` / `style` 相反：**HTML 与 SVG 命名空间**的要跳过，**MathML 与无命名空间**的要递归。
+
+`option.text` 的 setter 也不是「改老文本节点的值」，而是「换掉全部孩子」——用例拿旧节点判 `isConnected`。
+
+### 30-3 radio 的 valueMissing 是组级的
+
+组 = 同 `name` + 同表单属主（缺 `name` 自成一组）。规则：组里**任意**一个带 `required`（哪怕它自己 disabled）、
+且全组没人 `checked` → 组内每个成员都报 `valueMissing = true`。克隆/游离控件收不到自己，要显式补进去
+（validator 的每个变体都是 `cloneNode` 出来的离树控件，这条不补就全错）。
+
+顺带补了 `click()` 的最小激活行为（radio 打勾并清同组、checkbox 取反，派发 click/input/change）。
+
+### 30-4 其它两条小口径
+
+- `option.form`：option 不是可列出元素，取**祖先 select** 的表单属主，没有就 `null`。
+- `min > max` 的反向区间：区间是绕回来的 `[min, ∞) ∪ (-∞, max]`，落在 `(max, min)` 之间时
+  **rangeOverflow 与 rangeUnderflow 同时为 true**。
+
+### 30-5 结果，以及「基线被高估」这件事
+
+表单语料 61 文件：**885/914 → 958/963 = 99.48%**（+73；分母 914→963 是因为下面这条同样影响到了它）。
+
+**更重要的发现**：`test/wpt_harness.js` 缺 `format_value`（testharness 的公开辅助函数）。
+凡是在断言消息里调它的文件，整篇脚本一上来就 `ReferenceError`，一条断言都不跑 —— 跑测器只记
+`script_err=1`、tests=0，**看起来像「这个文件本来就没东西」，其实是全篇被吞掉了**。
+
+补上之后全量数字变天：
+
+| | 文件 | 断言 | 通过 | 失败 | script_err | 通过率 |
+|---|---|---|---|---|---|---|
+| `wfull27`（补之前） | 409 | 4438 | 4042 | 396 | 41 | 91.08% |
+| `wfull28`（补之后） | 409 | **8841** | **5853** | 2988 | 28 | **66.20%** |
+
+通过率"掉"到 66% 不是退步：分母里多出来 4403 条断言，是原先 13 个文件（Element-classlist 942 条、
+DOMImplementation 三个文件 389 条、processing-instruction-attributes 328 条、Node-textContent +33 …）
+从「整篇死掉」变成「真的在跑」。净增 1811 条通过，**逐文件 DOWN = 0**。
+
+所以今后的全量基线一律改成 `wfull28`（8841 / 5853），并按「新增可见缺口」重新排优先级：
+这批新暴露的 2988 条失败里，`Element-classlist`(945/945 现在全过)、`processing-instruction-attributes`(339)
+已经是通过状态；真正新露出来的是 CharacterData / DOMImplementation / Document-* 这些老文件里
+从未被执行过的断言。
+
+### 30-6 这批之后仍然没做
+
+1. `document.execCommand`（`input-maxlength-emoji` 靠它输入 emoji，1 条）。
+2. `test_driver` / manual 交互用例（3 条，跑测器不支持）。
+3. `input type=number` 的「value 属性变了但值没变」时脏值语义（1 条，需要区分 dirty value 与 attribute）。
+4. 新暴露的 2988 条（CharacterData、DOMImplementation、Document 系列）—— 是下一批的原料，未排期。
