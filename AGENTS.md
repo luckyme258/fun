@@ -335,3 +335,75 @@ Get-Process zig -ErrorAction SilentlyContinue | Select-Object Id,CPU,WorkingSet6
 - 单次数字不下结论——这台机器 `l` 页 parse 自己在 83–118 ms 之间跳。
 - 跨档、跨日对比要**同一天交替跑**，且写清 commit 号与 `mode`（JSON 里有）。
 - 报数只报「中位数 + p95」，别报最好那一轮。
+
+### 9.7 打开 `-Dlh-perf` 之后，三个必踩的坑（2026-12-22 实测）
+
+**坑 1：`-Dlh-perf` 只把宏给了 litehtml，adapter 的埋点是空宏。**
+
+`build.zig:186` 的 `lh_cpp_flags` 只应用在 `litehtml_mod`。`perf.h` 里
+`LITEHTML_PERF_SCOPE` 在没定义 `LITEHTML_ENABLE_PERF` 时是**空宏**（114 行），
+于是 `src/platform/litehtml_adapter.cpp` 里的埋点全部被展开成空语句，**一行输出都没有**。
+
+判据：`Select-String -Path <log> -Pattern 'ia: '` 命中 0，而 `pa:` 有输出 → 就是这个坑。
+
+**坑 2：`litehtml_adapter.cpp` 在 `build.zig` 里被 25 个模块各自编译了一遍。**
+
+所以"改一处 flags"根本不生效——必须改**目标程序用的那个模块**。
+对应关系（常用的几个）：
+
+| 要跑什么 | 改哪个模块 |
+|---|---|
+| `zig build bench` | `bench_mod`（约 1216 行） |
+| `zig build app` | `app_mod`（约 580 行） |
+| `zig build adapter` | `adapter_mod`（约 259 行） |
+| `zig build check` 里的探针 | 各 `probe*_mod` |
+
+**这也是全量编译要 9 分钟的一大块钱**：同一个 5000 行 C++ 编了 25 次。
+（技术债，见 TODO T19-C；在统一之前，改 flags 一定先用
+`Select-String -Path build.zig -Pattern 'litehtml_adapter.cpp'` 数一遍有几处。）
+
+**坑 3：lh-perf 的输出是「每轮 reset」，不是累计；而且块没有标签。**
+
+`bench.zig:175/177` 每轮 `fun_dbg_perf_start()` … `fun_dbg_perf_print()` 各调一次，
+所以日志里是 `页数 × runs` 块，**每块都是那一轮的独立值**。
+
+块与页的对应只能靠顺序推：
+
+```
+块 1..runs         = s
+块 runs+1..2runs   = m
+块 2runs+1..3runs  = l
+块 3runs+1..4runs  = script
+块 4runs+1..5runs  = file      ← 必应页就在最后 runs 块
+```
+
+**2026-12-22 就是在这里翻车的**：把 `parse_attributes: 742` 当成跨轮累计值，
+除以 render 次数得出"每次 62ms"，然后编出一个"parse 里还有 500ms 不在 litehtml 埋点里"
+的假问题，白追一轮。实际它本来就是单轮值，742 ≈ parse 段的全部。
+
+规矩：**读 lh-perf 输出，先数块数，块数 = 页数 × runs，再按上表定位。
+数值只和同一块的 `PhaseNs` 比，不和别的块相加。**
+
+### 9.8 计数类实验的两个陷阱
+
+- **`-Dbench-runs=1` 会被钳成 2**：`bench.zig:38` 是 `@max(2, opts.runs)`。
+  数调用次数时按 2 算，不然会得出"每轮只有 47 次"的错误结论。
+- **用 `FUN_DBG_CSS=1` 数 `import_css` 次数，必须带 `-Dbench-file`**。
+  不带的话 file 页直接跳过（日志里是"读不到 -Dbench-file，跳过"），
+  那个 94 次的页面根本没跑，计数自然是 0。
+
+### 9.9 埋点自身有开销，别拿"加埋点后的数"和"不加埋点的数"直接比
+
+同一个 file 页、同一档位、不同构建，实测分布：
+
+| 构建 | parse |
+|---|---|
+| `-Dfast`（无埋点） | 789.5 |
+| `-Dfast -Dlh-perf` | 600.5 → 823.5（多轮之间就差 37%） |
+
+**差 37% 说明这不是"埋点开销"能解释的量级，是这台机器上的测量噪声本身就很大。**
+所以在 1 核 2 逻辑的 A4-5300 上：
+
+- 任何 parse/el_link 的数字，**至少要 20 轮**才敢写进对比表（与 `docs/PERF-口径.md` §7 一致）；
+- 单看一轮的绝对值没有意义，只看**同一轮内部各段的比例**（比如 `ia: call` / `ia: all`），
+  因为比例是在同一次采样里算出来的，噪声会互相抵消。

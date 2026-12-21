@@ -251,10 +251,13 @@ pub fn build(b: *std.Build) void {
     adapter_mod.link_libcpp = true;
     adapter_mod.addIncludePath(b.path("include"));
     for (lh_incs) |p| adapter_mod.addSystemIncludePath(lh_root.path(b, p));
+    // 必须跟 litehtml 共用同一套 flags：perf.h 的 LITEHTML_PERF_SCOPE 只在
+    // LITEHTML_ENABLE_PERF 下才有实体。漏了这层，adapter 里的埋点会全被展开成空宏
+    // （2026-12-22 实测踩过：-Dlh-perf 打开后 ia: 一行都没输出）。
     adapter_mod.addCSourceFiles(.{
         .root = b.path("src/platform"),
         .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
+        .flags = lh_cpp_flags,
     });
     adapter_mod.addCSourceFiles(.{
         .root = b.path("test"),
@@ -1211,7 +1214,9 @@ pub fn build(b: *std.Build) void {
     bench_mod.addCSourceFiles(.{
         .root = b.path("src/platform"),
         .files = &.{"litehtml_adapter.cpp"},
-        .flags = &.{ "-std=c++17" },
+        // 跟 litehtml 共用 lh_cpp_flags：-Dlh-perf 时才能让 adapter 里的
+        // LITEHTML_PERF_SCOPE 有实体（这个文件被 25 个模块各编一遍，见 TODO T19-C）
+        .flags = lh_cpp_flags,
     });
     bench_mod.linkLibrary(qjs_lib);
     bench_mod.linkLibrary(litehtml_lib);
