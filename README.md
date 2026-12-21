@@ -56,9 +56,11 @@ NetSurf 全家桶（均为 C + MIT，可按需取用）：libdom、libhubbub、l
 
 > 现状：第 1 项是唯一的大头，已到 C17（真页面 `#root` 挂 React 跑通；WPT 已于 2026-12-20 在 C17 之后复跑，`dom/nodes` **64.62%**）；第 2 项的外壳层已从 QuickShark 移植（`src/shell/`）；第 3 项已由 T1–T7-A 打通；第 4 项已由 T7-B 接上真窗口（GDI 路径全绿）。
 
-## D3D11 绘制参考：本地 MyZig（zcat）
+## D3D11 绘制参考：zfly（原 MyZig / zcat）
 
-D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig（zcat）**：`D:\codes\myzig`（包名 `.zcat`，Zig 0.17.1，MIT）。按项目约定**直接引用本地文件夹，不做 vendor 拷贝**。
+D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考同作者的自研 GUI 框架 **zfly**：<https://github.com/luckyme258/zfly>（原项目名 MyZig，Zig 包名 `.zcat`，Zig 0.17.1，MIT）。
+
+说明：本项目**不依赖** zfly 编译——`build.zig` 没有外部模块依赖，`.zig` 源码里只有注释级引用（写法来源）；参考实现见上面链接。
 
 可直接借鉴/复用的模块：
 
@@ -74,7 +76,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 
 集成时注意：zcat 当前把「状态 → 视图 → Scene → 批渲染」整套都做了，fun 若只要绘制后端，应只引 `d3d11_backend` + `dwrite_text` + `win32` 这几个相对独立的模块，不要整体套它的 UI 框架；两者 Zig 版本需保持一致（0.17.1）。
 
-### 复用 MyZig 的收益
+### 参考 zfly 的收益
 
 - **省时间**：D3D11 全套 + 文字层 + Win32 窗口/IME/剪贴板 + 图片解码这些底层活从零写要几周甚至几个月（还要调大量坑），复用后几天到一两周即可接上，精力集中到 litehtml / QuickJS 的胶水层。
 - **省体积**：系统 DLL（D3D11 / DirectWrite / WIC / WinHTTP）不打包，加上 zcat 自身 ReleaseSmall 约 677 KB，成品预计个位数 MB。
@@ -95,7 +97,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
   - （历史）曾 vendor `mitchellh/zig-quickjs-ng` 并为 Zig 0.17.1 打过 5 处补丁；T7-E-0 起改为 `translate-c` 自绑，该目录已于 2026-12-20 剔除（它自带一份 quickjs 源码，与固定版引擎重复）。
   - `third_party/quickjs`：quickjs-ng 上游 c73f301 的源码（去除 `.git`），原样保留 + 其 `LICENSE`（MIT）。
   - 项目 `build.zig` 直接把 `third_party/quickjs` 的 5 个 C 文件编成静态库 `quickjs-ng`，再用 `translate-c` 生成 `quickjs_c` 模块，供 `src/js/script.zig` 以 `@import("quickjs_c")` 调用。
-- **本地自研 MyZig（`D:\codes\myzig`）**：按项目约定直接用本地文件夹 path 依赖。
+- **zfly（原 MyZig / zcat，<https://github.com/luckyme258/zfly>，MIT）**：仅作实现参考，**不进构建**。本项目 `build.zig` 无外部模块依赖，`zig build` 只吃仓库内源码 + `third_party/`。
 
 ### 低配机器优化重点
 
@@ -153,11 +155,11 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 
 ## 外壳层（`src/shell/`）来源
 
-外壳层的契约与"浏览器逻辑"不自写，**移植自作者本人的 QuickShark**（`E:\codes\QuickShark\zig\`，Git 提交 `fb1be4d`），逐文件来源与差异见 `docs/壳层移植与来源清单.md`。
+外壳层的契约与"浏览器逻辑"不自写，**移植自同作者的另一个桌面端项目 QuickShark**（目前未开源，故不提供链接）；逐文件来源与差异见 `docs/壳层移植与来源清单.md`。
 
 | 文件 | 来源 | 方式 |
 |---|---|---|
-| `api.zig` | QuickShark `zig/src/api.zig` | 改造：删 `switch_profile`、`crashed`→`failed` |
+| `api.zig` | QuickShark `api.zig` | 改造：删 `switch_profile`、`crashed`→`failed` |
 | `history.zig` / `bookmarks.zig` | 同名 `core/*.zig` | 原样（只改 import 路径），上游单测一并搬来且通过 |
 | `downloads.zig` | `core/downloads.zig` | 改造：剥掉全部 WebView2 COM，保留表 / 进度 / 文件名提取语义 |
 | `scripts.zig` | `core/scripts.zig` | 改造：保留注入登记表，丢弃 COM 注册回调 |
@@ -169,7 +171,7 @@ D3D11 绘制层不复用造轮子，直接参考/引用本地自研库 **MyZig�
 ## 目录结构
 
 ```
-fun/                           # 本地目录 E:\codes\fun（原 zigfly）
+fun/                           # 仓库根（原 zigfly）
 ├─ LICENSE                     # 项目协议（GPL-3.0-or-later）
 ├─ CONTRIBUTING.md             # 贡献授权 / 名称使用 / 提交前硬规矩
 ├─ README.md                   # 本文档
