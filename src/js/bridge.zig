@@ -1005,6 +1005,13 @@ pub const Prelude =
     \\    }
     \\    return true;
     \\  }
+    \\  // XML 1.0 第 5 版的 Name 生产式。PI 的 target 用的是这一条，
+    \\  // 跟属性名那张宽表（isValidName）不是一回事：'-A' / '0A' / 'u00AA' / 'u037E' / 'u2000'
+    \\  // 在宽表里合法、在 Name 里非法，Document-createProcessingInstruction 逐点位卡这条。
+    \\  var __NAME_START = ':A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\u{10000}-\u{EFFFF}';
+    \\  var __NAME_CHAR = __NAME_START + '\\-.0-9\u00B7\u0300-\u036F\u203F-\u2040';
+    \\  var __RE_XML_NAME = new RegExp('^[' + __NAME_START + '][' + __NAME_CHAR + ']*$', 'u');
+    \\  function __isXMLName(s){ return __RE_XML_NAME.test(String(s)); }
     \\  // Q14：元素局部名的生产式（与 name-validation.html 里的 validNameRegex 逐字一致）
     \\  function __validElemLocal(s){
     \\return /^(?:[A-Za-z][^\0\t\n\f\r\u0020/>]*|[:_\u0080-\u{10FFFF}][A-Za-z0-9-.:_\u0080-\u{10FFFF}]*)$/u.test(String(s));
@@ -1303,6 +1310,22 @@ pub const Prelude =
     \\  };
     \\  var XML_NS = 'http://www.w3.org/XML/1998/namespace';
     \\  var XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
+    \\  // DOM 的 validate and extract：命名空间约束先于字符校验（顺序照规范，用例按顺序铺点位）。
+    \\  // 四条 NAMESPACE_ERR 规则和 setAttributeNS 完全一致，抽出来一处维护。
+    \\  function __nsValidate(kind, ns, qname, parts){
+    \\    var norm = (ns === undefined || ns === null || ns === '') ? null : String(ns);
+    \\    var prefix = parts.length > 1 ? parts[0] : null;
+    \\    if (prefix !== null && norm === null) domError(kind + ': a namespace is required to use a prefix', 'NAMESPACE_ERR');
+    \\    if (prefix === 'xml' && norm !== XML_NS) domError(kind + ': the xml prefix requires the XML namespace', 'NAMESPACE_ERR');
+    \\    if ((qname === 'xmlns' || prefix === 'xmlns') && norm !== XMLNS_NS) {
+    \\      domError(kind + ': the xmlns prefix requires the XMLNS namespace', 'NAMESPACE_ERR');
+    \\    }
+    \\    if (norm === XMLNS_NS && qname !== 'xmlns' && prefix !== 'xmlns') {
+    \\      domError(kind + ': the XMLNS namespace requires the xmlns prefix', 'NAMESPACE_ERR');
+    \\    }
+    \\    return norm;
+    \\  }
+
     \\  Node.prototype.setAttributeNS = function(ns, qname, value){
     \\    qname = String(qname);
     \\    var qparts = qname.split(':');
@@ -4172,13 +4195,17 @@ pub const Prelude =
     \\      n._doc = d; n._ns = (d.__nsForCreate !== undefined) ? d.__nsForCreate : __docElemNs(d); return n; };
     \\    d.createElementNS = function(ns, t){
     \\      var s = String(t), parts = s.split(':');
+    \\      // 顺序照规范：先把 qualified name 拆开并校验字符（InvalidCharacterError），
+    \\      // 再判命名空间约束（NamespaceError）。反过来 'f:o:o' 会先抛 NamespaceError，
+    \\      // 而用例期望 InvalidCharacterError（33 条就死在这个顺序上）。
     \\      if (parts.length > 2) domError('createElementNS: invalid qualified name ' + s, 'INVALID_CHARACTER_ERR');
     \\      var local = parts.length > 1 ? parts[1] : s;
     \\      if (parts.length > 1 && !__validNSPrefix(parts[0])) domError('createElementNS: invalid prefix in ' + s, 'INVALID_CHARACTER_ERR');
     \\      if (!__validElemLocal(local)) domError('createElementNS: invalid local name ' + s, 'INVALID_CHARACTER_ERR');
+    \\      var norm = __nsValidate('createElementNS', ns, s, parts);
     \\      var n = new Node(local, false, '');
     \\      n._doc = d;
-    \\      n._ns = (ns === null || ns === undefined || ns === '') ? null : String(ns);
+    \\      n._ns = norm;
     \\      // localName 原样保留大小写（WPT：createElementNS('test','BODY') 的 localName 是 'BODY'）
     \\      n._ln = local;
     \\      if (parts.length > 1) { n._prefix = parts[0]; n.tagName = s; n.nodeName = s; }
@@ -4196,9 +4223,15 @@ pub const Prelude =
     \\      if (ps.length > 2) domError('createAttributeNS: invalid qualified name ' + q, 'INVALID_CHARACTER_ERR');
     \\      if (ps.length > 1 && !__validNSPrefix(ps[0])) domError('createAttributeNS: invalid prefix in ' + q, 'INVALID_CHARACTER_ERR');
     \\      if (!isValidName(ps[ps.length - 1])) domError('createAttributeNS: invalid local name ' + q, 'INVALID_CHARACTER_ERR');
-    \\      return makeAttr(d, ns === null ? null : String(ns), q, ''); };
+    \\      var norm = __nsValidate('createAttributeNS', ns, q, ps);
+    \\      return makeAttr(d, norm, q, ''); };
     \\    d.createProcessingInstruction = function(target, data){
-    \\      var n = new Node('#processing-instruction', false, data === undefined ? '' : String(data), 7);
+    \\      // target 必须是 XML Name（'0A' / '-A' / 'A B' / 非 ASCII 起始字符全要抛），
+    \\      // data 里出现 '?>' 会提前闭合 PI，同样 InvalidCharacterError。
+    \\      if (!__isXMLName(String(target))) domError('createProcessingInstruction: invalid target ' + String(target), 'INVALID_CHARACTER_ERR');
+    \\      var dstr = data === undefined ? '' : String(data);
+    \\      if (dstr.indexOf('?>') >= 0) domError('createProcessingInstruction: data must not contain "?>"', 'INVALID_CHARACTER_ERR');
+    \\      var n = new Node('#processing-instruction', false, dstr, 7);
     \\      n.target = String(target);
     \\      n.nodeName = n.target;
     \\      n._doc = d;

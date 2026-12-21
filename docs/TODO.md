@@ -1644,3 +1644,15 @@ option 拆成 selectedness（可脏）+ defaultSelected（内容属性），inde
 **前置**：sparse 检出没有 `common/`，需补 `dummy.xml` / `dummy.xhtml` 两个夹具（不进仓库）。
 
 **下一批**：元素接口族（命名空间 + 小写标签名决定 `Element` / `HTMLElement` / `HTMLXxxElement` / `SVGElement`），`Document-createElementNS.html` 余 135 条主力在这里；另 `Element-classlist.html` 余 30 条属性记录细节。
+
+---
+
+## Q22　名字与命名空间校验（2026-12-21 收）
+
+**状态**：已完成　**基线**：wfull34
+
+**结果**：pass 6883 → **7059**（+176），fail 1304 → **1128**，通过率 84.07% → **86.22%**，DOWN 0。
+
+**内容**：① `createElementNS`/`createAttributeNS` 补四条 NamespaceError 规则（抽 `__nsValidate`，与 `setAttributeNS` 共用）；② **校验顺序**按规范：先字符后命名空间 —— 顺序错会让 33 条从“没抛”变成“抛错类型不对”；③ `createProcessingInstruction` 的 target 必须过 XML 1.0 第 5 版 Name 生产式（属性名那张宽表管不住 `-A`/`0A`/`÷`/`‹`），data 不得含 `?>`。
+
+**下一步候选**：PI 伪属性（192，功能不是校验）、`XMLDocument`/realm（164+）、`Node-textContent`（40）、classList 变更记录（30）。

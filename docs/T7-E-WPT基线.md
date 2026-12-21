@@ -2603,3 +2603,31 @@ sparse 检出里**没有 `common/` 目录**，而 `dom/nodes/Document-createElem
 - 少量 `classList` 属性记录类细节（`Element-classlist.html` 余 30 条同一族）。
 
 接口这条要按「命名空间 + 小写标签名」决定接口，动的是原型族，风险比补方法大，单列下一批。
+
+---
+
+## 34　Q22：名字与命名空间校验（validate and extract）
+
+### 34-1 数字
+
+| | wfull33 | **wfull34** | 差 |
+| --- | --- | --- | --- |
+| pass | 6883 | **7059** | **+176** |
+| fail | 1304 | **1128** | **−176** |
+| 通过率 | 84.07% | **86.22%** | +2.15pt |
+
+DOWN 0；提升在 3 个文件：`Document-createElementNS.html` 461→**572**（+111）、`DOMImplementation-createDocument.html` +36、`Document-createProcessingInstruction.html` 20→**49 全过**。
+
+### 34-2 三件事
+
+1. **命名空间约束（NamespaceError）**：`createElementNS` / `createAttributeNS` 原来只校验字符，四条命名空间规则一条没落地 —— 有前缀却给 null 命名空间、`xml` 前缀配错命名空间、`xmlns` 前缀/名字配错、给了 XMLNS 命名空间却没有 `xmlns` 前缀。抽成 `__nsValidate` 一处维护（`setAttributeNS` 早就有这四条，这次是把它搬到创建路径上）。
+
+2. **校验顺序不是细节，是点位**：规范里「validate and extract」先校验 qualified name 的**字符**（`f:o:o` → InvalidCharacterError），再判**命名空间**（→ NamespaceError）。第一版我把命名空间放前面，于是 33 条从 “没抛” 变成 “抛错类型不对”——`threw NamespaceError/14, expected InvalidCharacterError`。**错误码对了但顺序错了，等于错**，用例是按两条轴铺开点位的。
+
+3. **PI 的 target 用的是 XML Name，不是属性名那张宽表**：`isValidName` 是为属性名调的宽口径（放行控制字符、`-A`、`0A`），拿来校验 PI target 一条都拦不住。补了 XML 1.0 第 5 版的 NameStartChar/NameChar 正则（含 U+10000–U+EFFFF 这些扩展区），再校验 `data` 不得含 `?>`。`Document-createProcessingInstruction.html` 49 条全过。
+
+### 34-3 还在余下的
+
+- `Document-createElementNS.html` 余 24：接口族 7 条（`test` 命名空间造出的元素不该 `instanceof HTMLElement`）+ 少量边界。
+- `processing-instruction-attributes.html` 192 条**不是校验问题**：那是「PI 的伪属性」实验特性（`pi.getAttribute` / `setAttribute` 直接改写 data 串），属于功能，不是校验，单列。
+- `DOMImplementation-createDocument.html` 余 164：`XMLDocument is not defined` 一族，牵扯 realm。
