@@ -21,9 +21,39 @@ const bridge = @import("bridge");
 const dbg_dump = false;
 
 extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+extern "kernel32" fn QueryPerformanceCounter(cnt: *i64) callconv(.winapi) i32;
+extern "kernel32" fn QueryPerformanceFrequency(freq: *i64) callconv(.winapi) i32;
 
 fn nowMs() i64 {
     return @intCast(GetTickCount64());
+}
+
+/// QPC 纳秒。分段计时用毫秒不够：rt / install 都在 10~40ms 量级，差几毫秒就分不出来。
+fn nowNs() i64 {
+    const S = struct {
+        var freq: i64 = 0;
+    };
+    if (S.freq == 0) {
+        var f: i64 = 0;
+        _ = QueryPerformanceFrequency(&f);
+        S.freq = if (f == 0) 1 else f;
+    }
+    var cnt: i64 = 0;
+    _ = QueryPerformanceCounter(&cnt);
+    return @intCast(@divTrunc(@as(i128, cnt) * 1_000_000_000, S.freq));
+}
+
+/// `FUN_JS_SPLIT=1`：把 script 段拆成 rt / install / run 三段打印（T21-A）。
+fn splitOn() bool {
+    const S = struct {
+        var cached: i8 = -1;
+    };
+    if (S.cached < 0) {
+        var wbuf: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_JS_SPLIT"), &wbuf, wbuf.len);
+        S.cached = if (n > 0 and wbuf[0] == '1') 1 else 0;
+    }
+    return S.cached == 1;
 }
 
 /// 单页脚本总执行预算。百度那种页面光跑脚本能烧掉 100 秒（实测 103 s），
@@ -99,6 +129,8 @@ pub const Script = struct {
 
     pub fn init(doc: *anyopaque) Script {
         var self = Script{};
+        const split = splitOn();
+        const t0: i64 = if (split) nowNs() else 0;
         const rt = c.JS_NewRuntime() orelse return self;
         self.rt = rt;
         // 默认 1MB 栈只够 14 层递归（React 的 fiber 会更深），给到 4MB。
@@ -111,6 +143,7 @@ pub const Script = struct {
             return self;
         };
         self.ctx = ctx;
+        const t1: i64 = if (split) nowNs() else 0;
         if (!bridge.install(ctx, doc)) {
             self.captureError(ctx);
             c.JS_FreeContext(ctx);
@@ -118,6 +151,13 @@ pub const Script = struct {
             return self;
         }
         self.ok = true;
+        if (split) {
+            const t2 = nowNs();
+            std.debug.print("[js] rt={d}us install={d}us\n", .{
+                @divTrunc(t1 - t0, 1000),
+                @divTrunc(t2 - t1, 1000),
+            });
+        }
         return self;
     }
 

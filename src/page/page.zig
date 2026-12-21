@@ -19,6 +19,8 @@ const net = @import("net");
 
 const drawlist = gfx.drawlist;
 
+extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, size: u32) callconv(.winapi) u32;
+
 pub const Page = struct {
     host: *host_mod.Host,
     canvas: *anyopaque,
@@ -45,6 +47,9 @@ pub const Page = struct {
     pending_html: ?[]u8 = null,
     /// 这一页的脚本是否已经跑过
     scripts_done: bool = false,
+    /// 页面里没有 `<script`，整段 JS 被跳过（连运行时都没建）。
+    /// 2026-12-22：这条路径给 l 页省掉 120.3 ms / 给纯静态页省 35 ms 底价。
+    js_rt_skipped: bool = false,
 
     /// iframe 子文档（T7-F-B）：同一 canvas 上的第二份/第 N 份文档，画在父文档之后、裁到各自盒子里。
     /// 内容来源由宿主给（`Host.frame_source`）；没给就一个都不挂。
@@ -145,6 +150,16 @@ pub const Page = struct {
             alloc.free(html);
             self.pending_html = null;
         }
+        // 没有 <script> 就整段跳过：建 QuickJS 运行时 + eval 5900 行 prelude 是每页
+        // 35~120 ms 的固定成本（2026-12-22 实测：l 页无脚本，script 段 120.3 ms），
+        // 纯静态页不该白付这笔钱。iframe 扫描与脚本无关，照旧要跑。
+        if (!Page.hasAnyScript(html)) {
+            self.js_rt_skipped = true;
+            _ = self.frames.scan(self.doc);
+            self.scripts_done = true;
+            return;
+        }
+
         const t_script = gfx.nowNs();
         // prelude 要靠文档地址给 location.href 初值，必须在 init 之前塞进去
         script_mod.setDocUrl(self.url);
@@ -155,6 +170,8 @@ pub const Page = struct {
             .budget = &self.script_budget,
             .doc_url = self.url,
         };
+        const js_split = Page.jsSplitOn();
+        const t_run: i64 = if (js_split) gfx.nowNs() else 0;
         self.scripts_ran = self.script.runAll(html, .{
             .ctx = &lctx,
             .load = &loadExternal,
@@ -163,12 +180,46 @@ pub const Page = struct {
         self.scripts_external = self.script.external;
         self.scripts_skipped = self.script.skipped;
         if (out) |o| o.script += gfx.nowNs() - t_script;
+        if (js_split) std.debug.print("[js] run={d}us ran={d}\n", .{
+            @divTrunc(gfx.nowNs() - t_run, 1000),
+            self.scripts_ran,
+        });
 
         // 脚本改的 DOM 必须重排一次才上屏：以前少了这一步，内联脚本等于白跑
         if (self.scripts_ran > 0) self.rerender();
         self.script.setScroll(0, self.scroll_y);
         _ = self.frames.scan(self.doc);
         self.scripts_done = true;
+    }
+
+    /// `FUN_JS_SPLIT=1`：打印 script 段的三段拆解（T21-A）。
+    fn jsSplitOn() bool {
+        const S = struct {
+            var cached: i8 = -1;
+        };
+        if (S.cached < 0) {
+            var wbuf: [8]u16 = undefined;
+            const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_JS_SPLIT"), &wbuf, wbuf.len);
+            S.cached = if (n > 0 and wbuf[0] == '1') 1 else 0;
+        }
+        return S.cached == 1;
+    }
+
+    /// 页面上有没有 `<script`（大小写不敏感，宽松匹配：宁可多扫一遍也不误跳）。
+    /// 只扫字节，42 KB 页面在微秒级；比建一个 JS 引擎便宜三个数量级。
+    fn hasAnyScript(html: []const u8) bool {
+        const pat = "<script";
+        if (html.len < pat.len) return false;
+        var i: usize = 0;
+        while (i + pat.len <= html.len) : (i += 1) {
+            if (html[i] != '<') continue;
+            var k: usize = 1;
+            while (k < pat.len) : (k += 1) {
+                if (std.ascii.toLower(html[i + k]) != pat[k]) break;
+            }
+            if (k == pat.len) return true;
+        }
+        return false;
     }
 
     /// 在页面上下文里跑一段脚本（探针 / 调试入口）。失败时错因在 script.lastError()。
