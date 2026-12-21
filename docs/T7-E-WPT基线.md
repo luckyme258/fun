@@ -2317,3 +2317,68 @@ week/month 的 range 与 step 每文件 2–3 条（`__ctDateVal` 已返回 null
 
 **不做**：`FormData` 编码与文件、`:has` 前导 `+`/`~`、`xmlns:prefix` —— 这三项在本地语料里几乎没有断言支撑
 （§26-8 复核过：`:has(` 在 391 个文件里只有 6 处引用、1 条断言），先挂账。
+
+## 29 Q17-step：step / stepMismatch 与 week 的形状
+
+### 29-1 先撞出一个更底层的 bug：week 的 value 从来没解析成功过
+
+`__ctDateVal` 用同一条正则吃 `date` / `month` / `week`：
+
+```
+/^(\d{4,})-(\d\d)(?:-(\d\d)|-W(\d\d))?$/
+```
+
+`week` 的形状是 `YYYY-Www`，第二段是 `W01` 不是数字，所以 `(\d\d)` 匹配不上 → 整串判非法 →
+`__ctValueOf` 把 `value` 净化成 `""`。后果是所有 `<input type=week>` 的 `value` 恒为空：
+`valueMissing`、`rangeOverflow/Underflow`、`stepMismatch` 全线失效，之前"通过"只是靠恒 false 空跑。
+修法是把 week 单独拆出来先判：`/^(\d{4,})-W(\d\d)$/`，返回 `年*53 + 周-1`（以 1970-W01 为 0）。
+
+这一条一修，`weekmonth` 那 5 个文件（range / valueMissing / valid）连带 `checkValidity` / `reportValidity`
+一起涨了 21 条 —— 说明 weekmonth 那些"单独两个文件"的现象，根因不在 range 判据，而在 value 根本不合法。
+
+### 29-2 step 的整除判定要精确十进制
+
+浮点商法 `q = (pv - base) / step`，再看 `|q - round(q)|` 在这个文件里会同时judgment错两头：
+
+| 用例 | 期望 | 浮点商法 | 原因 |
+|---|---|---|---|
+| `step=3e-15, value=17` | mismatch | **match**（q = 5666666666666667，恰好是整数） | 商超出 2^53，小数部分被吃掉 |
+| `step=1e-12, value=-12345678.9` | match | **mismatch**（`%` 余 -8.4e-13 ≈ 0.84 个 step） | 余数的误差量级和 step 同阶 |
+
+浏览器内部走 Decimal，所以两个方向都不该出错。实现改成 BigInt 精确判定：把 `value` 和 `step`
+各自拆成「整数尾数 × 10^exp」，两边对齐指数后用 `%` 判整除（`__ctDecParts` / `__ctPow10` / `__ctExactMultiple`）。
+`step` 与 `value` 都从字符串来（`String(pv)` / `String(stp)`），不经过二次浮点。
+
+### 29-3 默认 step 与基准
+
+`step` 属性缺省或写成非法值（`<= 0`、非数字）时**回落到各类型的 default step**，而我们的
+`__ctDateVal` 已经把每种类型压成"以自身原点为 0"的整数单位，所以默认值天然是 **1**：
+
+| 类型 | 我们的单位 | default step |
+|---|---|---|
+| `date` | 天 | 1 天 = 86400s ✓ |
+| `month` | 月 | 1 月 ✓ |
+| `week` | 周 | 1 周 ✓ |
+| `time` / `datetime-local` | 秒（含毫秒小数） | 60 ✓ |
+| `number` / `range` | 原值 | 1 ✓ |
+
+`step="any"` → 永不 mismatch（`__ctStepOf` 返回 `null`）。
+没有 `min` 时基准就是 0；有 `min` 且合法时按 `(pv - mn)` 偏移计算 —— **这条仍是浮点实现**，
+本地语料里没有 `min` + 小数 step 的组合用例，留在 §29-5 记账。
+
+### 29-4 结果
+
+表单语料 61 文件：**862/914 = 94.31% → 885/914 = 96.83%**（+23，fail 52 → 29，script_err 仍 1）。
+全量 `wfull27` = **4042/4438 = 91.08%，对 `wfull26` DOWN 0 / UP 0**
+（forms 语料还没并进 `wpt_c1..c4`，所以全量数字不动 —— 这是清单口径，不是回归）。
+
+### 29-5 剩下的 29 条（下一批的输入）
+
+| 组 | 条数 | 归口 |
+|---|---|---|
+| `option` 的 `selected` / `defaultSelected` / `index` / 构造器 | 12 | Q18 option 两套状态（§28-7 已写口径） |
+| `option.text` 的文本拼接口径（`<script>` 内容要算、`<svg>` 子树要算） | 5 | Q18 顺带（`__ctOptionText` 的 skip 名单要改） |
+| `radio` 的 `valueMissing`（组内 checked / 表单属主） | 4 | Q18 |
+| `textarea.defaultValue` 与 `input` 事件 | 3 | Q18（要 `test_driver`，可能是 manual） |
+| `test_driver is not defined`（manual 交互类） | 3 | 不做（跑测器不支持 manual） |
+| `time` 反向区间 / 其它 | 2 | 挂账 |

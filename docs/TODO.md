@@ -1573,3 +1573,9 @@ eportValidity
 剩余 52 条已归口到 §28-6 挂账（week/month range、time 反向区间、\	est_driver\ manual、option 图片折叠、Option 两套状态）。
 详见 \docs/T7-E-WPT基线.md\ §28。
 
+## Q17 · step / stepMismatch（含 week 形状 bug）—— 完成（2026-12-21）
+
+先修了底层：\<input type=week>\ 的 value 从来解析失败（正则按 \YYYY-MM\ 吃 \YYYY-Www\），修完 weekmonth 的 5 个文件连带 checkValidity/reportValidity 一起涨 21 条。
+step 的整除改成 BigInt 精确十进制（浮点商法在 /3e-15\ 与 \-12345678.9/1e-12\ 上同时judgment错）。
+表单语料：**862/914 → 885/914 = 96.83%**（+23）。全量 \wfull27\ = **4042/4438 = 91.08%**，对 \wfull26\ DOWN 0。
+剩余 29 条已归口 Q18（option 两套状态 12、option.text 5、radio 4、textarea.defaultValue 3、manual 3、其它 2）。详见 §29。

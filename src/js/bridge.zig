@@ -2084,8 +2084,15 @@ pub const Prelude =
     \\    if (t === '') return null;
     \\    if (ty === 'number' || ty === 'range') return __ctNum(t);
     \\    var m;
-    \\    if (ty === 'date' || ty === 'month' || ty === 'week') {
-    \\      m = /^(\d{4,})-(\d\d)(?:-(\d\d)|-W(\d\d))?$/.exec(t);
+    \\    if (ty === 'week') {
+    \\      m = /^(\d{4,})-W(\d\d)$/.exec(t);
+    \\      if (!m) return null;
+    \\      var wy = Number(m[1]), wwk = Number(m[2]);
+    \\      if (wwk < 1 || wwk > 53) return null;
+    \\      return wy * 53 + (wwk - 1);
+    \\    }
+    \\    if (ty === 'date' || ty === 'month') {
+    \\      m = /^(\d{4,})-(\d\d)(?:-(\d\d))?$/.exec(t);
     \\      if (!m) return null;
     \\      var y = Number(m[1]), mo = Number(m[2]);
     \\      if (ty === 'date') {
@@ -2199,6 +2206,35 @@ pub const Prelude =
     \\    return false;
     \\  }
     \\  // step 取值：缺省按类型（time / datetime-local 是 60 秒，其余 1），`any` 表示不校验
+    \\  // 把十进制字符串拆成「整数尾数 × 10^exp」，用于精确整除判定（BigInt）。
+    \\  function __ctDecParts(s){
+    \\    s = __ctTrim(s);
+    \\    var m = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(s);
+    \\    if (!m) return null;
+    \\    var ip = m[2] || '', fp = m[3] || '';
+    \\    if (ip === '' && fp === '') return null;
+    \\    var big = BigInt((ip + fp) === '' ? '0' : (ip + fp));
+    \\    if (m[1] === '-') big = -big;
+    \\    var exp = (m[4] ? Number(m[4]) : 0) - fp.length;
+    \\    return { n: big, e: exp };
+    \\  }
+    \\  function __ctPow10(k){
+    \\    var r = BigInt(1), ten = BigInt(10);
+    \\    for (var i = 0; i < k; i++) r = r * ten;
+    \\    return r;
+    \\  }
+    \\  // 值 / step 是不是整数（不整除就是不匹配）。返回 null 表示解析不出来。
+    \\  function __ctExactMultiple(vs, ss){
+    \\    var a = __ctDecParts(vs), b = __ctDecParts(ss);
+    \\    if (!a || !b) return null;
+    \\    if (b.n === BigInt(0)) return null;
+    \\    var num = a.n, den = b.n;
+    \\    if (den < BigInt(0)) den = -den;
+    \\    var e = a.e - b.e;
+    \\    if (e >= 0) num = num * __ctPow10(e);
+    \\    else den = den * __ctPow10(-e);
+    \\    return (num % den) === BigInt(0);
+    \\  }
     \\  function __ctStepOf(el, ty){
     \\    var raw = __ctAttr(el, 'step');
     \\    var dflt = (ty === 'time' || ty === 'datetime-local') ? 60 : 1;
@@ -2255,9 +2291,18 @@ pub const Prelude =
     \\          if (mx !== null && pv > mx) st.rangeOverflow = true;
     \\          var stp = __ctStepOf(el, ty);
     \\          if (stp) {
-    \\            var base = (mn !== null) ? mn : 0;
-    \\            var q = (pv - base) / stp;
-    \\            if (Math.abs(q - Math.round(q)) > 1e-9) st.stepMismatch = true;
+    \\            if (mn === null) {
+    \\              // 没有 min：基准就是该类型的整数原点（我们的 __ctDateVal 已经以它为 0）。
+    \\              var ex = __ctExactMultiple(String(pv), String(stp));
+    \\              if (ex === null) {
+    \\                var q0 = pv / stp;
+    \\                if (Math.abs(q0 - Math.round(q0)) > 1e-9) st.stepMismatch = true;
+    \\              } else if (!ex) st.stepMismatch = true;
+    \\            } else {
+    \\              // 有 min：基准偏移，先按浮点判（§28-7 里留着的记账项）。
+    \\              var q = (pv - mn) / stp;
+    \\              if (Math.abs(q - Math.round(q)) > 1e-9) st.stepMismatch = true;
+    \\            }
     \\          }
     \\        }
     \\      }
