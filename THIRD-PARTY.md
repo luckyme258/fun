@@ -20,6 +20,21 @@
 - `third_party/quickjs/LICENSE`（MIT）
 - `third_party/stb/stb_image.h` 文件头即许可证声明（MIT / Public Domain 双选，本项目取 MIT 分支，与其余依赖一致）
 
+## 移植来源（不进产物清单，但必须登记）
+
+除上面「随仓库/随产物分发」的第三方代码外，还有一处来源必须写清楚：**zfly**（原项目名 MyZig，Zig 包名 `.zcat`）。
+
+| 项 | 值 |
+| --- | --- |
+| 仓库 | <https://github.com/luckyme258/zfly>（公开） |
+| 许可证 | **AGPL-3.0**（不是 MIT——早期 README 写错过，已更正） |
+| 与本项目的关系 | **同作者**（luckyme258）。fun 的若干文件由作者本人从 zfly **移植并改写**：`src/gfx/dx.zig`（D3D11 COM 绑定）、`src/gfx/dwrite.zig`（字形三通道踩坑结论）、`src/gfx/imgdec.zig`（stb_image 内存解码 + 解码即缩放）、`src/gfx/text.zig` 与 `src/page/*` 的部分写法 |
+| 是否链接 | **不链接、不进 `third_party/`、不进构建**（`build.zig` 无外部模块依赖） |
+| 授权成立的理由 | 作者是两份代码的著作权人，有权把自己的 zfly 代码以 **GPL-3.0-or-later** 在本仓库再分发；因此 fun 整体仍按 GPL-3.0-or-later 发布，不触发 AGPL 传染 |
+| 第三方要注意 | 若**外部贡献者**想从 zfly 复制代码进 fun，不能凭本条豁免——须按 AGPL-3.0 处理（该协议含网络服务条款），或取得作者单独授权 |
+
+一句话：**zfly 是 AGPL，fun 是 GPL；能这么做只因为两份代码同一个作者。**
+
 ## 许可取向：为什么是 GPL-3.0-or-later
 
 本项目的定位是**社区项目，不走商业化**，许可选择全部服务这一条：
