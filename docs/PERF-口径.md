@@ -71,17 +71,42 @@ JSON 里 `"mode"` 字段记录实际档位，别把它看成装饰。
 | `canvas` | `fun_canvas_create` + `set_viewport` | 建画布、设视口 | 建 D3D11 设备（进程级，只建一次） |
 | `parse` | `fun_doc_create` | gumbo 解析 HTML + 建 DOM 对象 | 样式计算、布局 |
 | `layout` | `fun_doc_render` | 首次样式计算 + 布局 | 重排（属于交互路径，另测） |
-| `script` | `Script.init` + `runInline` | 建 QuickJS 运行时、装 DOM 绑定、跑内联脚本、抽干微任务 | 定时器回调（宿主还是假的） |
+| `script` | `Script.init` + `runInline` | 建 QuickJS 运行时、装 DOM 绑定、**eval 5900 行 prelude**、跑内联脚本、抽干微任务 | 定时器回调（宿主还是假的）；**页面无 `<script` 时整段为 0**（T21-A） |
 | `draw` | `Page.draw` | Document → DrawList 的指令生成（含 `list.reset`） | GPU 提交 |
 | `raster` | `Renderer.clear` + `submitList` | 清屏 + 把指令提交给 D3D11（CPU 侧） | GPU 执行完成（`present()` 在 Session 0 直接返回 0；`readback` 的 PCIe 回传**不进合计**，只在每页跑完卡一次同步） |
 
 两点必须记住：
 
 - **`draw` 量的是「视口内一次绘制」**。litehtml 自己按文档视口高度裁剪，滚出屏幕的内容不产指令——实测三种规模的页面指令数都锁在 93 条，所以别把 `draw` 当成「整页绘制成本」。
-- **`script` 每页都从零起一个 QuickJS 运行时**，所以它天然含一段固定开销（约 25–30 ms，见 §7），不是纯脚本执行时间。
+- **`script` 每页都从零起一个 QuickJS 运行时 + 重新 eval 一遍 prelude**，固定开销经实测是 **35 ms，不是 25–30 ms**（旧数是估的）。三段拆解见 §4-B。这笔钱只有「页面里确实有 `<script`」时才付。
 - **`draw` 含 iframe 子文档**：`Page.draw` 里先画父文档、再调 `Frames.draw` 逐个画子文档（T7-F-B）。
   所以带 iframe 的页面，`draw` 里混着 N 份文档的指令生成；要单看某一份，用 `Frames.Stats.draw_ns`
   （只算 `fun_doc_draw` 调用本身，不含宿主的 scissor 切换）。当前夹具里没有 iframe，基线数字不受影响。
+
+### 4-B　`script` 段的三段拆解（T21-A，2026-12-22）
+
+`script` 段外面看着是一个数，里面是三件不相干的事。**想知道钱花在哪，必须拆开量**——方法：`FUN_JS_SPLIT=1`，stderr 打两行：
+
+```
+[js] rt=953us install=35479us      # Script.init 内部：建运行时 / 装 prelude
+[js] run=2654us ran=1              # runAll：扫 HTML + 执行页面脚本
+```
+
+| 段 | 锚点 | 实测（`script` 页 3 轮） | 占比 |
+|---|---|---|---|
+| `rt` | `JS_NewRuntime` → `JS_NewContext`（+ SetMaxStack/SetInterrupt） | **0.36 – 0.95 ms** | ~2% |
+| `install` | 22 个 `defineFn` + **5900 行 prelude 一次性 `JS_Eval`** | **35.0 – 35.6 ms** | **~97%** |
+| `run` | 扫 HTML 找 `<script>` + 执行页面自己的脚本 | **2.5 ms**（`ran=1`） | ~7% |
+
+三条不能忘的推论：
+
+1. **建引擎不要钱，装框架才要钱。** `rt` 0.5 ms，说明「每页新建运行时」本身不是问题——问题是每页重编 5900 行 JS。
+2. **`install` 与页面内容无关**，所以它是**每页底价**：`s` 页 script 段 35.6 ms ≈ 纯 prelude，`必应页` 48.9 ms = 35 底价 + 14 它自己的脚本。
+3. **`l` 页的 120.3 ms 不是线性放大，是内存压力。** `l` 页元素多、parse 已占大片堆，同一份 prelude 在这个状态下变贵，多出的 85 ms 属于同一笔钱的通胀，不是第二笔成本。
+
+因此 `Page.hasAnyScript()`（大小写不敏感扫 `<script`，O(字节)，微秒级）直接跳过整段：`l` 页 120.3 → **0**、`s` 页 35.6 → **0**、真有脚本的 `script`/`file` 页零变化。**判据比成本便宜三个数量级，这种开关必须放在最前面。**
+
+剩下的 35 ms 底价是 T21-C（qjsc 预编译成字节码，预期 5–10 ms，2 h 工时，已延后）。
 
 ---
 
