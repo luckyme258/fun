@@ -1670,3 +1670,19 @@ option 拆成 selectedness（可脏）+ defaultSelected（内容属性），inde
 **踩坑（值得记）**：① 探针一个 `test()` 只能看到第一条失败，一连串 `assert_equals(…, "SHOW")` 白写；② 比 `ownerDocument` 与 `document` 的身份时不能拿 Proxy 比裸对象，`===` 永远不等，会把人骗成「没生效」；③ 接口构造器加了 `Symbol.hasInstance` 之后，`.prototype` 是个裸 `{}`，WPT 拿 `Object.create(HTMLElement.prototype)` 再 `cloneNode()` 就 `not a function`（唯一一次 DOWN，已修）。
 
 **下一批候选**：PI 伪属性（415，功能不是校验，现网零使用）、真 realm 一族（iframe 无 src 要有 about:blank 文档 + 每 realm 一套接口，结构性的）、`Node-textContent`（40）、classList 变更记录（30）。
+
+---
+
+## Q24　无 src 的 iframe 与文档工厂方法（2026-12-21 收）
+
+**状态**：已完成　**基线**：wfull38　**提交**：`803d4f3`
+
+**结果**：pass 7326 → **7371**（+45），fail 861 → **816**，通过率 89.48% → **90.04%**，DOWN 0。realm 一族 6 个文件基本清零：`node-creation-realm` 13/13、`attr-realm-preserved-across-adoption-cases` 12/12 全过。
+
+**内容**：① 没写 `src` 的 iframe 也造 `about:blank` 子文档（原来 `if (!src) return`，`contentWindow` 恒 null —— 42 条 realm 用例第一句就死在这）；② 16 个文档工厂方法从「每个文档一份自有属性」搬到 `DOC_PROTO`（`Document.prototype`）上，函数首行 `var d = this;`，因为 WPT 会 `inner.Document.prototype.createTextNode.call(document, 'x')` 跨窗口借方法；`DOMImplementation` 四个方法同理（`IMPL_PROTO` + `this.__doc`）；③ `XMLDocument.prototype` 改成继承 `Document.prototype`（原来直接继承 `Node.prototype`）；④ 顺手补 `g.CDATASection`、`cloneNode` 文档副本对齐源原型、`__docHasBC` 闸门（没有浏览上下文的文档里 iframe 不造子窗口）。
+
+**踩坑（值得记）**：① `Document.prototype` 换位置是**全局性**动作，所有派生文档的路径都要自己对齐原型 —— 抽样看不出来，只有全量逐文件对账才暴露 2 条 DOWN；② `window.CDATASection` 缺位报的是 `invalid 'instanceof' right operand`，长得像用例坏了；③ 42 条 `cannot read property 'document' of null` 里，`null` 已经指明断在「没有子文档」这层，别直接去改 realm。
+
+**诚实边界**：本轮**没有**做 per-realm 接口对象 —— 所有窗口共用同一份 `g.Text` / `g.Document`，`instanceof` 只按节点形状判，`frame.contentDocument.createTextNode('x') instanceof Text` 与 `inner.Text === window.Text` 都是 `true`。realm 那 42 条全是 `assert_true`、没有断言「不是」，所以形状判据能把它们过掉，但**跨 realm 的 instanceof 语义是假的**。真 realm 要做一整批（每 realm 克隆原型图 + `n.__realm` 冻结 + hasInstance 同时看两者）。
+
+**下一批候选**：PI 伪属性（200，功能不是校验，现网零使用）、`Node-textContent`（40）、classList 变更记录（30）、`form-owner-after-move`（15）、`Node-removeChild`（10）。

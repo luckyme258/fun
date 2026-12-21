@@ -2674,9 +2674,66 @@ DOWN 0；提升落在 10 个文件，主力 2 个：`DOMImplementation-createDoc
 
 按当前分母（8187 条 / 407 文件）排：
 
-- `processing-instruction-attributes.html` 415 条（最大簇）：PI 的「伪属性」实验特性 —— `pi.getAttribute` / `setAttribute` 直接改写 data 串、每个改动发一条 `characterData` 记录、值里的 `<` 要转义成 `&lt;`。是**功能**，不是校验，工作量比校验类大一截，现网零使用。
+- `processing-instruction-attributes.html` 200 条（最大簇）：PI 的「伪属性」实验特性 —— `pi.getAttribute` / `setAttribute` 直接改写 data 串、每个改动发一条 `characterData` 记录、值里的 `<` 要转义成 `&lt;`。是**功能**，不是校验，工作量比校验类大一截，现网零使用。
 - `Node-textContent` 40、`Element-classlist` 30（`replace` 的变更记录语义）。
 - **真 realm 一族**（`node-creation-realm` 13 + `attr-realm-preserved-across-adoption` 13 + `node-realm-*` 12 + 若干）：要两件事一起做才有分 —— ① `<iframe>` 不给 `src` 也要有 `about:blank` 子文档（现在 `contentWindow` 直接是 `null`）；② 每个 realm 一套接口对象，`x instanceof inner.Attr` 要看创建时的 realm。这是结构性的一批，别当补方法做。
 - `DOMImplementation-createDocument-no-browsing-context` 余 1：18 个 `on*` 处理器在「没有浏览上下文」的文档上必须读成 `null`。我们压根没有 `on*` 通路（赋值就是普通 expando），属新功能。
 - `Node-cloneNode-document-with-doctype` 余 1：`DOMParser.parseFromString(…, 'text/html')` 要把 doctype 和 `<html>` 都挂到文档上，现在只挂了个 body。
 - `Document-adoptNode` 余 1：`<x<>x</x<` 这种畸形标签名，取 `getElementsByTagName("x<")` 拿不到，属解析器层面，不在 DOM 层。
+
+---
+
+## 36　Q24：无 src 的 iframe 与文档工厂方法上原型
+
+### 36-1 数字
+
+| | wfull36 | **wfull38** | 差 |
+| --- | --- | --- | --- |
+| pass | 7326 | **7371** | **+45** |
+| fail | 861 | **816** | **−45** |
+| 通过率 | 89.48% | **90.04%** | +0.56pt |
+
+DOWN 0。提升只落在 realm 一族和两处顺带：`node-creation-realm` +13（13/13 全过）、`attr-realm-preserved-across-adoption-cases` +12（12/12 全过）、`node-realm-preserved-across-adoption` +5、`node-realm-preserved-across-frameless-adoption` +4、`node-realm-adoption-after-frame-removal` +3、`node-realm-mixed-across-adoption` +3、`attr-realm-preserved-across-adoption` +1；另 `Document-implementation` / `createHTMLDocument-with-saved-implementation` / `moveBefore-source-in-picture` / `Node-isConnected` 各 +1，`Node-cloneNode` +2、`createDocument-no-browsing-context` +1（这两处是本轮自己碰掉又修回的，见 36-3）。
+
+### 36-2 三件事
+
+1. **没写 `src` 的 iframe 也要有 `about:blank` 子文档**。`__frameStart` 原来第一句就是 `if (!src) return;` —— 一只没有 `src` 的 iframe 的 `contentWindow` 恒为 `null`。而 realm 一族的每一篇第一句都是 `document.querySelector("iframe").contentWindow`，42 条全卡在这扇门上，跟 realm 本身一点关系都没有。改成造一份空的 `about:blank` 文档（`g.__frameLoad(node, "", 'about:blank', 'text/html')`），不需要宿主抓源钩子。
+
+2. **文档工厂方法从「每个文档一份自有属性」搬到 `Document.prototype`**。原来 `newDocument()` 里逐份写 `d.createElement = function…`，`d` 是闭包里的那一份文档。WPT 的 `node-creation-realm` 走的是另一条路：`inner.Document.prototype.createTextNode.call(document, 'x')` —— 拿**子窗口的**原型上的工厂方法、作用在**顶层文档**上，看的正是「创建时用的是哪个 realm 的接口」。自有属性在原型上查不到 → `cannot read property 'apply' of undefined`（10 条）。改法：把这 16 个方法挪到 `DOC_PROTO`（`Object.create(Node.prototype)`），函数首行加 `var d = this;`，**函数体一个字没改**。`DOMImplementation` 同理：`IMPL_PROTO` 四个方法，关联文档由 `this.__doc` 定（`createDocumentType` 造的 doctype 归调用者那一份文档，不是闭包里写死的那份）。顺带把 `XMLDocument.prototype` 从「直接继承 `Node.prototype`」改成继承 `Document.prototype` —— 原样是错的，XMLDocument 当然也是 Document。
+
+3. **两处自己碰掉的回归，同批修回**：
+   - `Document.prototype` 一旦不再等于 `Node.prototype`，凡是「拿 `new Node(...)` 造文档副本」的路径都失去了 `instanceof Document`。`cloneNode` 的文档分支就是：补 `Object.setPrototypeOf(n, Object.getPrototypeOf(this))`，副本跟源文档同一个原型（`Node-cloneNode` 掉 2 条 → 修回 135/135）。
+   - 补上 `about:blank` 之后，`createHTMLDocument()` 造出来的**没有浏览上下文**的文档里塞 iframe 也会造子窗口（用例断言「before setting src 时 contentWindow 应为 null」）。补 `__docHasBC(d)`：只有主文档（`g.__rawDoc`）与帧文档（有 `__frameWin`）才有浏览上下文，其余一律不造（`createDocument-no-browsing-context` 掉 1 条 → 修回）。
+
+### 36-3 三条踩坑
+
+1. **`window.CDATASection` 不存在时，报的是 `TypeError: invalid 'instanceof' right operand`，不是断言失败**。这条错误长得像「用例自己坏了」，实际是接口名缺位；补一个 `nodeType === 4` 的 iface 构造器就过（`node-creation-realm` 最后 1 条）。
+
+2. **`Document.prototype` 换地方是个全局性动作**，所有「复制/派生文档」的地方都要自己对齐原型。第一批改完只看抽样，看不出问题；必须跑全量逐文件对账才发现 2 条 DOWN。**原型链的位置就是隐式契约，动它必须先全量。**
+
+3. **「`contentWindow` 是不是 `null`」这套断言，前半句是「有没有子文档」，后半句才是 realm**。先看到 42 条 `cannot read property 'document' of null` 就去改 realm，会白干一轮 —— 错误消息里的 `null` 已经指明了断在哪一层。
+
+### 36-4 诚实边界：这不是真 realm
+
+**必须写明**：本轮没有做 per-realm 接口对象。所有窗口共用同一份 `g.Text` / `g.Document` / `g.Attr`，`instanceof` 只按**节点形状**判（`nodeType` / 命名空间 / localName），所以：
+
+```js
+// 真浏览器：false（inner 的 Text 与顶层 Text 不是同一个对象）
+// 我们：true
+frame.contentDocument.createTextNode('x') instanceof Text
+```
+
+`inner.Text === window.Text` 也是 `true`。因为是同一份原型图，`inner.Text.prototype === window.Text.prototype` 同样成立。
+
+realm 一族这 42 条**全部是 `assert_true`，没有一条断言「不是」**，所以形状判据能把它们全过掉。但跨 realm 的 `instanceof` 语义在我们这里是**假的**：假的是「realm 区分」这件事本身，不是这 42 条行为。
+
+要做真的，得给每个 realm 克隆整条接口原型图（`inner.Text !== window.Text`、`inner.Text.prototype !== window.Text.prototype`），并在造节点时记下创建它的 realm、收养时冻结（`n.__realm`），`hasInstance` 同时看 realm 与形状。这是一整批，不是补两个方法。
+
+### 36-5 还剩什么
+
+按 wfull38 的真实分布（601 条失败）排：
+
+- `processing-instruction-attributes.html` **200** 条（最大簇）：PI 的「伪属性」实验特性 —— `pi.getAttribute` / `setAttribute` 直接改写 data 串、每个改动发一条 `characterData` 记录、值里的 `<` 转义成 `&lt;`。是**功能**，现网零使用。
+- `Node-textContent` 40、`Element-classlist` 30（`replace` 的变更记录语义）、`form-owner-after-move` 15、`Node-removeChild` 10。
+- realm 一族剩余：`frame-post-connection-steps` 4（要 `<frame>` + frameset + 帧内脚本执行 + `win.length` 索引窗口）、`Node-appendChild-script-and-iframe` 4（要「插入后跑脚本」的执行顺序）、`cross-global-npo` 1（window 具名访问要有 separate named-properties object 挂在原型链上）、`node-realm-mixed` 1（要 `customElements.define` 与自定义元素注册表）、`attach-shadow-realm-after-adoption` / `create-element-realm-after-adoption` / `MutationObserver-cross-realm-callback-report-exception` 三个 script_err（分别是 attachShadow 内建、自定义元素、跨 realm 回调）。
+- 真 realm（per-realm 接口对象 + `__realm` 冻结），见 36-4。
