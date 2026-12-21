@@ -148,7 +148,7 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 | T17 | 外壳体验四件（可感知反馈） | ✅ 2026-12-22，`ae59dea`：地址栏下 3px 进度条（按真实经过时间推进，完成后再亮 240ms）/ `WM_MOUSEMOVE` 命中 `<a href>` 变手型 + 链接盒子铺淡蓝底 / 按下位置 170ms 淡出蓝点 / `[perf]` 抓取·解析排版·脚本 分段日志 |
 | T17-A | 首屏先出（脚本前先上屏一帧） | ✅ `page.zig` 拆成 `openShell` / `runScripts`，`host.defer_scripts` 让探针与 bench 语义不变；实测必应页「可滚高度」早于脚本阶段打印 |
 | T17-B | 4xx 错误页说人话 | 🚧 编译通过，**未真机复验**：4xx 单独出「网站拒绝了这次请求（HTTP nnn）」，不再把 650 字节错误页当正文排版；空白页给三行成因 |
-| T18 | **发布档崩溃** | ⛔ **P0 阻塞**：`-Drelease`(ReleaseSmall) 与 `-Dfast`(ReleaseFast) 都在「脚本跑完的第二次 `fun_doc_render`」崩 0xC0000005，WER 偏移 `0x69b42`（两次一致），debug 不崩。**它不解决就拿不到任何有意义的性能数字** |
+| T18 | **发布档崩溃** | ⛔ **P0 阻塞**：`-Drelease`(ReleaseSmall) 与 `-Dfast`(ReleaseFast) 都在「脚本跑完的第二次 `fun_doc_render`」崩 0xC0000005，WER 偏移 `0x69b42`（两次一致），debug 不崩。**2026-12-22 实测缩小范围**：同一份代码在 ReleaseFast 下跑 `bench` 5 页 × 10 轮**零崩溃**，说明不是「O3 把 litehtml 编坏」，而是桌面路径特有（swapchain / 窗口回调 / `script_pending` 分支）。**它不解决就拿不到任何有意义的性能数字** |
 | T19 | **parse 慢的真因归因** | ✅ 2026-12-22：必应页 104 KB / 478 元素，2.8 s 里 gumbo **7 ms**、建 DOM **24 ms**、图片 **56 ms**、**`el_link` 2.25 s**。网络已被证伪（bench 用假地址，94 次 `import_css` 全 `bad_scheme`，一次 HTTP 没发，2.2 秒照样在）。`docs/PERF-parse归因-2026-12-22.md` |
 | T19-A | `import_css` 复用接收缓冲 | ✅ `828ca33`：原来每次回调都 `std::vector<char>(512*1024)`（值初始化=整块清零），94 次 = 48 MB 无谓写；改 `thread_local` + `new char[]`。`pa: el_link` **2277 → 745 ms**，file 页 parse **2808 → 1392 ms**（debug 档） |
 | T19-B | `Caps.max_sheets = 8` 太小 | ⛔ **P0 正确性**：必应一页 94 张样式表，真机（真实 `doc_url`）只抓前 8 张、**86 张被 `too_many` 丢弃** → 排版必然失真。不是性能问题，要单独修 |
