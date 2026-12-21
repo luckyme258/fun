@@ -99,6 +99,23 @@
   g.assert_not_equals = function (actual, expected, msg) {
     if (actual === expected) fail((msg || 'assert_not_equals') + ': both ' + show(actual));
   };
+  // WPT 的 assert_class_string：比的是 Object.prototype.toString 里的类名，
+  // 所以被测对象必须自己挂 Symbol.toStringTag（ValidityState 就是这样）。
+  g.assert_class_string = function (obj, expected, msg) {
+    var s = String(Object.prototype.toString.call(obj));
+    var actual = s.replace(/^\[object\s/, '').replace(/\]$/, '');
+    if (actual !== expected) fail((msg || 'assert_class_string') + ': expected "' + expected + '" got "' + actual + '"');
+  };
+
+  // DataTransfer 的最小壳：夹具只用 items.add(file) 和 files 两件事
+  if (typeof g.DataTransfer === 'undefined') {
+    g.DataTransfer = function DataTransfer() {
+      var files = [];
+      this.files = files;
+      this.items = { add: function (f) { files.push(f); } };
+    };
+  }
+
   g.assert_array_equals = function (actual, expected, msg) {
     var a = actual && actual.length, b = expected && expected.length;
     if (a !== b) fail((msg || 'assert_array_equals') + ': length ' + a + ' vs ' + b);
@@ -360,6 +377,19 @@
     var t = makeT(name);
     __queue.push({ t: t, fn: fn, isPromise: true });
     return t;
+  };
+
+  // WPT testharness 的 on_event / off_event：注册（并在用例结束时回收）一个事件监听器。
+  // 官方实现返回监听器本身，夹具只关心「注册上、事件到了能置旗标」。
+  // 表单校验那批（html/semantics/forms/constraints 的 support/validator.js）每一条都靠它验 invalid 事件，
+  // 缺了会整批 ReferenceError: on_event is not defined —— 而这跟被测语义无关，属于 harness 缺口。
+  g.on_event = function (target, type, func, useCapture) {
+    target.addEventListener(type, func, !!useCapture);
+    return func;
+  };
+  g.off_event = function (target, type, func, useCapture) {
+    target.removeEventListener(type, func, !!useCapture);
+    return func;
   };
 
   g.add_completion_callback = function () {};

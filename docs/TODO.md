@@ -1563,3 +1563,13 @@ iframe 初始空文档 / src 加载 2 条、srcdoc 与子文档 window.name 2 �
 详见 `docs/T7-E-WPT基线.md` §27。
 
 **清单扩充（用户拍「并」）**：18 个 named-access 用例并入 `wpt_c3/c4`，全量分母 391 → **409 文件 / 4438 断言**；新基线 `wfull24` = **4039/4438 = 91.01%**，对 `wfull23` **DOWN 0**（原 391 文件逐条不变，新增 18 文件 +69）。今后全量比较一律对 `wfull24`。
+
+## Q16 · Constraint Validation API —— 完成（2026-12-21）
+
+alidity / willValidate / alidationMessage / setCustomValidity / checkValidity / 
+eportValidity
+全部落地，标志计算压在 __ctState，值的类型净化（date/month/week/time/number/range）放在 IDL 读取时做。
+表单语料 61 文件：**85/887 = 9.58% → 862/914 = 94.31%**。全量 \wfull26\ **4042/4438 = 91.08%**，对 \wfull24\ **DOWN 0**。
+剩余 52 条已归口到 §28-6 挂账（week/month range、time 反向区间、\	est_driver\ manual、option 图片折叠、Option 两套状态）。
+详见 \docs/T7-E-WPT基线.md\ §28。
+

@@ -2194,3 +2194,126 @@ files=409  tests=4438  pass=4039  fail=399  script_err=41  rate=91.01%
 对 `wfull23`（391 文件 / 4356 断言 / 3970 pass）**DOWN 0**：原有 391 个文件逐条一模一样，新增 18 个文件贡献 **+69 / 82**，与抽样数字完全一致（抽样本来就是这批文件，没有意外）。从今往后的全量比较一律以 `wfull24`（分母 4438）为基线。
 
 附：清单 416 行 → 409 个文件，差的 7 个是「性能守卫」用例，跑测器显式跳过、记 `S <file> (perf-guard)`。
+
+## §28 Q16：约束校验（Constraint Validation API）
+
+### 28-1 语料：`html/semantics/forms` 两块，先只进抽样清单
+
+本地 WPT 仍是 sparse checkout，表单校验用例在 `html/semantics/forms/` 下。本轮 `git sparse-checkout add
+html/semantics/forms/constraints html/semantics/forms/the-option-element` 把两块拉进来（只动 `C:\Windows\TEMP\wpt` 的语料副本）：
+
+| 目录 | 文件 | 说明 |
+| --- | --- | --- |
+| `html/semantics/forms/constraints` | 45 | 约束校验 API（validity / willValidate / checkValidity / range / step） |
+| `html/semantics/forms/the-option-element` | 17 | option 的 text / label / value / selected |
+| 合计（不含 `.sub.html`） | **62** | 清单落 `C:\Windows\TEMP\wpt_forms.txt` |
+
+**这 62 个文件目前只在独立的 `wpt_forms.txt` 抽样清单里，没有并入 `wpt_c1..c4.txt`**——分母动不动要单独拍，
+上一批（§27-9）是先并入再定基线，这次先分开跑，等 Q16 收口再决定。
+
+语法依赖：`support/validator.js` 是全部 constraints 用例的夹具，它把每个用例展开成
+「正常 / disabled / readonly / 两者都有」四种变体，所以**一条 testData 会被断言 2–4 次**。
+夹具对实现的要求很硬，必须在动手前写下来：
+
+- `ctl.validity` 必须在 `'validity' in ctl` 为真，且 11 个标志都能 `in`；
+- `ctl.willValidate`、`ctl.validationMessage`、`ctl.setCustomValidity` 必须存在；
+- `pre_check` 用 `in` 判存在性，所以**不能靠 getter 返回 undefined 蒙过去**；
+- `set_conditions` 通过 IDL 赋值（`ctl.maxLength = "4"`、`ctl.readOnly = true`、`ctl.checked = true`），
+  只做 `setAttribute` 的桩在这里读不回来；
+- `checkValidity` 要派 `invalid` 事件（`on_event(ctl, "invalid", ...)` 会验到）。
+
+### 28-2 基线（未改一行代码之前）
+
+`files=62 tests=887 pass=85 fail=802 script_err=21` = **9.58%**。逐簇：
+
+| 簇 | 断言 | 基线 pass |
+| --- | --- | --- |
+| `form-validation-validity-*`（patternMismatch / tooLong / tooShort / valueMissing / typeMismatch / range* / stepMismatch / valid / customError） | 约 540 | 0（全部缺 `validity`） |
+| `form-validation-willValidate`（含 `-datalist`） | 84 | 0 |
+| `form-validation-checkValidity` / `-reportValidity` / `-validate` | 252 | 73 |
+| `option-*`（text / label / value / selected / index / form / disabled） | 约 70 | 11 |
+| `tooLong-*` / `tooShort-*` 的 `-manual` 用例 | 0（需真交互，恒 skip） | — |
+
+结论一句话：**`validity` 对象整个不存在**，所以 540 条一条都拿不到；`checkValidity` 有壳但只认
+「required 且值为空」（§26-8 第 1、2 条挂账就是这么来的）。
+
+### 28-3 三条口径（全部照用例反推，不照书抄）
+
+1. **11 个「suffering from」标志与「是不是候选」无关。** `validator.js` 的 disabled / readonly 变体默认沿用
+   原期望值：控件 disabled 时 `patternMismatch` 仍要 true、`valid` 仍要 false。所以状态计算不查 barredness；
+   只有 `checkValidity()` / `reportValidity()` / `:invalid` 才看候选资格（barred 一律视为通过、不派事件）。
+   注意 `validity.*` 用 `expectedImmutable` 显式改期望的只有 valueMissing 那几条，别把这条套反。
+2. **内容属性存原样，净化发生在 IDL 读取。** `value="2000/01/01"` 的属性必须原封不动（MutationObserver 会看），
+   但 `el.value` 要按 type 净化成 `""` —— `valueMissing` 那 30 条 true 全靠这条。
+   `date` / `month` / `week` / `time` / `datetime-local` / `number` / `range` 各自一套 ISO 解析；
+   `email` / `url` 去 CR/LF 后校验；`file` 恒返回 `""`。
+3. **`tooLong` / `tooShort` 恒为 false。** 规范要求「用户真的编辑过」，而 `validator.js` 的 `set_dirty` 只是
+   `focus()` + 改一次值再改回来，浏览器不当成用户编辑。两个文件共 126 条断言**全部期望 false**，
+   只要标志存在且为 false 就全拿。这不是取巧，是把规范那条「dirty value flag 来自用户编辑」写实了。
+
+### 28-4 实现骨架（`src/js/bridge.zig`，`__ct` / `__cva` 前缀）
+
+- **状态**：`__ctState(el)` 现算一个纯对象（11 个标志），`validity` getter 返回一个**每个属性都是 getter** 的
+  外壳对象（`__CT_FLAGS` + `Object.defineProperty`），所以「改完属性再读」永远是最新值；外壳挂在
+  `ValidityState.prototype` 上，`instanceof` 也成立。
+- **候选资格**：`__ctCandidate` 判标签/type（input 的 hidden·button·reset、button 的 button·reset、
+  fieldset·output·object 一律不是候选），`__ctBarred` 再叠 `disabled` / `readonly` / `datalist` 祖先。
+  `readonly` 一律算 barred —— 用例对 `color`/`file`/`submit` 这些「readonly 不适用」的类型也期望 false。
+- **校验入口**：`__cvaCheck(root, report)`；form/fieldset 走子树收集，逐个无效控件派 `invalid`，返回 false。
+- **反射补齐**：`pattern` / `min` / `max` / `step`（字符串空串兜底）、`maxLength` / `minLength`（缺省 -1）、
+  `readOnly` / `multiple` / `checked`（布尔，走 `__boolReflect`）。
+- **`:invalid` 换源**：`__ctrlInvalid` 改成 `__ctInvalid`（= 非 barred 且非 valid）。这是本轮唯一的**回归风险点**：
+  `Element-closest`、`moveBefore-radio-groups` 这些老用例也在用 `:invalid`，必须靠全量 DOWN 0 兜住。
+
+### 28-5 结果
+
+**表单语料（61 文件，去掉会挂死的 `infinite_backtracking.tentative.html`）**
+
+| 轮次 | 改动 | pass/tests | 通过率 |
+|---|---|---|---|
+| 基线 | 未改一行 | 85/887 | 9.58% |
+| 1 | harness 补 `on_event`（旧跑测器，只验证夹具口径） | 125/887 | 14.09% |
+| 2 | 新跑测器 + Q16 主体（`__ct*` 全套 + `validity` 外壳） | 694/886 | 78.33% |
+| 3 | valueMissing-barred、valid、毫秒、pattern v、step、button type、Option IDL、toStringTag | 813/914 | 88.95% |
+| 4 | 回滚「barred⇒valid=true」、option 文本 strip+collapse、Option 构造器只认 defaultSelected、`defaultValue` | 852/914 | 93.22% |
+| 5 | barred 清 valueMissing 只对文本类、option 文本跳过 `img` 的 alt | 861/914 | 94.20% |
+| 6 | `form.checkValidity` 按表单属主收（`form.elements`），不再只走后代 | **862/914** | **94.31%** |
+
+**全量（409 文件 / 4438 断言，基线 `wfull24` = 4039）**：`wfull26` = **4042 pass / 400 fail / script_err 41，通过率 91.08%，DOWN = 0**。
+两处上涨来自 `moveBefore-optgroup`（+2）、`namespaced-attribute-mutations`（+1）；`:invalid` 换源没有打掉任何老用例。
+
+**剩下的 52 条**（都属于 §28-6 / §28-7 的挂账，不是这批的缺陷）：
+week/month 的 range 与 step 每文件 2–3 条（`__ctDateVal` 已返回 null，缺「非法 min/max 当没写」这条显式表达）、
+`time` 反向区间的 range 2 条、`test_driver` 未定义的 manual 用例 3 条、`option-text-*` 6 条（图片后代的空格折叠细节）、
+`Option` 构造器的「selectedness 与 defaultSelected 分离」3 条。
+
+### 28-6 这批仍然没做（继续挂账，别当已完成）
+
+1. `stepMismatch` / `step` 语义（含 `any`、`min` 基准偏移）——本轮恒 false。
+2. `option.selected` / `defaultSelected` 的属性与状态分离（现在还是属性反射）。
+3. `FormData` 编码、文件、`Blob`。
+4. `:has` 前导 `+` / `~`。
+5. `__xmlParse` 的 `xmlns:prefix` 与前缀元素的 `localName`。
+6. `badInput`：只在 `number`/`range` 的 value 无法解析时为 true，用户输入的坏值这条路径没有模型。
+
+### 28-7 预案：Q17 要接的下一批（本轮只写口径，不动代码）
+
+**step / stepMismatch（28 条）**。用例口径已经反推清楚：`step` 的「基准」就是各类型自己的整数原点——
+`date` = 1970-01-01（我们的 `__ctDateVal` 返回「天数」正好以它为 0）、`month` = 1970-01、`week` = 1970-W01、
+`time` = 00:00、`datetime-local` = 1970-01-01T00:00、`number` = 0。判定就是 `(值 − 基准) % step === 0`，
+`min` 存在且合法时改用它当基准。Q16 已经把每种类型压成一个整数，所以这条基本零成本。
+
+**week / month 的 range（76 条）**。`rangeOverflow-weekmonth` / `rangeUnderflow-weekmonth` 单独两个文件，
+说明浏览器对 week/month 的边界值和格式容错有额外要求：`month` 只认 `YYYY-MM`、`week` 只认 `YYYY-Www`，
+`min`/`max` 写错格式当没写（不能当 0 处理）。Q16 的 `__ctDateVal` 已按这个口径返回 `null`，
+差的只是「`min`/`max` 非法 → 忽略」这条要在 `__ctState` 里显式表达。
+
+**option 的两套状态（`selected` / `defaultSelected`，19 文件约 70 条）**。现在 `selected` 是属性反射，
+`defaultSelected` 根本不存在。要拆成：内容属性 `selected` = 默认选中；`selected`/`selectedIndex` = 当前选中态
+（可被脚本改、可被 `select` 收回），并且 `select.value` 要跟着当前选中项走而不是「第一个有 selected 属性的」。
+
+**优先级判断（按「断言/改动行」估）**：step 最高（28 条，几十行）→ option 次之（70 条，但要动 select 的取值口径，
+会碰到 `__selectValue` 这个老函数，风险中等）→ week/month range 最低（76 条，但要先把 month/week 的边界用例读全）。
+
+**不做**：`FormData` 编码与文件、`:has` 前导 `+`/`~`、`xmlns:prefix` —— 这三项在本地语料里几乎没有断言支撑
+（§26-8 复核过：`:has(` 在 391 个文件里只有 6 处引用、1 条断言），先挂账。

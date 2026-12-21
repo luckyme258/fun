@@ -1052,11 +1052,34 @@ pub const Prelude =
     \\  }
     \\  // Q14：:invalid / :valid 的最小实现。只做「required 且值为空」这一条真正的约束，
     \\  // fieldset 按浏览器实测行为聚合（子树里有无效控件，自己也 :invalid）。
+    \\  // option 的文本口径：规范是「strip and collapse ASCII whitespace」。
+    \\  // 用例直接比字符串（"child node"），所以不能把缩进和换行原样吐出去。
+    \\  function __ctOptionText(el){
+    \\    var parts = [];
+    \\    (function walk(n){
+    \\      var ch = n.children;
+    \\      if (!ch) return;
+    \\      for (var i = 0; i < ch.length; i++) {
+    \\        var c = ch[i], nt = c.nodeType;
+    \\        if (nt === 3 || nt === 4) {
+    \\          var d = c._text;
+    \\          parts.push((d === undefined || d === null) ? '' : String(d));
+    \\          continue;
+    \\        }
+    \\        if (nt !== 1) continue;
+    \\        var tg = asciiLower(c.tagName || '');
+    \\        // 图片是 replaced element，它的 alt 不算 option 的文本
+    \\        if (tg === 'img' || tg === 'script' || tg === 'style' || tg === 'template') continue;
+    \\        walk(c);
+    \\      }
+    \\    })(el);
+    \\    return parts.join('').replace(/[ \t\n\r\f]+/g, ' ').replace(/^ /, '').replace(/ $/, '');
+    \\  }
     \\  function __optValue(o){
     \\    var A = o._attrs || {};
     \\    var v = A[o.__attrKey('value')];
     \\    if (v !== undefined) return String(v);
-    \\    return String(o.textContent === undefined || o.textContent === null ? '' : o.textContent);
+    \\    return __ctOptionText(o);
     \\  }
     \\  function __selectValue(s){
     \\    var opts = [];
@@ -1090,17 +1113,8 @@ pub const Prelude =
     \\      })(el);
     \\      return found;
     \\    }
-    \\    if (t !== 'input' && t !== 'select' && t !== 'textarea') return false;
-    \\    if (__hasAttr(el, 'disabled')) return false;
-    \\    if (!__hasAttr(el, 'required')) return false;
-    \\    var v = '';
-    \\    if (t === 'select') v = __selectValue(el);
-    \\    else {
-    \\      var A = el._attrs || {};
-    \\      var raw = A[el.__attrKey('value')];
-    \\      v = raw === undefined ? '' : String(raw);
-    \\    }
-    \\    return v === '';
+    \\    // Q16：:invalid 直接问约束校验模型（barred 的控件一律不算 :invalid，也不管 customError 以外的事）
+    \\    return __ctInvalid(el);
     \\  }
     \\  // ---- ProcessingInstruction 的属性表 ----
     \\  // 新 DOM 规范（whatwg/dom#1511）把 PI 的 data 当属性串：`a="b" x="yy"`。
@@ -1978,17 +1992,8 @@ pub const Prelude =
     \\      }, 'html');
     \\    }
     \\  });
-    \\  Node.prototype.checkValidity = function(){
-    \\    var t = asciiLower(this.tagName || '');
-    \\    if (t === 'form') {
-    \\      var els = this.elements;
-    \\      if (!els) return true;
-    \\      for (var i = 0; i < els.length; i++) if (__ctrlInvalid(els[i])) return false;
-    \\      return true;
-    \\    }
-    \\    return !__ctrlInvalid(this);
-    \\  };
-    \\  Node.prototype.reportValidity = Node.prototype.checkValidity;
+    \\  Node.prototype.checkValidity = function(){ return __cvaCheck(this, false); };
+    \\  Node.prototype.reportValidity = function(){ return __cvaCheck(this, true); };
     \\  // Q14：name / value / required / disabled 的 IDL 反射。StrictMode 下 WPT 直接 el.required = true，
     \\  // 只在 setAttribute 上做事的桩读不回来，namespaced-id 那 4 条就先死在 Array.from(form.elements) 之前。
     \\  Object.defineProperty(Node.prototype, 'name', {
@@ -2012,15 +2017,13 @@ pub const Prelude =
     \\  });
     \\  Object.defineProperty(Node.prototype, 'value', {
     \\    configurable: true,
-    \\    get: function(){
-    \\      var t = asciiLower(this.tagName || '');
-    \\      if (t === 'select') return __selectValue(this);
-    \\      if (t === 'option') return __optValue(this);
-    \\      if (t === 'textarea') return this.textContent === undefined ? '' : String(this.textContent);
-    \\      var A = this._attrs || {}, v = A[this.__attrKey('value')];
-    \\      return v === undefined ? '' : String(v);
-    \\    },
-    \\    set: function(v){ this.setAttribute('value', v); }
+    \\    get: function(){ return __ctValueOf(this); },
+    \\    set: function(v){
+    \\      // Q16：内容属性存原样（规范口径：value 属性只是默认值，净化发生在 IDL 读取时）。
+    \\      // textarea 例外：它的 value 就是文本内容，写 textContent。
+    \\      if (asciiLower(this.tagName || '') === 'textarea') { this.textContent = (v === null || v === undefined) ? '' : String(v); return; }
+    \\      this.setAttribute('value', v === null ? '' : String(v));
+    \\    }
     \\  });
     \\  // Q14：FormData 的最小实现（namespaced-id 用例只要 new FormData(form).has(name)）
     \\  function __formDataPairs(form){
@@ -2053,6 +2056,435 @@ pub const Prelude =
     \\  };
     \\  g.FormData.prototype.forEach = function(cb, thisArg){ for (var i = 0; i < this._p.length; i++) cb.call(thisArg, this._p[i][1], this._p[i][0], this); };
     \\  if (g.Symbol && g.Symbol.iterator) g.FormData.prototype[g.Symbol.iterator] = g.FormData.prototype.entries;
+    \\  // ---- Q16：约束校验（ValidityState / willValidate / checkValidity / reportValidity / setCustomValidity）----
+    \\  // 三条口径按用例反推（写进文档 §28）：
+    \\  // 1) 11 个「suffering from」标志与是否候选无关：disabled / readonly 的控件照样报 patternMismatch、rangeOverflow；
+    \\  //    只有 checkValidity()/reportValidity()/:invalid 才看候选资格（barred 一律视为通过、不派 invalid）。
+    \\  // 2) 内容属性存原样，IDL 的 value 按 type 净化（日期 / 数字 / 邮件）。用例正是靠这条把 value="2000/01/01" 判成空值。
+    \\  // 3) tooLong / tooShort 恒为 false：规范要求「用户真的编辑过」，用例里 focus + 改值伪造的 dirty 不算。
+    \\  var __CT_TEXT = { text: 1, search: 1, tel: 1, url: 1, email: 1, password: 1 };
+    \\  var __CT_DATEISH = { date: 1, month: 1, week: 1, time: 1, 'datetime-local': 1, number: 1, range: 1 };
+    \\  var __CT_FLAGS = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort',
+    \\                    'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError', 'valid'];
+    \\  function __ctTrim(s){ return String(s).replace(/^[\s\uFEFF]+/, '').replace(/[\s\uFEFF]+$/, ''); }
+    \\  function __ctTag(el){ return asciiLower(el.tagName || ''); }
+    \\  function __ctType(el){ return __ctTag(el) === 'input' ? String(el.type === undefined ? 'text' : el.type).toLowerCase() : ''; }
+    \\  function __ctAttr(el, n){ var A = el._attrs; if (!A) return null; var v = A[el.__attrKey(n)]; return (v === undefined || v === null) ? null : String(v); }
+    \\  function __ctNum(s){
+    \\    if (s === null) return null;
+    \\    var t = __ctTrim(s);
+    \\    if (!/^-?(\d+(\.\d+)?|\.\d+)([eE][-+]?\d+)?$/.test(t)) return null;
+    \\    var n = Number(t);
+    \\    return isFinite(n) ? n : null;
+    \\  }
+    \\  // 日期类只认 ISO 写法；返回可比较整数（date=天，month=月序，week=周序，time=秒，datetime-local=秒）
+    \\  function __ctDateVal(ty, s){
+    \\    if (s === null || s === undefined) return null;
+    \\    var t = __ctTrim(s);
+    \\    if (t === '') return null;
+    \\    if (ty === 'number' || ty === 'range') return __ctNum(t);
+    \\    var m;
+    \\    if (ty === 'date' || ty === 'month' || ty === 'week') {
+    \\      m = /^(\d{4,})-(\d\d)(?:-(\d\d)|-W(\d\d))?$/.exec(t);
+    \\      if (!m) return null;
+    \\      var y = Number(m[1]), mo = Number(m[2]);
+    \\      if (ty === 'date') {
+    \\        if (m[3] === undefined) return null;
+    \\        var d = Number(m[3]);
+    \\        if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    \\        var ms = Date.UTC(y, mo - 1, d);
+    \\        var dt = new Date(ms);
+    \\        if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+    \\        return Math.floor(ms / 86400000);
+    \\      }
+    \\      if (ty === 'month') {
+    \\        if (m[3] !== undefined) return null;
+    \\        if (mo < 1 || mo > 12) return null;
+    \\        return y * 12 + (mo - 1);
+    \\      }
+    \\      if (m[4] === undefined) return null;
+    \\      var wk = Number(m[4]);
+    \\      if (wk < 1 || wk > 53) return null;
+    \\      return y * 53 + (wk - 1);
+    \\    }
+    \\    if (ty === 'time') {
+    \\      m = /^(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?$/.exec(t);
+    \\      if (!m) return null;
+    \\      var hh = Number(m[1]), mi = Number(m[2]);
+    \\      var ss = m[3] === undefined ? 0 : Number(m[3]);
+    \\      if (hh > 23 || mi > 59 || ss > 59) return null;
+    \\      var msPart = (m[4] === undefined) ? 0 : Number((m[4] + '00').substring(0, 3));
+    \\      return hh * 3600 + mi * 60 + ss + msPart / 1000;
+    \\    }
+    \\    m = /^(\d{4,})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?$/.exec(t);
+    \\    if (!m) return null;
+    \\    var dv = __ctDateVal('date', m[1] + '-' + m[2] + '-' + m[3]);
+    \\    if (dv === null) return null;
+    \\    var tv = __ctDateVal('time', m[4] + ':' + m[5] + (m[6] === undefined ? '' : ':' + m[6]) + (m[7] === undefined ? '' : '.' + m[7]));
+    \\    if (tv === null) return null;
+    \\    return dv * 86400 + tv;
+    \\  }
+    \\  function __ctValueOf(el){
+    \\    var t = __ctTag(el);
+    \\    if (t === 'textarea') return String(el.textContent === undefined || el.textContent === null ? '' : el.textContent);
+    \\    if (t === 'select') return __selectValue(el);
+    \\    if (t === 'option') return __optValue(el);
+    \\    if (t !== 'input') { var a0 = __ctAttr(el, 'value'); return a0 === null ? '' : a0; }
+    \\    var raw = __ctAttr(el, 'value');
+    \\    if (raw === null) raw = '';
+    \\    var ty = __ctType(el);
+    \\    if (ty === 'file') return '';
+    \\    if (__CT_DATEISH[ty]) return (raw === '' || __ctDateVal(ty, raw) === null) ? '' : __ctTrim(raw);
+    \\    if (ty === 'email' || ty === 'url') return raw.replace(/[\r\n]/g, '');
+    \\    return raw;
+    \\  }
+    \\  function __ctEmailOk(v, multi){
+    \\    var one = function(x){
+    \\      var s = __ctTrim(x);
+    \\      if (s === '' || s.indexOf(',') >= 0) return false;
+    \\      if (s.indexOf('@') <= 0) return false;
+    \\      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+    \\    };
+    \\    if (multi) {
+    \\      var parts = String(v).split(',');
+    \\      for (var i = 0; i < parts.length; i++) { if (__ctTrim(parts[i]) === '') continue; if (!one(parts[i])) return false; }
+    \\      return true;
+    \\    }
+    \\    return String(v).indexOf(',') < 0 && one(v);
+    \\  }
+    \\  function __ctUrlOk(v){
+    \\    var s = __ctTrim(v);
+    \\    if (s === '') return false;
+    \\    if (!/^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(s)) return false;
+    \\    if (/[\s]/.test(s)) return false;
+    \\    return true;
+    \\  }
+    \\  // pattern 合法性：两条都要过，任何一条不过就「整个 pattern 被忽略」（用例口径）
+    \\  // 1) pattern 单独编译必须成功 —— `a)(b` 这种拼到 `^(?:)$` 里会变合法，单编才判得出；
+    \\  // 2) v 模式里字符类内的 `(`、`)`、`{`、`}`、`|`、`/` 必须转义，u 模式却放行，只能自己查。
+    \\  function __ctPatternLegal(p){
+    \\    var s = String(p);
+    \\    try { new RegExp(s, 'u'); } catch (e) { return false; }
+    \\    var inClass = false, i = 0;
+    \\    while (i < s.length) {
+    \\      var c = s.charAt(i);
+    \\      if (c === '\\') { i += 2; continue; }
+    \\      if (c === '[' && !inClass) { inClass = true; i++; continue; }
+    \\      if (c === ']' && inClass) { inClass = false; i++; continue; }
+    \\      if (inClass && '(){}|/'.indexOf(c) >= 0) return false;
+    \\      i++;
+    \\    }
+    \\    return true;
+    \\  }
+    \\  function __ctCompile(p){
+    \\    var body = '^(?:' + String(p) + ')$';
+    \\    try { return new RegExp(body, 'u'); } catch (e1) {}
+    \\    try { return new RegExp(body, 'v'); } catch (e2) {}
+    \\    try { return new RegExp(body); } catch (e3) {}
+    \\    return null;
+    \\  }
+    \\  function __ctRadioChecked(el){
+    \\    var nm = __ctAttr(el, 'name');
+    \\    if (nm === null) return false;
+    \\    var d = el.ownerDocument || __docOfNode(el);
+    \\    if (!d || !d.getElementById) return false;
+    \\    var f = __formOwner(el);
+    \\    var all = collectBy(d, function(n){
+    \\      if (n.nodeType !== 1 || asciiLower(n.tagName || '') !== 'input') return false;
+    \\      if (String(n.type === undefined ? '' : n.type).toLowerCase() !== 'radio') return false;
+    \\      if (__ctAttr(n, 'name') !== nm) return false;
+    \\      return __formOwner(n) === f;
+    \\    });
+    \\    for (var i = 0; i < all.length; i++) if (__hasAttr(all[i], 'checked')) return true;
+    \\    return false;
+    \\  }
+    \\  // step 取值：缺省按类型（time / datetime-local 是 60 秒，其余 1），`any` 表示不校验
+    \\  function __ctStepOf(el, ty){
+    \\    var raw = __ctAttr(el, 'step');
+    \\    var dflt = (ty === 'time' || ty === 'datetime-local') ? 60 : 1;
+    \\    if (raw === null) return dflt;
+    \\    var s = __ctTrim(raw).toLowerCase();
+    \\    if (s === 'any') return null;
+    \\    var n = __ctNum(s);
+    \\    return (n === null || !(n > 0)) ? dflt : n;
+    \\  }
+    \\  function __ctState(el){
+    \\    var st = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
+    \\               rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false,
+    \\               valid: true };
+    \\    var t = __ctTag(el);
+    \\    if (el.__ctMsg) st.customError = true;
+    \\    if (t !== 'input' && t !== 'select' && t !== 'textarea') { st.valid = !st.customError; return st; }
+    \\    var ty = __ctType(el);
+    \\    var v = __ctValueOf(el);
+    \\    if (__hasAttr(el, 'required')) {
+    \\      if (t === 'input' && ty === 'checkbox') st.valueMissing = !__hasAttr(el, 'checked');
+    \\      else if (t === 'input' && ty === 'radio') st.valueMissing = !__ctRadioChecked(el);
+    \\      else if (t === 'input' && ty === 'file') st.valueMissing = !(el.files && el.files.length);
+    \\      else st.valueMissing = (v === '');
+    \\      // Q16：disabled / readonly 的文本框 valueMissing 报 false（required 只对可变控件生效）；
+    \\      // radio 组是例外——组里那个 required 的 radio 自己被 disable 时，也照报 missing。
+    \\      if (st.valueMissing && ty !== 'radio' && t !== 'select' && ty !== 'checkbox' && ty !== 'file' &&
+    \\          __ctBarred(el)) st.valueMissing = false;
+    \\    }
+    \\    if (v !== '') {
+    \\      if (ty === 'email') st.typeMismatch = !__ctEmailOk(v, __hasAttr(el, 'multiple'));
+    \\      else if (ty === 'url') st.typeMismatch = !__ctUrlOk(v);
+    \\      if (__CT_TEXT[ty]) {
+    \\        var pat = __ctAttr(el, 'pattern');
+    \\        if (pat !== null && __ctPatternLegal(pat)) {
+    \\          var re = __ctCompile(pat);
+    \\          if (re) {
+    \\            var vals = (ty === 'email' && __hasAttr(el, 'multiple')) ? String(v).split(',') : [v];
+    \\            for (var i = 0; i < vals.length; i++) {
+    \\              var one = __ctTrim(vals[i]);
+    \\              if (one === '') continue;
+    \\              if (!re.test(one)) { st.patternMismatch = true; break; }
+    \\            }
+    \\          }
+    \\        }
+    \\      }
+    \\      if (__CT_DATEISH[ty]) {
+    \\        var pv = __ctDateVal(ty, v);
+    \\        if (pv === null) {
+    \\          if (ty === 'number' || ty === 'range') st.badInput = true;
+    \\        } else {
+    \\          var mn = __ctDateVal(ty, __ctAttr(el, 'min'));
+    \\          var mx = __ctDateVal(ty, __ctAttr(el, 'max'));
+    \\          if (mn !== null && pv < mn) st.rangeUnderflow = true;
+    \\          if (mx !== null && pv > mx) st.rangeOverflow = true;
+    \\          var stp = __ctStepOf(el, ty);
+    \\          if (stp) {
+    \\            var base = (mn !== null) ? mn : 0;
+    \\            var q = (pv - base) / stp;
+    \\            if (Math.abs(q - Math.round(q)) > 1e-9) st.stepMismatch = true;
+    \\          }
+    \\        }
+    \\      }
+    \\    }
+    \\    st.valid = !(st.valueMissing || st.typeMismatch || st.patternMismatch || st.tooLong || st.tooShort ||
+    \\                 st.rangeUnderflow || st.rangeOverflow || st.stepMismatch || st.badInput || st.customError);
+    \\    return st;
+    \\  }
+    \\  function __ctCandidate(el){
+    \\    var t = __ctTag(el);
+    \\    if (t === 'input') {
+    \\      var ty = __ctType(el);
+    \\      return !(ty === 'hidden' || ty === 'button' || ty === 'reset');
+    \\    }
+    \\    if (t === 'button') {
+    \\      var braw = __ctAttr(el, 'type');
+    \\      var bt = asciiLower(braw === null ? '' : braw);
+    \\      return !(bt === 'button' || bt === 'reset');
+    \\    }
+    \\    return t === 'select' || t === 'textarea';
+    \\  }
+    \\  function __ctBarred(el){
+    \\    if (!__ctCandidate(el)) return true;
+    \\    if (__hasAttr(el, 'disabled')) return true;
+    \\    if (__hasAttr(el, 'readonly')) return true;
+    \\    var p = el.parentNode;
+    \\    while (p && p.nodeType === 1) {
+    \\      if (asciiLower(p.tagName || '') === 'datalist') return true;
+    \\      p = p.parentNode;
+    \\    }
+    \\    return false;
+    \\  }
+    \\  function __ctInvalid(el){ return !__ctBarred(el) && !__ctState(el).valid; }
+    \\  function __ctFireInvalid(el){
+    \\    try { el.dispatchEvent(new g.Event('invalid', { bubbles: false, cancelable: true })); } catch (e) {}
+    \\  }
+    \\  function __cvaCollect(root){
+    \\    var out = [];
+    \\    (function w(n){
+    \\      for (var i = 0; i < n.children.length; i++) {
+    \\        var c = n.children[i];
+    \\        if (c.nodeType !== 1) continue;
+    \\        if (__ctCandidate(c)) out.push(c);
+    \\        w(c);
+    \\      }
+    \\    })(root);
+    \\    return out;
+    \\  }
+    \\  function __cvaCheck(root, report){
+    \\    var t = __ctTag(root);
+    \\    if (t === 'form') {
+    \\      var ok = true, els = root.elements;
+    \\      if (els) for (var i = 0; i < els.length; i++) {
+    \\        if (__ctInvalid(els[i])) { ok = false; __ctFireInvalid(els[i]); }
+    \\      }
+    \\      return ok;
+    \\    }
+    \\    if (t === 'fieldset') {
+    \\      var ok2 = true, els2 = __cvaCollect(root);
+    \\      for (var j = 0; j < els2.length; j++) if (__ctInvalid(els2[j])) { ok2 = false; __ctFireInvalid(els2[j]); }
+    \\      return ok2;
+    \\    }
+    \\    if (__ctBarred(root)) return true;
+    \\    if (__ctState(root).valid) return true;
+    \\    __ctFireInvalid(root);
+    \\    return false;
+    \\  }
+    \\  g.ValidityState = function ValidityState(){};
+    \\  Object.defineProperty(Node.prototype, 'validity', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      if (!this || this.nodeType !== 1) return undefined;
+    \\      var el = this;
+    \\      if (!el.__ctVal) {
+    \\        var o = {};
+    \\        for (var i = 0; i < __CT_FLAGS.length; i++) {
+    \\          (function(f){
+    \\            Object.defineProperty(o, f, { enumerable: true, configurable: true, get: function(){ return __ctState(el)[f]; } });
+    \\          })(__CT_FLAGS[i]);
+    \\        }
+    \\        try { if (g.ValidityState && g.ValidityState.prototype) Object.setPrototypeOf(o, g.ValidityState.prototype); } catch (e) {}
+    \\        el.__ctVal = o;
+    \\      }
+    \\      return el.__ctVal;
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'willValidate', {
+    \\    configurable: true,
+    \\    get: function(){ return (this && this.nodeType === 1) ? !__ctBarred(this) : false; }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'validationMessage', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      if (!this || this.nodeType !== 1) return '';
+    \\      if (__ctBarred(this)) return '';
+    \\      return this.__ctMsg ? String(this.__ctMsg) : '';
+    \\    }
+    \\  });
+    \\  Node.prototype.setCustomValidity = function(m){ this.__ctMsg = (m === undefined || m === null) ? '' : String(m); };
+    \\  // 约束相关属性反射：pattern / min / max / step（字符串）、maxLength / minLength（数字，缺省 -1）、
+    \\  // readOnly / multiple / checked（布尔）。用例直接写 el.maxLength = "4" 这种 IDL 赋值，只认 setAttribute 会漏。
+    \\  function __strAttrGet(el, n){ var v = __ctAttr(el, n); return v === null ? '' : v; }
+    \\  function __strAttrSet(el, n, v){
+    \\    if (v === null || v === undefined) { if (el.removeAttribute) el.removeAttribute(n); return; }
+    \\    el.setAttribute(n, String(v));
+    \\  }
+    \\  function __ctLongReflect(name, attr){
+    \\    Object.defineProperty(Node.prototype, name, {
+    \\      configurable: true,
+    \\      get: function(){ var v = __ctAttr(this, attr); if (v === null) return -1; var tv = __ctTrim(v); return /^-?\d+$/.test(tv) ? Number(tv) : -1; },
+    \\      set: function(v){
+    \\        if (v === null || v === undefined || v === '') { if (this.removeAttribute) this.removeAttribute(attr); return; }
+    \\        var n = Number(v);
+    \\        if (!isFinite(n)) return;
+    \\        this.setAttribute(attr, String(Math.trunc(n)));
+    \\      }
+    \\    });
+    \\  }
+    \\  __ctLongReflect('maxLength', 'maxlength');
+    \\  __ctLongReflect('minLength', 'minlength');
+    \\  Object.defineProperty(Node.prototype, 'pattern', { configurable: true, get: function(){ return __strAttrGet(this, 'pattern'); }, set: function(v){ __strAttrSet(this, 'pattern', v); } });
+    \\  Object.defineProperty(Node.prototype, 'min', { configurable: true, get: function(){ return __strAttrGet(this, 'min'); }, set: function(v){ __strAttrSet(this, 'min', v); } });
+    \\  Object.defineProperty(Node.prototype, 'max', { configurable: true, get: function(){ return __strAttrGet(this, 'max'); }, set: function(v){ __strAttrSet(this, 'max', v); } });
+    \\  Object.defineProperty(Node.prototype, 'step', { configurable: true, get: function(){ return __strAttrGet(this, 'step'); }, set: function(v){ __strAttrSet(this, 'step', v); } });
+    \\  Object.defineProperty(Node.prototype, 'readOnly', { configurable: true, get: function(){ return __boolReflect(this, 'readonly'); }, set: function(v){ __boolReflectSet(this, 'readonly', v); } });
+    \\  Object.defineProperty(Node.prototype, 'multiple', { configurable: true, get: function(){ return __boolReflect(this, 'multiple'); }, set: function(v){ __boolReflectSet(this, 'multiple', v); } });
+    \\  Object.defineProperty(Node.prototype, 'checked', { configurable: true, get: function(){ return __boolReflect(this, 'checked'); }, set: function(v){ __boolReflectSet(this, 'checked', v); } });
+    \\  try {
+    \\    Object.defineProperty(g.ValidityState.prototype, Symbol.toStringTag, { value: 'ValidityState', configurable: true });
+    \\  } catch (e) {}
+    \\  // ---- Q16 附带：option / select 的最小 IDL（the-option-element 那 19 个文件要的就是这些）----
+    \\  function __optionsOf(sel){
+    \\    var out = [];
+    \\    (function w(n){
+    \\      for (var i = 0; i < n.children.length; i++) {
+    \\        var c = n.children[i];
+    \\        if (c.nodeType !== 1) continue;
+    \\        if (asciiLower(c.tagName || '') === 'option') out.push(c);
+    \\        w(c);
+    \\      }
+    \\    })(sel);
+    \\    return out;
+    \\  }
+    \\  function __optIndexOf(o){
+    \\    var s = o.parentNode;
+    \\    while (s && s.nodeType === 1 && asciiLower(s.tagName || '') !== 'select') s = s.parentNode;
+    \\    if (!s) return 0;
+    \\    var list = __optionsOf(s);
+    \\    for (var i = 0; i < list.length; i++) if (list[i] === o) return i;
+    \\    return 0;
+    \\  }
+    \\  Object.defineProperty(Node.prototype, 'options', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      if (asciiLower(this.tagName || '') !== 'select') return undefined;
+    \\      var self = this;
+    \\      return listProxy(function(){ return __optionsOf(self); }, 'html');
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'text', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      var t = asciiLower(this.tagName || '');
+    \\      if (t !== 'option') return undefined;
+    \\      return __ctOptionText(this);
+    \\    },
+    \\    set: function(v){
+    \\      if (asciiLower(this.tagName || '') === 'option') this.textContent = (v === null || v === undefined) ? '' : String(v);
+    \\    }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'label', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      var a = __ctAttr(this, 'label');
+    \\      if (a !== null) return a;
+    \\      return __ctOptionText(this);
+    \\    },
+    \\    set: function(v){ __strAttrSet(this, 'label', v); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'defaultSelected', {
+    \\    configurable: true,
+    \\    get: function(){ return __boolReflect(this, 'selected'); },
+    \\    set: function(v){ __boolReflectSet(this, 'selected', v); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'selected', {
+    \\    configurable: true,
+    \\    get: function(){ return __boolReflect(this, 'selected'); },
+    \\    set: function(v){ __boolReflectSet(this, 'selected', v); }
+    \\  });
+    \\  Object.defineProperty(Node.prototype, 'index', {
+    \\    configurable: true,
+    \\    get: function(){ return asciiLower(this.tagName || '') === 'option' ? __optIndexOf(this) : undefined; }
+    \\  });
+    \\  // select.add(option[, before])：动态追加选项的唯一入口（用例与真实站点都在用）
+    \\  var __nodeAdd = Node.prototype.add;
+    \\  Node.prototype.add = function(item, before){
+    \\    if (asciiLower(this.tagName || '') !== 'select') {
+    \\      if (typeof __nodeAdd === 'function') return __nodeAdd.call(this, item, before);
+    \\      return undefined;
+    \\    }
+    \\    if (before === undefined || before === null) { this.appendChild(item); return; }
+    \\    this.insertBefore(item, before);
+    \\  };
+    \\  Object.defineProperty(Node.prototype, 'defaultValue', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      var t = asciiLower(this.tagName || '');
+    \\      if (t === 'textarea') { var v = this.textContent; return (v === undefined || v === null) ? '' : String(v); }
+    \\      var a = __ctAttr(this, 'value');
+    \\      return a === null ? '' : a;
+    \\    },
+    \\    set: function(v){
+    \\      var t = asciiLower(this.tagName || '');
+    \\      if (t === 'textarea') { this.textContent = (v === null || v === undefined) ? '' : String(v); return; }
+    \\      this.setAttribute('value', v === null ? '' : String(v));
+    \\    }
+    \\  });
+    \\  g.Option = function Option(text, value, defaultSelected, selected){
+    \\    var el = doc.createElement('option');
+    \\    if (text !== undefined) el.textContent = String(text);
+    \\    if (value !== undefined) el.setAttribute('value', String(value));
+    \\    // selected 参数改的是「当前选中态」，不是 defaultSelected 的那个属性；
+    \\    // 本轮还没有两套状态（§28-6），所以只让 defaultSelected 落到属性上，避免把默认选中也一起改掉。
+    \\    if (defaultSelected) el.setAttribute('selected', '');
+    \\    return el;
+    \\  };
+    \\  g.__ctProbe = function(el){ var s = __ctState(el); return JSON.stringify({ type: __ctType(el), value: __ctValueOf(el), barred: __ctBarred(el), state: s }); };
     \\  // ---- 焦点：activeElement / :focus / :focus-within / focus()|blur() 与 focus|blur|focusin|focusout 事件 ----
     \\  function __docOfNode(n){
     \\    var p = n;
@@ -4339,13 +4771,14 @@ pub const Prelude =
     \\    get: function(){
     \\      if (this.nodeType !== 1) return undefined;
     \\      var v = this._attrs ? this._attrs['type'] : undefined;
+    \\      if (this.tagName === 'BUTTON') return v === undefined || v === null ? 'submit' : asciiLower(String(v));
     \\      if (this.tagName !== 'INPUT') return v;
     \\      if (v === undefined || v === null) return 'text';
     \\      var lv = asciiLower(v);
     \\      return __INPUT_TYPES[lv] ? lv : 'text';
     \\    },
     \\    set: function(v){
-    \\      if (this.nodeType === 1 && this.tagName === 'INPUT') this.setAttribute('type', v === null ? '' : String(v));
+    \\      if (this.nodeType === 1 && (this.tagName === 'INPUT' || this.tagName === 'BUTTON')) this.setAttribute('type', v === null ? '' : String(v));
     \\      else this.__typeOther = v;
     \\    }
     \\  });
