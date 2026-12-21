@@ -1,0 +1,25 @@
+# T7-S2 站点清单（23 站，2026-12-21 用户圈定）
+# 格式：档位<TAB>名称<TAB>入口 URL
+A	InternetArchive	https://archive.org/
+A	APNews	https://apnews.com/
+A	RedditOld	https://old.reddit.com/
+A	百度百科	https://baike.baidu.com/item/HTML
+A	搜狗百科	https://baike.sogou.com/v1001.htm
+A	360百科	https://baike.so.com/doc/1001.html
+A	新浪新闻	https://news.sina.com.cn/
+A	网易新闻	https://news.163.com/
+B	Bing	https://www.bing.com/
+B	GitHub	https://github.com/luckyme258/fun
+B	必应中国	https://cn.bing.com/
+B	腾讯新闻	https://news.qq.com/
+B	澎湃新闻	https://www.thepaper.cn/
+B	界面新闻	https://www.jiemian.com/
+B	财新网	https://www.caixin.com/
+B	36氪	https://36kr.com/
+C	CNN	https://edition.cnn.com/
+C	Google	https://www.google.com/
+D	X	https://x.com/
+D	Facebook	https://www.facebook.com/
+D	Gmail	https://mail.google.com/
+D	Notion	https://www.notion.so/
+D	DeepSeek对话	https://chat.deepseek.com/
