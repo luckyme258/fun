@@ -182,6 +182,9 @@ JSON 与 `bench.json` 同风格，落 `zig-out/bench_res.json`：
 
 ---
 
+> **基线时效（2026-12-22 补）**：§11 的数字取自 commit `3474ac2`（2026-12-20）。此后 Q20–Q24 五批 DOM 改动都只碰 `src/js/bridge.zig`，没有碰 litehtml 的样式/分配路径，但**没有复测过**——当现值用之前先重跑一次。
+> §11 末尾那条「先拆一个 style 对象到底多少字节」的**前置已完成**：见 `docs/P1-样式拆解实测.md`（`sizeof(css_properties)=4360 B`、1.9 对象/元素、样式占 43%）。
+
 ## 11　基线（2026-12-20，A4-5300 本机，ReleaseFast，960×600，6 轮取中位）
 
 命令：`zig build bench-res -Dfast -Dalloc-perf=true -Dbench-runs=6`

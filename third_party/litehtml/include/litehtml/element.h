@@ -64,6 +64,18 @@ namespace litehtml
         const css_properties& css() const;
         css_properties&       css();
 
+        // ---- T10-C / P1：样式结果共享的两个入口 ----
+        // 共享由 document::share_styles() 在样式算完之后做；重算之前必须 unshare_css() 先拆开，
+        // 否则 compute_styles 里的写回（el_text / el_image / el_input 等 9 个子类）会把共享对象改脏。
+        void unshare_css();
+        const std::shared_ptr<css_properties>& css_ptr() const
+        {
+            return m_css;
+        }
+        void set_css_ptr(const std::shared_ptr<css_properties>& p)
+        {
+            m_css = p;
+        }
         bool     in_normal_flow() const;
         bool     is_in_display_none_subtree() const
         {

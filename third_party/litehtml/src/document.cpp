@@ -1,3 +1,8 @@
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include "html.h"
 #include "document.h"
 #include "document_container.h"
@@ -334,6 +339,11 @@ namespace litehtml
             {
                 LITEHTML_PERF_SCOPE("parse: resolve_generated_quotes");
                 resolve_generated_quotes();
+            }
+
+            {
+                LITEHTML_PERF_SCOPE("parse: share_styles");
+                share_styles();
             }
 
             {
@@ -3011,15 +3021,135 @@ namespace litehtml
         return true;
     }
 
+// ---------------------------------------------------------------------------
+// T10-C / P1：样式对象两段式共享
+//
+// 口径：每个元素算完的 css_properties 是 4360 B 的定长结构（见 docs/P1-样式拆解实测.md），
+// l 页 1224 元素要占 2340 份、约 10 MB。同款元素（同标签同 class）算出来的样式字节完全相同，
+// 共享一份就能把这些重复吃掉。
+//
+// 为什么按「整份字节」判等（hash + memcmp）而不是按选择器指纹：
+// 指纹要重新推导级联（选择器命中集 + 内联 + 继承），一旦漏一项就会把不同的样式合并成一份 —— 那是错误。
+// 按字节判等只会「少合并」（字符串指针不同就合不了），永远不会「错合并」，适合第一刀。
+//
+// 为什么必须两段式：compute_styles 期间有 22 处写回（el_text 13 处 + 元素子类 9 处）。
+// 共享之后若直接重算，会改到别人正在用的那份。所以重算之前先 unshare_styles() 拆开。
+// ---------------------------------------------------------------------------
+namespace
+{
+    bool style_share_enabled()
+    {
+        static const bool on = std::getenv("FUN_STYLE_SHARE") != nullptr;
+        return on;
+    }
+
+    void walk_elements(litehtml::element* e, const std::function<void(litehtml::element*)>& fn)
+    {
+        if(!e)
+            return;
+        fn(e);
+        for(const auto& ch : e->children())
+            walk_elements(ch.get(), fn);
+    }
+
+    size_t hash_css(const void* p, size_t n)
+    {
+        // 一次读 8 字节：4360 B 的定长结构按字哈希，比逐字节快约一个数量级。
+        // 尾巴按字节补，保证同一份内存的两个副本一定得到同一个值。
+        const unsigned char* b = static_cast<const unsigned char*>(p);
+        size_t               h = 1469598103934665603ull;   // FNV-1a 64
+        size_t               i = 0;
+        for(; i + 8 <= n; i += 8)
+        {
+            uint64_t w;
+            std::memcpy(&w, b + i, 8);
+            h ^= w;
+            h *= 1099511628211ull;
+        }
+        for(; i < n; ++i)
+        {
+            h ^= b[i];
+            h *= 1099511628211ull;
+        }
+        return h;
+    }
+} // namespace
+
+void document::share_styles()
+{
+    if(!style_share_enabled() || !m_root)
+        return;
+
+    // 自证用：FUN_STYLE_TIME=1 时把这一步的耗时、扫过的元素数、去重后的份数打到 stderr
+    static const bool timing = std::getenv("FUN_STYLE_TIME") != nullptr;
+    const auto        t0     = std::chrono::steady_clock::now();
+
+    const size_t n = sizeof(css_properties);
+    std::unordered_map<size_t, std::vector<std::shared_ptr<css_properties>>> table;
+    // 同一个对象只判一次：文本节点与父节点共用一份样式，9825 个节点其实只有 2340 份对象，
+    // 按节点哈希等于把同一份 4360 B 反复算四遍。备忘录按对象地址记「它的代表是谁」。
+    std::unordered_map<const void*, std::shared_ptr<css_properties>> memo;
+    size_t                                                             visited = 0, hashed = 0, merged = 0, reused = 0;
+    walk_elements(m_root.get(), [&](element* e) {
+        ++visited;
+        auto p = e->css_ptr();
+        if(!p)
+            return;
+        const auto m = memo.find(p.get());
+        if(m != memo.end())
+        {
+            ++reused;
+            if(m->second.get() != p.get())
+            {
+                e->set_css_ptr(m->second);
+                ++merged;
+            }
+            return;
+        }
+        ++hashed;
+        const size_t h      = hash_css(p.get(), n);
+        auto&        bucket = table[h];
+        for(const auto& cand : bucket)
+        {
+            if(std::memcmp(cand.get(), p.get(), n) == 0)
+            {
+                e->set_css_ptr(cand);
+                memo[p.get()] = cand;
+                ++merged;
+                return;
+            }
+        }
+        bucket.push_back(p);
+        memo[p.get()] = p;
+    });
+
+    if(timing)
+    {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        static int   call_no = 0;
+        std::fprintf(stderr, "[share] #%d 元素=%zu 实算=%zu 复用=%zu 合并=%zu 剩余份数=%zu 扫描=%.1f KB 耗时=%.2f ms\n", ++call_no,
+                     visited, hashed, reused, merged, table.size(), hashed * n / 1024.0, ms);
+    }
+}
+
+void document::unshare_styles()
+{
+    if(!style_share_enabled() || !m_root)
+        return;
+    walk_elements(m_root.get(), [](element* e) { e->unshare_css(); });
+}
+
     bool document::media_changed()
     {
         container()->get_media_features(m_media);
         if(update_media_lists(m_media))
         {
             rebuild_selection_style();
+            unshare_styles();
             m_root->refresh_styles();
             m_root->compute_styles();
             resolve_generated_quotes();
+            share_styles();
             rebuild_render_tree();
             return true;
         }
@@ -3039,9 +3169,11 @@ namespace litehtml
             {
                 m_culture.clear();
             }
+            unshare_styles();
             m_root->refresh_styles();
             m_root->compute_styles();
             resolve_generated_quotes();
+            share_styles();
             rebuild_render_tree();
             return true;
         }

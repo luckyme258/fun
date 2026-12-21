@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <optional>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -306,7 +307,11 @@ namespace litehtml
         void                           get_fixed_boxes(position::vector& fixed_boxes);
         void                           add_fixed_box(const position& pos);
         void                           add_media_list(const media_query_list_list::ptr& list);
-        bool                           media_changed();
+        // T10-C / P1：样式对象两段式共享。share 在样式算完之后建共享，unshare 在重算之前拆开。
+// 都由 FUN_STYLE_SHARE 环境变量控制（默认关，读一次缓存在静态里）。
+void                           share_styles();
+void                           unshare_styles();
+bool                           media_changed();
         bool                           lang_changed();
         bool                           match_lang(const std::string& lang);
         std::shared_ptr<const element> get_over_element() const

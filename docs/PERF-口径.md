@@ -101,6 +101,8 @@ JSON 里 `"mode"` 字段记录实际档位，别把它看成装饰。
 
 ---
 
+> **基线时效（2026-12-22 补）**：§7 的时间基线取自 commit `3474ac2`（2026-12-20）。之后 Q20–Q24 五批只改 DOM 桥（`src/js/bridge.zig`），parse / layout / draw 三段不受影响，`script` 段（每次开页新建运行时）没有复测。要把这份表当现值，先重跑 `-Dfast -Dbench-runs=20`。
+
 ## 7　基线（2026-12-20，ReleaseFast，960×600，20 轮，commit `3474ac2`）
 
 合成夹具（`test/bench.zig` 的 `Workload`，按字节目标撑出来的块状页面），单位 ms，**中位数**：

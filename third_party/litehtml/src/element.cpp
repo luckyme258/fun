@@ -1333,6 +1333,14 @@ namespace litehtml
     void        element::refresh_styles(bool /*recursive*/) LITEHTML_EMPTY_FUNC;
     void        element::on_click() LITEHTML_EMPTY_FUNC;
     void        element::compute_styles(bool /*recursive*/) LITEHTML_EMPTY_FUNC;
+    void element::unshare_css()
+    {
+        // 只有真被共用过才拷（use_count 为 1 时零开销）
+        if(m_css && m_css.use_count() > 1)
+        {
+            m_css = std::make_shared<css_properties>(*m_css);
+        }
+    }
     const char* element::get_attr(const char* /*name*/, const char* def /*= 0*/) const LITEHTML_RETURN_FUNC(def);
     bool        element::is_white_space() const LITEHTML_RETURN_FUNC(false);
     bool        element::is_space() const LITEHTML_RETURN_FUNC(false);

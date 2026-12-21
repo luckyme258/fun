@@ -1,7 +1,7 @@
 # 待办 / 工单
 
 状态取值：`待开工` · `进行中` · `阻塞` · `待复验` · `已完成`
-最后更新：2026-12-20
+最后更新：2026-12-22
 
 ## 状态总览
 
@@ -12,7 +12,7 @@
 | T7-C | 真页面上屏 + 导航与地址栏 | P1 | 已完成（17/17） | T7-B |
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
-| T7-E | QuickJS 接入 + DOM 绑定（目标 4,504 条断言，路线见 `docs/T7-JS与DOM-资产盘点与路线.md`） | P0 | 进行中（WPT 全量清单 391 文件 **85.66%** = 4348 / **3725 过** / 623 失败，2026-12-21 四段拼合复跑（焦点落地后 `wchunks4`，见基线 §24-8）（`wfull5` 单进程挂死，见 §T7-W-HANG）；相对本轮开工基线（2868 / 1480 / 65.96%）共 **+854**；旧的 `dom/nodes` 单口径 64.62% = 2374 / 1534 过 / 840 失败，2026-12-20 复跑（比 C17 后那次多 1 条）；失败已聚类，判卷器/宿主侧约 **117 条（13.9%）**，见 `docs/T7-E-失败聚类-2026-12-20.md`；`dom/ranges` 46.59% 仍是 C13 时点未复跑；React 18.2 与 Vue 3.5 双哨兵全绿；C16 初始树同步 + C17 真页面挂 React 已完成） | T7-D |
+| T7-E | QuickJS 接入 + DOM 绑定（WPT 全量清单 407 文件） | P0 | 进行中（**7371 / 8187 = 90.04%**，逐文件 DOWN 0，2026-12-22 `wfull38`；开工基线 2868 / 1480 / 65.96%，累计 **+4503 过**。最近五批：Q20 classList+window 事件、Q21 iframe 帧源三处断点、Q22 名字与命名空间校验、Q23 XMLDocument 一家、Q24 无 src iframe 与文档工厂方法上原型。`dom/ranges` 仍是 C13 时点未复跑；React 18.2 / Vue 3.5 双哨兵全绿） | T7-D |
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；**iframe 的 `load` 派发 JS 侧已有（T7-F-A）**，缺的是 harness 侧把 iframe 文档接进来；仍缺真实定时器、超时机制） | T7-E |
 | T7-F | iframe / 子文档加载（多文档模型 + 上屏） | P1 | **T7-F-A / T7-F-B 都已完成（2026-12-20）**：DOM/事件（`contentDocument`/`contentWindow`/`load`）+ 真上屏（同一 canvas 第二份文档、画在父文档之后、裁到 iframe 盒子）；`t7e-iframe` A1–A22、`frames` B1–B9 全过，check exit=0。未做：层叠顺序、点击穿透、嵌套、网络内容来源 | T7-E |
 | T7-F-C | iframe 跨文档对账 + 点击穿透 + 嵌套 | P2 | 待开工（父改子/子改父出字对账、shell 命中接 `Frames.hitTest`、嵌套一层） | T7-F |
@@ -24,6 +24,7 @@
 | T9 | 构建优化级别：`-Doptimize` 为何被拒 | P2 | 已完成（结论：`-Drelease` = ReleaseSmall；新增 `-Dfast` = ReleaseFast，性能口径） | — |
 | T10 | 性能仪表（bench）：六段分档 + JSON + 基线 | P1 | 已完成（`zig build bench -Dfast`，口径见 `docs/PERF-口径.md`） | T7-E |
 | T10-B | 资源仪表（bench-res）：内存/分配/CPU/体积 + 样式拆解 | P0 | 已完成（`zig build bench-res -Dfast -Dalloc-perf=true`，见 `docs/PERF-资源.md`、`docs/P1-样式拆解实测.md`） | T10 |
+| T10-C | 性能验收 v1（四条线：rss/元素内存/分配/CPU 时间） | **P0**（2026-12-22 立单） | 进行中（口径见 `docs/PERF-资源.md` §2，拆解见 `docs/P1-样式拆解实测.md`；当前 l 页 34.2 MB / 234 ms / 18.78 KB 每元素 / 68 次分配每元素，四条线全部超线，优化未开工） | T10-B |
 | T11 | 下载：点链接即存（MVP）+ aria2 集成（后续） | P2 | 待开工 | T7-C |
 | T12 | 地址栏真输入（WM_CHAR 字符通路 + 剪贴板粘贴） | P0 | 已完成（`zig build t7c-page` 21/21，`check` exit=0） | T7-C |
 | T13 | 网络第一刀：WinHTTP 主文档 + 字符集解码 | P0 | 已完成（`zig build net -Dfast` 7/7；example.com 200 / 577 B / 1026 ms / utf-8） | T12 |
@@ -1686,3 +1687,59 @@ option 拆成 selectedness（可脏）+ defaultSelected（内容属性），inde
 **诚实边界**：本轮**没有**做 per-realm 接口对象 —— 所有窗口共用同一份 `g.Text` / `g.Document`，`instanceof` 只按节点形状判，`frame.contentDocument.createTextNode('x') instanceof Text` 与 `inner.Text === window.Text` 都是 `true`。realm 那 42 条全是 `assert_true`、没有断言「不是」，所以形状判据能把它们过掉，但**跨 realm 的 instanceof 语义是假的**。真 realm 要做一整批（每 realm 克隆原型图 + `n.__realm` 冻结 + hasInstance 同时看两者）。
 
 **下一批候选**：PI 伪属性（200，功能不是校验，现网零使用）、`Node-textContent`（40）、classList 变更记录（30）、`form-owner-after-move`（15）、`Node-removeChild`（10）。
+
+---
+
+## T10-C　性能验收 v1（四条线）
+
+**状态**：进行中（2026-12-22 立单）　**前置**：T10 / T10-B 两台仪表已完成
+
+### 为什么立这张单
+
+两台仪表 2026-12-20 就建好了（时间口径 `docs/PERF-口径.md`、资源口径 `docs/PERF-资源.md`），
+四条验收线也是那天定的（`rss ≤ 30 MB/页`、`alloc ≤ 2 次/元素`、`live ≤ 1.5 KB/元素`、`cpu ≤ 200 ms/页`），
+但**优化一个动作都没做**：四条线全部超线 12–73 倍。功能面的「能跑」随 T13–T16 与 T7-F 收口后，
+这一块成了唯一还欠着的验收。
+
+### 现有基线（2026-12-20，ReleaseFast，960×600，commit `3474ac2`）
+
+| 量 | l 页实测 | 验收线 | 差 |
+|---|---|---|---|
+| 存活内存 / 元素 | 18.78 KB | ≤ 1.5 KB | **12.5 倍** |
+| 分配次数 / 元素 | 68 次 | ≤ 2 次 | **34 倍** |
+| rss / 页 | 34.2 MB | ≤ 30 MB | 超线 |
+| CPU / 页 | 234 ms | ≤ 200 ms | 超线 |
+| 时间合计 | 261.1 ms（parse 111 / layout 27 / script 121） | — | — |
+
+### 拆解已完成（P1 前置）
+
+`docs/P1-样式拆解实测.md`（2026-12-20，commit `d95c2bd`）量出：
+
+- `sizeof(css_properties)` = **4360 B**、`sizeof(element)` = 192 B；
+- l 页 1224 元素 → **2340 份样式对象**（1.9 份/元素，`m_text_css` 只共享了一部分）；
+- 样式占 **9963 KB = 43%** 的存活内存（8.14 KB/元素）。
+
+### 已核实的可行性前提（2026-12-22）
+
+对 `third_party/litehtml/src` 全量核查「样式对象是否运行期写回」：
+
+- 字段级赋值 `css().xxx = …`：**0 处**；
+- 方法级写操作 `css().set_xxx(…)` / `css().line_height() = …`：**22 处**，分布是 `el_text` 13 处
+  （写的是同一父节点下所有文本子节点共享的那一份，按设计安全）＋ 各元素子类 9 处（`el_image` /
+  `el_button` / `el_input` / `el_select` / `el_svg` / `el_style` / `el_textarea` / `el_before_after` / `table`）；
+- 结论：写入**只发生在 `compute_styles` 期间**，compute 完成后是只读的。
+
+所以 A 路线（按指纹共享）可行，但**必须两段式**：每次 compute 之后重建共享，下次 compute 之前先拆共享
+（`use_count() > 1` 时拷贝一份）。直接共享、不管写回，会在 `refresh_styles`（DOM 改动触发重算）时
+把一份共享对象改脏，波及所有同款元素。
+
+### 待办
+
+1. 两段式共享的最小实现（按整份对象字节去重：hash + memcmp，保守但不会误合并），带编译开关。
+2. 接完用两台仪表各跑一次，看时间与内存**是否同向**（`PERF-资源.md` §9 明说了不许只看有利的那个）。
+3. 结构瘦身（4360 B → 1 KB 量级）要动第三方头文件，排在共享之后评估。
+
+### 不做
+
+- 不考虑字体图集（本来就是 R8 / 1 MB，无收益，P4 已作废）。
+- 不在 P1/P3 之前做多标签内存上限（阈值会被虚高的基数带偏）。
