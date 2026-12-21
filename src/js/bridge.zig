@@ -381,6 +381,7 @@ pub const Prelude =
     \\    this.children.push(n);
     \\    __rangeNodeAdded(this, this.children.length - 1);
     \\    __frameAfterInsert(n);
+    \\    __nmTreeRefresh(n);
     \\    if (g.__moNotify) g.__moNotify(this, 'childList', { added: [n], prev: this.children.length > 1 ? this.children[this.children.length - 2] : null, next: null });
     \\    if (this.__p) {
     \\      n.__p = __zf_append_child(this.__p, n.__serialize());
@@ -837,6 +838,7 @@ pub const Prelude =
     \\    // 焦点修复：普通移除让焦点丢失，同步结算（见 __dropFocusIfInside）。
     \\    // 注意 moveBefore 不走这里（原子移动保焦点），所以「重挂不该发焦点事件」的用例不受影响。
     \\    __dropFocusIfInside(n);
+    \\    __nmTreeDrop(n);
     \\    // 摘下来的节点不再留在 this.children 里，__rewrite 的 forgetTree 扫不到它，
     \\    // 它的 __p 会变成指向已释放元素的野指针（WPT moveBefore 用例就是这么崩的）。
     \\    // 规范里摘下的节点仍然活着，只是「暂无原生位置」，所以指针清 0，等重新插入时 relink 再贴。
@@ -878,6 +880,7 @@ pub const Prelude =
     \\    this.children.splice(i, 0, n);
     \\    __rangeNodeAdded(this, i);
     \\    __frameAfterInsert(n);
+    \\    __nmTreeRefresh(n);
     \\    if (g.__moNotify) g.__moNotify(this, 'childList', {
     \\      added: [n],
     \\      prev: i > 0 ? this.children[i - 1] : null,
@@ -947,7 +950,7 @@ pub const Prelude =
     \\    v = String(v);
     \\    var moOld = Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
     \\    this._attrs[k] = v;
-    \\    if (k === 'id') { __namedDrop(moOld); __namedSet(this, v); }
+    \\    if (k === 'id' || k === 'name') __nmRefresh(this);
     \\    if (g.__moNotify) g.__moNotify(this, 'attributes', { name: k, oldValue: moOld });
     \\    if (k === 'style') { this._styleStore = {}; }
     \\    if (this.__p) __zf_setattr(this.__p, k, v); else this.__syncUp();
@@ -969,7 +972,7 @@ pub const Prelude =
     \\    var moHad = Object.prototype.hasOwnProperty.call(this._attrs, k);
     \\    var moOld = moHad ? this._attrs[k] : null;
     \\    delete this._attrs[k];
-    \\    if (k === 'id') __namedDrop(moOld);
+    \\    if (k === 'id' || k === 'name') __nmRefresh(this);
     \\    if (moHad && g.__moNotify) g.__moNotify(this, 'attributes', { name: k, oldValue: moOld });
     \\    if (this._attrNodes) {
     \\      // 属性被移除后必须和元素脱钩（WPT：`Attribute loses its owner when removed`）
@@ -1560,6 +1563,7 @@ pub const Prelude =
     \\  Object.defineProperty(Node.prototype, 'innerHTML', {
     \\    get: function(){ return this.__innerHTML(); },
     \\    set: function(v){
+    \\      for (var hi = 0; hi < this.children.length; hi++) __nmTreeDrop(this.children[hi]);
     \\      this.children.length = 0;
     \\      this._text = '';
     \\      var nodes = parseHTML(this._doc || doc, v);
@@ -1716,6 +1720,8 @@ pub const Prelude =
     \\    this.children[idx] = n;
     \\    n.parentNode = this;
     \\    old.parentNode = null;
+    \\    __nmTreeDrop(old);
+    \\    __nmTreeRefresh(n);
     \\    if (g.__moNotify) g.__moNotify(this, 'childList', {
     \\      added: [n], removed: [old],
     \\      prev: idx > 0 ? this.children[idx - 1] : null,
@@ -1735,37 +1741,189 @@ pub const Prelude =
     \\    }
     \\    this.insertBefore(n, ref || null);
     \\  };
-    \\  // ---- 窗口具名属性访问：带 id 的元素挂到全局（WPT 大量直接写 window.new_parent）----
-    \\  var __namedIds = {};
-    \\  function __namedSet(el, id){
-    \\    id = String(id);
-    \\    if (!id) return;
-    \\    if (Object.prototype.hasOwnProperty.call(g, id) && __namedIds[id] !== el) return;  // 内置或已被别的元素占住，不动
-    \\    try { g[id] = el; __namedIds[id] = el; } catch (e) {}
+    \\  // ---- 窗口具名属性访问（Q15 P1+P2）----
+    \\  // 规范口径（HTML §7.2.3 supported property names）：
+    \\  //   ① 任何元素的 id；② name 属性且局部名属于 {embed, form, img, object}，
+    \\  //   以及带嵌套上下文的 {iframe, frame}。a / area / frameset / div / input /
+    \\  //   select / textarea 这类一律不认（WPT 的负例就照这个名单列的）。
+    \\  // 一条命中给元素本体，多条给「活」HTMLCollection，且 id 命中优先于 name 命中。
+    \\  // 只认 window 的关联文档：createHTMLDocument() 造的和 adoptNode 出去的都不算。
+    \\  var __NM_NAME_TAGS = { embed: 1, form: 1, img: 1, object: 1, iframe: 1, frame: 1 };
+    \\  var __nmCount = {};   // name -> 当前贡献该名字的「已连接」元素数
+    \\  var __nmDef = {};     // name -> 1：我们装的是访问器
+    \\  var __nmShadow = {};  // name -> 1：内置属性或脚本自己接管了，不再抢
+    \\  // 关联文档：WPT 模式下 g.document 是被包过一层的代理，元素 parentNode 摸到的是裸文档，
+    \\  // 拿两者做 === 永远不等 —— 必须比 __rawDoc（宿主在包之前存下的那份）。
+    \\  function __nmDoc(){ return g.__rawDoc || g.document; }
+    \\  function __nmConnected(el){
+    \\    var d = __nmDoc();
+    \\    if (!d || !el) return false;
+    \\    var n = el, guard = 0;
+    \\    while (n && guard++ < 100000) {
+    \\      if (n.nodeType === 9) return n === d;
+    \\      if (n.nodeType === 11 && n.host) { n = n.host; continue; }
+    \\      n = n.parentNode;
+    \\    }
+    \\    return false;
     \\  }
-    \\  function __namedDrop(id){
-    \\    id = String(id);
-    \\    if (!id) return;
-    \\    // 只忘掉登记，不从全局上删：页面脚本可能自己 `var n1000 = ...` 了同名变量，
-    \\    // 删全局会把它一起删掉，后面的用例直接 ReferenceError（MutationObserver 一族踩过）。
-    \\    delete __namedIds[id];
+    \\  function __nmNameOk(el){
+    \\    var ln = String(el.localName || el.tagName || '').toLowerCase();
+    \\    if (!__NM_NAME_TAGS[ln]) return false;
+    \\    // 只认 HTML 命名空间：createElementNS(null, 'img') 造的 <img> 不算（WPT 专门测这个）
+    \\    return el.namespaceURI === 'http://www.w3.org/1999/xhtml';
     \\  }
+    \\  function __nmNamesOf(el){
+    \\    var out = [];
+    \\    if (!el || el.nodeType !== 1) return out;
+    \\    var A = el._attrs || {};
+    \\    var idv = A[el.__attrKey('id')];
+    \\    if (idv !== undefined && idv !== null && idv !== '') out.push(String(idv));
+    \\    var nmv = A[el.__attrKey('name')];
+    \\    if (nmv !== undefined && nmv !== null && nmv !== '' && __nmNameOk(el)) {
+    \\      var s = String(nmv);
+    \\      if (out.indexOf(s) < 0) out.push(s);
+    \\    }
+    \\    return out;
+    \\  }
+    \\  // 具名属性挂在「窗口原型」这一层，而不是 window 自己身上：
+    \\  //   window(自有：页面的 var / 赋值) → __nmProto(具名属性) → Object.prototype
+    \\  // 这样 `var n00 = document.getElementById('n00')` 只在自己身上建一个数据属性，
+    \\  // 我们删除具名属性时不会连带把页面的变量一起删掉（MutationObserver 三个文件就是这么被删崩的：42→38、2→0、3→0）。
+    \\  var __nmProto = Object.create(Object.getPrototypeOf(g));
+    \\  try { Object.setPrototypeOf(g, __nmProto); } catch (e) {}
+    \\  var __nmGet = {};
+    \\  function __nmInstall(name){
+    \\    if (__nmDef[name] || __nmShadow[name]) return;
+    \\    // 内置属性（document / location / onload …）或页面已经定义的全局：让位
+    \\    if (name in g) { __nmShadow[name] = 1; return; }
+    \\    var gfn = function(){ return __nmLookup(name); };
+    \\    try {
+    \\      Object.defineProperty(__nmProto, name, {
+    \\        configurable: true,
+    \\        enumerable: false,
+    \\        get: gfn,
+    \\        set: function(v){
+    \\          // 赋值即自我遮蔽：脚本一旦 window.foo = x，就按普通数据属性存到 window 自己身上
+    \\          try { Object.defineProperty(g, name, { value: v, writable: true, enumerable: true, configurable: true }); } catch (e) {}
+    \\          __nmShadow[name] = 1;
+    \\        }
+    \\      });
+    \\      __nmGet[name] = gfn;
+    \\      __nmDef[name] = 1;
+    \\    } catch (e) { __nmShadow[name] = 1; }
+    \\  }
+    \\  function __nmUninstall(name){
+    \\    if (!__nmDef[name]) return;
+    \\    delete __nmDef[name];
+    \\    var gfn = __nmGet[name];
+    \\    delete __nmGet[name];
+    \\    // 只删「还是我们装的那个 getter」的属性，绝不误删别的东西
+    \\    try {
+    \\      var d = Object.getOwnPropertyDescriptor(__nmProto, name);
+    \\      if (d && d.get === gfn) delete __nmProto[name];
+    \\    } catch (e) {}
+    \\  }
+    \\  function __nmDrop(el){
+    \\    var ns = el && el.__nmNames;
+    \\    if (!ns) return;
+    \\    for (var i = 0; i < ns.length; i++) {
+    \\      var n = ns[i];
+    \\      if (!__nmCount[n]) continue;
+    \\      __nmCount[n]--;
+    \\      if (__nmCount[n] <= 0) { delete __nmCount[n]; __nmUninstall(n); }
+    \\    }
+    \\    el.__nmNames = null;
+    \\  }
+    \\  function __nmRefresh(el){
+    \\    if (!el || el.nodeType !== 1) return;
+    \\    __nmDrop(el);
+    \\    if (!__nmConnected(el)) return;
+    \\    var ns = __nmNamesOf(el);
+    \\    if (!ns.length) return;
+    \\    el.__nmNames = ns;
+    \\    for (var i = 0; i < ns.length; i++) {
+    \\      var n = ns[i];
+    \\      __nmCount[n] = (__nmCount[n] || 0) + 1;
+    \\      if (__nmCount[n] === 1) __nmInstall(n);
+    \\    }
+    \\  }
+    \\  function __nmTreeRefresh(root){
+    \\    if (!root) return;
+    \\    if (root.nodeType === 1) __nmRefresh(root);
+    \\    var ks = root.children || [];
+    \\    for (var i = 0; i < ks.length; i++) __nmTreeRefresh(ks[i]);
+    \\  }
+    \\  function __nmTreeDrop(root){
+    \\    if (!root) return;
+    \\    if (root.nodeType === 1) __nmDrop(root);
+    \\    var ks = root.children || [];
+    \\    for (var i = 0; i < ks.length; i++) __nmTreeDrop(ks[i]);
+    \\  }
+    \\  // 只把 iframe / frame 当成「可导航上下文」优先项。
+    \\  // object / embed 虽然在 name 白名单里，但按浏览器实测它们不该抢走整个集合
+    \\  // （name-attribute-elements 的 positive 组就含 <object name>，抢了就不是集合了）。
+    \\  function __nmNavigableEl(el){
+    \\    if (!el || el.nodeType !== 1) return false;
+    \\    var ln = String(el.localName || el.tagName || '').toLowerCase();
+    \\    return ln === 'iframe' || ln === 'frame';
+    \\  }
+    \\  // 先序扫一遍关联文档，树序天然成立（栈里倒着压孩子）。
+    \\  // 一次扫描同时数 id 命中、name 命中，并记下第一个「可导航上下文」——规范第一步先给它。
+    \\  function __nmScan(name){
+    \\    var all = [], ids = 0, names = 0, nav = null;
+    \\    var d = __nmDoc();
+    \\    var root = d && d.documentElement;
+    \\    if (!root) return { all: all, ids: ids, names: names, nav: nav };
+    \\    var st = [root];
+    \\    while (st.length) {
+    \\      var n = st.pop();
+    \\      if (!n || n.nodeType !== 1) continue;
+    \\      var A = n._attrs, hit = false;
+    \\      if (A) {
+    \\        if (A[n.__attrKey('id')] === name) { ids++; hit = true; }
+    \\        if (A[n.__attrKey('name')] === name && __nmNameOk(n)) {
+    \\          names++; hit = true;
+    \\          if (!nav && __nmNavigableEl(n)) nav = n;
+    \\        }
+    \\      }
+    \\      if (hit) all.push(n);
+    \\      var ks = n.children;
+    \\      if (ks) for (var i = ks.length - 1; i >= 0; i--) st.push(ks[i]);
+    \\    }
+    \\    return { all: all, ids: ids, names: names, nav: nav };
+    \\  }
+    \\  // 口径（照 named-objects / multi-match / nested-context 三个用例反推出来的）：
+    \\  //   ① 有「目标名 == name」的可导航上下文 → 直接返回它的 contentWindow（第一个，树序）；
+    \\  //   ② 命中总数 0 → undefined；③ 命中总数 1 → 元素本体；④ 其余 → 活 HTMLCollection。
+    \\  //   id 与 name 混着命中时也是同一个集合（multi-match 的 div#foo + 两个 img[name=foo] 要 3 条）。
+    \\  function __nmLookup(name){
+    \\    var r = __nmScan(name);
+    \\    if (r.nav) return r.nav.contentWindow;
+    \\    if (r.all.length === 0) return undefined;
+    \\    if (r.all.length === 1) return r.all[0];
+    \\    return listProxy(function(){ return __nmScan(name).all; }, 'html');
+    \\  }
+    \\  // 解析收尾（宿主调 g.__namedRescan(doc)）与 innerHTML 之类大改后的全量重建
     \\  function __namedRescan(root){
-    \\    var d = root || g.document;
-    \\    if (!d) return;
-    \\    var st = [d.documentElement || d], guard = 0;
+    \\    var d = root || __nmDoc();
+    \\    if (!d || !d.documentElement) return;
+    \\    var keys = [];
+    \\    for (var k0 in __nmDef) keys.push(k0);
+    \\    for (var k1 = 0; k1 < keys.length; k1++) __nmUninstall(keys[k1]);
+    \\    __nmCount = {};
+    \\    // 两趟：先把每个元素身上的旧账清掉，再重新登记。
+    \\    // 一趟做不到——__nmRefresh 开头会按 el.__nmNames 递减，而那些名字是「上一轮」的，
+    \\    // 在当前这张空账上递减会把刚加上的计数直接抹平（曾经 4 个 name=a 只数出 1 个）。
+    \\    var els = [], st = [d.documentElement], guard = 0;
     \\    while (st.length && guard < 200000) {
     \\      guard++;
     \\      var n = st.pop();
-    \\      var kids = n.children || [];
-    \\      for (var i = 0; i < kids.length; i++) {
-    \\        var c = kids[i];
-    \\        if (!c) continue;
-    \\        var A = c._attrs;
-    \\        if (A) { var nid = A[c.__attrKey('id')]; if (nid) __namedSet(c, nid); }
-    \\        st.push(c);
-    \\      }
+    \\      els.push(n);
+    \\      var ks = n.children || [];
+    \\      for (var i = 0; i < ks.length; i++) st.push(ks[i]);
     \\    }
+    \\    for (var j = 0; j < els.length; j++) els[j].__nmNames = null;
+    \\    for (var q = 0; q < els.length; q++) __nmRefresh(els[q]);
     \\  }
     \\  // ---- 表单属主：listed form element 的 form 属性（没有表单时是 null，不是 undefined）----
     \\  var __FORM_LISTED = { button:1, input:1, select:1, textarea:1, fieldset:1, output:1, object:1 };
@@ -1789,6 +1947,18 @@ pub const Prelude =
     \\    }
     \\    return null;
     \\  }
+    \\  // 调试钩子（探针用，不进任何 WPT 断言）
+    \\  g.__nmRaw = function(){
+    \\    var c = {}; for (var k in __nmCount) c[k] = __nmCount[k];
+    \\    var d = []; for (var q in __nmDef) d.push(q);
+    \\    return JSON.stringify({ count: c, def: d, shadow: __nmShadow });
+    \\  };
+    \\  g.__nmProbe = function(n){
+    \\    var r = __nmScan(String(n));
+    \\    var names = [];
+    \\    for (var i = 0; i < r.all.length; i++) names.push(String(r.all[i].localName || r.all[i].nodeName));
+    \\    return 'all=' + r.all.length + ' ids=' + r.ids + ' names=' + r.names + ' [' + names.join(',') + ']';
+    \\  };
     \\  g.__namedRescan = __namedRescan;
     \\  Object.defineProperty(Node.prototype, 'form', {
     \\    get: function(){ return __formOwner(this); },

@@ -2056,3 +2056,126 @@ files=391 tests=4356 pass=3963 fail=393 script_err=41 rate=90.98%
 2. 判定"跑完"一律看 `.done`，不看日志里有没有 SUMMARY（这回 SUMMARY 出现了上万次，进程其实早就该退，是壳在自吃）。
 
 排查用的是最笨但最快的两步：先 `Get-CimInstance` 看还有没有 `wpt_run.exe`（**0 个**，说明两个半区早跑完了），再 `Get-Content run_full2.ps1` 看它往哪写（一眼看到同名）。
+
+## §27 Q15：窗口具名属性访问（window[name]）
+
+### 27-1 这批语料原来不在本地
+
+`C:\Windows\TEMP\wpt\wpt` 是 sparse checkout，只带了 `dom/*` + `resources`；named access 的用例在
+`html/browsers/the-window-object/named-access-on-the-window-object/`。本轮 `git sparse-checkout add
+html/browsers/the-window-object html/dom/documents/dom-tree-accessors` 把两个目录拉进来（只在 TEMP 的语料副本里，
+不进仓库），清单一共 18 个文件（`.sub.html` 与 `test.html` 那两个不是独立用例，没算）。
+
+**基线**：`files=18 tests=82 pass=48 fail=34 script_err=0`（58.54%）。
+
+### 27-2 旧实现只有一条路径
+
+`bridge.zig` 里原先只有 `__namedIds`：`id` 一改就 `g[id] = el` 直接赋值。三个后果一眼可见：
+
+1. **可枚举**：`for (const k in window)` 能看见元素名（basics 的第三条断言就挂这）；
+2. **只认 id**：`name` 属性完全不参与；
+3. **后写覆盖**：多个元素同名时只剩最后一个，永远拿不到集合；
+4. 删除时只 `delete __namedIds[id]`，全局上那条数据属性**故意不删**（怕误删脚本自己定义的全局变量），所以改名/删除后旧名字仍然能摸到元素。
+
+### 27-3 新模型：注册表 + 访问器 + 三处钩子
+
+- **名字来源**：`id`（任何元素、任何命名空间）+ `name`（只认 HTML 命名空间的 `embed/form/img/object`，以及
+  `iframe/frame`）。`a`、`area`、`frameset`、`div`、`input`、`select`、`textarea` 一律不认；`createElementNS(null, 'img')`
+  这种 null 命名空间的同名元素**不算**（`id-non-html-elements` 四条就在测这个）。
+- **装法**：具名属性不挂在 `window` 自己身上，而是挂在一层「窗口原型」对象上（`__nmProto`，插在 window 与
+  `Object.prototype` 之间）：`window(自有：页面的 var / 赋值) → __nmProto(具名属性，不可枚举访问器) → Object.prototype`。
+  `set` 一旦被赋值就在 **window 自己身上**写普通数据属性（自我遮蔽），页面脚本 `window.foo = x` 照旧生效；内置属性
+  （`document`/`location`…）直接让位。**这一层是必须的**，理由见 27-8。
+- **账本**：`__nmCount[name]` 数「当前贡献该名字的**已连接**元素」，归零时 `delete window[name]`。这样改名/删除后名字会真的
+  消失（`changing` / `removing` 两组共 7 条靠这个），又不会误删脚本的全局变量。
+- **钩子**：`appendChild` / `insertBefore` 的插入尾巴、`removeChild`、`replaceChild` 的直通分支、`setAttribute` /
+  `removeAttribute` 的 `id`/`name` 分支、`innerHTML` setter（它直接 `children.length = 0`，绕过 `removeChild`）、
+  解析收尾的 `g.__namedRescan(doc)`。
+
+### 27-4 取值口径
+
+一次先序扫描同时数 id 命中与 name 命中（树序天然成立），然后：
+
+1. 有「目标名 == name」的 `iframe`/`frame` → 直接给它的 `contentWindow`（规范里可导航上下文优先；
+   `nested-context`、`named-objects` 的 `window['c']` 都靠这条）；
+2. 命中总数 0 → `undefined`；总数 1 → 元素本体；
+3. 其余 → 活 `HTMLCollection`（`listProxy` + `__coll='html'`，`instanceof HTMLCollection` 成立，`length`/索引每次现算）。
+
+**id 与 name 混着命中要合成同一个集合**：`multi-match` 是 `div#foo` + 两个 `img[name=foo]`，期望 3 条。
+`<object name>` 虽然在 name 白名单里，但**不能**当可导航上下文优先项——它是 whitelist 正例组的一员，
+抢了就把集合变成单个元素（这条踩过一次，回退成只认 `iframe/frame`）。
+
+### 27-5 结果
+
+**本批语料**（named-access 18 文件 82 断言）：**48 → 69**（+21）。
+
+**全量**：`wfull23` = `files=391 tests=4356 pass=3970 fail=386 script_err=41 rate=91.14%`，对 `wfull20`
+（3934/4350）**DOWN 0**、UP 13 个文件（+36）。`script_err` 仍 41，逐文件一致。
+
+注意：named-access 这 18 个文件**不在** `wpt_c1..c4.txt` 的 391 个清单里（它们是 `html/browsers/…`，清单只覆盖
+`dom/*` 等），所以全量那 +36 全部来自顺带修好的东西——主要是 `moveBefore-name-map` 1→3、`moveBefore-shadow-boundary-id-change`
+0→2、`moveBefore-shadow-host-id-map` 2→4、`moveBefore-disconnected-id-map` 3→4、`moveBefore-id-map` 3→4：
+这些用例就是「id 变了以后用旧名字/新名字摸元素」，正好被本批的 id 名字账本覆盖。**是否为这 18 个文件扩一份清单**
+（会改变今后全量的分母），等你拍。
+
+逐文件：
+
+| 文件 | 基线 → 现在 |
+| --- | --- |
+| `basics` | 4 → 6 |
+| `changing` | 3 → 5 |
+| `removing` | 1 → 2 |
+| `multi-match` | 0 → 1 |
+| `name-attribute-elements` | 1 → 3 |
+| `id-non-html-elements` | 27 → 30 |
+| `scoped-to-associated-document` | 3 → 6 |
+| `nested-context` | 1 → 2 |
+| `named-objects` | 2 → 5 |
+| `window-null-names` | 0 → 1 |
+| `window-named-properties` | 1 → 2 |
+| `live-collection` | 0 → 1 |
+
+剩下 13 条全部归口到别的东西，不是本批能拿的：
+
+- **P0 的 WindowProperties**（7 条）：`prototype` 四条 + `window-named-properties` 的 "Static name on the prototype"、
+  "constructor"、"duplicate property names"。要求 `Window.prototype` 与 `WindowProperties` 两级原型、`npo[name]` 是
+  **数据属性**（`getOwnPropertyDescriptor(npo,name).value` 要等于元素），并且名字在 EventTarget.prototype /
+  Object.prototype 上已存在时具名属性要让位。
+- **iframe 初始空文档**（2 条）：`live-collection` 第二条要 `iframe.contentDocument` 立刻可用；`named-objects` 的
+  `fs` 那条等 `src` 加载（timeout）。都属于 T7-F 的帧文档生命周期。
+- **srcdoc + 子文档 window.name**（2 条）：`window-named-properties` 的 Dynamic / Ghost name。
+- **Proxy 级语义**（1 条）：`strict-mode-redefine-readonly-property` 要求对不可配置属性抛错。
+- **跨 realm**（1 条）：`cross-global-npo` 需要第二个 realm 的 Window 代理（我们是单 realm 简化）。
+
+### 27-6 踩坑：全量重建不能一趟扫完
+
+`__namedRescan` 原来一趟遍历、边扫边 `__nmRefresh`。但 `__nmRefresh` 开头会按 `el.__nmNames`（**上一轮**记下的名字）
+先递减——在刚清空的账本上递减，等于把刚加上的计数又抹掉。实测症状：4 个 `name="a"` 的元素，`__nmCount['a']` 只有 **1**，
+于是清掉其中一个名字后整条名字直接消失（`window.a` 变 `undefined`）。
+
+修法：**两趟**——第一趟只把每个元素的 `__nmNames` 置空，第二趟再登记。这条是「先证伪再改」的又一个样本：探针把
+`__nmCount` 打出来（`window.__nmRaw()`），一眼看到 `a:1`，才没去怀疑 getter 本身。
+
+### 27-7 探针
+
+`window.__nmRaw()` → 账本快照；`window.__nmProbe(name)` → `all=/ids=/names=` 加命中元素名。两个都只在 `window` 上挂
+`__nm` 前缀，不参与任何断言，留着给下一批（P3/P4）用。
+
+### 27-8 踩坑：把具名属性装到 window 自己身上，删的时候会连页面变量一起删
+
+第一版是 `Object.defineProperty(window, name, ...)` 直接装。named-access 那 18 个文件全绿到 69/82，但全量对账立刻
+**DOWN 3**：`MutationObserver-attributes` 42→38、`MutationObserver-disconnect` 2→0、`MutationObserver-takeRecords` 3→0，
+报错清一色 `ReferenceError: n00 is not defined`。
+
+原因：这些用例的写法是 `var n00 = document.getElementById('n00')`——**页面里本来就是元素 id 当全局变量用的**。
+`var` 声明遇到已有的访问器属性时，QuickJS 不写自有数据属性，而是让访问器继续待在 window 上（探针实测：
+`before=accessor after=accessor`，赋值前后描述符类型不变）。于是脚本里 `n00` 每次读都是走我们的 getter；
+等它把 `n00.id` 改掉，注册表归零 → `delete window.n00` → **页面的 `var n00` 一起没了**，后面整段测试直接
+ReferenceError。
+
+修法：具名属性挪到 `__nmProto`（`Object.create(Object.getPrototypeOf(g))` + `Object.setPrototypeOf(g, __nmProto)`），
+删除只发生在原型层，且删前比对 `getOwnPropertyDescriptor(__nmProto,name).get === 当初装的那个 getter`，
+确认「还是我们装的那个」才删。`in` / `for...in` / `window.foo` 的表现不变（原型链照常走），`hasOwnProperty(window,'foo')`
+变成 false —— 这反而更接近规范（具名属性本来就在 WindowProperties 上，不在 window 自己身上）。
+
+验证：三个 MO 文件回来 **42/42、2/2、3/3**，named-access 仍是 69/82。

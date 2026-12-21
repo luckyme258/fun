@@ -1551,3 +1551,13 @@ P1（样式共享，目标 18.66 → 6 KB/元素）→ P3（arena，目标 ≤2 
 3. 维持现状，把这 2 条记为「依赖祖先重算，暂挂」，写进 DOWN 清单。
 
 **不建议**：在 JS 侧自己解析 `<style>` 做一套迷你层叠——会和 litehtml 的真值打架，属于两套真相。
+
+## Q15 窗口具名属性访问（P1+P2）—— 完成（2026-12-21）
+
+`window[name]` 重做成「注册表 + 访问器」：`id` 与 `name`（HTML 命名空间的 `embed/form/img/object` + `iframe/frame`）
+两个来源、装成不可枚举的访问器、页面赋值即自我遮蔽、名字归零时真删；取值口径是「可导航上下文优先 → 单个给元素 →
+多个给活 HTMLCollection」，id 与 name 混命中合成同一集合（树序）。
+
+named-access 语料 18 文件 82 断言：**48 → 69**（+21）。全量 `wfull23` **3970/4356 = 91.14%**（`wfull20` 3934/4350），**DOWN 0**，`script_err` 仍 41。剩余 13 条已逐条归口：WindowProperties 原型链 7 条（P0）、
+iframe 初始空文档 / src 加载 2 条、srcdoc 与子文档 window.name 2 条、Proxy 语义 1 条、跨 realm 1 条。
+详见 `docs/T7-E-WPT基线.md` §27。
