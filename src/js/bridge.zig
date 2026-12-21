@@ -408,22 +408,46 @@ pub const Prelude =
     \\  Node.prototype.remove = function(){
     \\    if (this.parentNode) this.parentNode.removeChild(this);
     \\  };
+    \\  // Q4：规范算法 —— 先定 viable 兄弟（跳参与数里的节点），再把参数整体收进一个
+    \\  // 片段（收的过程就把它们从原父节点摘掉），最后一次插回去。
+    \\  // 直接逐个 insertBefore 会把「参数本身就含 this 或它的兄弟」的用例排错序（12 条）。
+    \\  function __argHasNode(list, n){
+    \\    for (var i = 0; i < list.length; i++) {
+    \\      var a = list[i];
+    \\      if (a && typeof a === 'object' && a.nodeType !== undefined && a === n) return true;
+    \\    }
+    \\    return false;
+    \\  }
+    \\  function __convertNodes(list, ctx){
+    \\    var items = [];
+    \\    for (var i = 0; i < list.length; i++) items.push(ctx.__toNode(list[i]));
+    \\    if (items.length === 1) return items[0];
+    \\    var d = ctx._doc || doc;
+    \\    var frag = d.createDocumentFragment();
+    \\    for (var j = 0; j < items.length; j++) frag.appendChild(items[j]);
+    \\    return frag;
+    \\  }
     \\  Node.prototype.before = function(){
     \\    var p = this.parentNode; if (!p) return;
-    \\    for (var i = 0; i < arguments.length; i++) p.insertBefore(this.__toNode(arguments[i]), this);
+    \\    var prev = this.previousSibling;
+    \\    while (prev && __argHasNode(arguments, prev)) prev = prev.previousSibling;
+    \\    var node = __convertNodes(arguments, this);
+    \\    p.insertBefore(node, prev ? prev.nextSibling : p.firstChild);
     \\  };
     \\  Node.prototype.after = function(){
     \\    var p = this.parentNode; if (!p) return;
-    \\    var next = null, arr = p.children, idx = arr.indexOf(this);
-    \\    if (idx >= 0 && idx + 1 < arr.length) next = arr[idx + 1];
-    \\    for (var i = 0; i < arguments.length; i++) p.insertBefore(this.__toNode(arguments[i]), next);
+    \\    var next = this.nextSibling;
+    \\    while (next && __argHasNode(arguments, next)) next = next.nextSibling;
+    \\    var node = __convertNodes(arguments, this);
+    \\    p.insertBefore(node, next);
     \\  };
     \\  Node.prototype.replaceWith = function(){
     \\    var p = this.parentNode; if (!p) return;
-    \\    var next = null, arr = p.children, idx = arr.indexOf(this);
-    \\    if (idx >= 0 && idx + 1 < arr.length) next = arr[idx + 1];
-    \\    p.removeChild(this);
-    \\    for (var i = 0; i < arguments.length; i++) p.insertBefore(this.__toNode(arguments[i]), next);
+    \\    var next = this.nextSibling;
+    \\    while (next && __argHasNode(arguments, next)) next = next.nextSibling;
+    \\    var node = __convertNodes(arguments, this);
+    \\    if (this.parentNode === p) p.replaceChild(node, this);
+    \\    else p.insertBefore(node, next);
     \\  };
     \\  // ---- Element 结构遍历（T7-W-D 批 1）----
     \\  // children 是「子节点」数组（appendChild 不看 nodeType 就 push，文本/注释也在里面），
@@ -667,6 +691,12 @@ pub const Prelude =
     \\        if (typeof k === 'string' && k !== '' && /^[0-9]+$/.test(k)) return a[+k];
     \\        return t[k];
     \\      },
+    \\      set: function(t, k, v){
+    \\        // Q1b：索引与 length 只读 —— 严格模式赋值抛 TypeError，非严格模式静默丢弃
+    \\        if (typeof k === 'string' && (k === 'length' || /^[0-9]+$/.test(k))) return false;
+    \\        t[k] = v;
+    \\        return true;
+    \\      },
     \\      has: function(t, k){
     \\        var a = getArr();
     \\        if (k === 'length') return true;
@@ -691,18 +721,38 @@ pub const Prelude =
     \\  function liveList(root, pred, kind){
     \\    return listProxy(function(){ return collectBy(root, pred); }, kind || 'node');
     \\  }
+    \\  // Q1：标签名匹配按规范收口（HTML 文档：HTML 命名空间按 ASCII 小写比 localName；
+    \\  // 非 HTML 命名空间按 qualifiedName 精确比；XML 文档一律精确比）
+    \\  function asciiLower(s){ return String(s).replace(/[A-Z]/g, function(ch){ return ch.toLowerCase(); }); }
+    \\  function asciiSplit(s){ var a = String(s).split(/[\t\n\f\r ]+/); var r = []; for (var i = 0; i < a.length; i++) if (a[i].length) r.push(a[i]); return r; }
+    \\  function isHTMLNSNode(n){ return n.namespaceURI === 'http://www.w3.org/1999/xhtml'; }
+    \\  function docIsHTMLNode(root){
+    \\    var d = root.nodeType === 9 ? root : (root.ownerDocument || null);
+    \\    if (!d) return true;
+    \\    return d._isXML !== true;
+    \\  }
+    \\  function qualName(n){ return (n.prefix ? n.prefix + ':' : '') + String(n.localName); }
     \\  Node.prototype.getElementsByTagName = function(name){
-    \\    var nm = String(name).toLowerCase();
-    \\    return liveList(this, function(n){ return nm === '*' || n.tagName.toLowerCase() === nm; }, 'html');
+    \\    var q = String(name);
+    \\    var hd = docIsHTMLNode(this);
+    \\    return liveList(this, function(n){
+    \\      if (n.nodeType !== 1) return false;
+    \\      if (q === '*') return true;
+    \\      if (!hd) return n.tagName === q;
+    \\      if (isHTMLNSNode(n)) return qualName(n) === asciiLower(q);
+    \\      return qualName(n) === q;
+    \\    }, 'html');
     \\  };
     \\  Node.prototype.getElementsByClassName = function(name){
-    \\    var want = String(name).split(/\s+/).filter(function(x){ return x; });
-    \\    if (!want.length) return liveList(this, function(){ return false; });
+    \\    // Q1：只按 ASCII 空白切词（NBSP / OGHAM SPACE 等不算分隔符）
+    \\    var want = asciiSplit(name);
+    \\    if (!want.length) return liveList(this, function(){ return false; }, 'html');
     \\    return liveList(this, function(n){
-    \\      var cls = (n._attrs['class'] || '').split(/\s+/);
+    \\      if (n.nodeType !== 1) return false;
+    \\      var cls = asciiSplit(n._attrs['class'] || '');
     \\      for (var i = 0; i < want.length; i++) if (cls.indexOf(want[i]) < 0) return false;
     \\      return true;
-    \\    });
+    \\    }, 'html');
     \\  };
     \\  Node.prototype.getElementById = function(id){
     \\    // 规范：空字符串不是任何元素的 id（WPT：Even if there is an element with an
@@ -2902,7 +2952,11 @@ pub const Prelude =
     \\    d.documentElement = new Node('html', false, '');
     \\    d.children = [d.documentElement];
     \\    // __nsForCreate 只有 iframe 子文档会设（typeof 判存在，主文档仍按根元素推）
-    \\    d.createElement = function(t){ var n = (g.HTMLIFrameElement && String(t).toLowerCase() === 'iframe') ? g.HTMLIFrameElement() : new Node(t, false, ''); n._doc = d; n._ns = (d.__nsForCreate !== undefined) ? d.__nsForCreate : __docElemNs(d); return n; };
+    \\    d.createElement = function(t){
+    \\      var raw = String(t), ln = asciiLower(raw);
+    \\      var n = (g.HTMLIFrameElement && ln === 'iframe') ? g.HTMLIFrameElement() : new Node(ln, false, '');
+    \\      n._ln = ln;
+    \\      n._doc = d; n._ns = (d.__nsForCreate !== undefined) ? d.__nsForCreate : __docElemNs(d); return n; };
     \\    d.createElementNS = function(ns, t){
     \\      var s = String(t), parts = s.split(':');
     \\      var local = parts.length > 1 ? parts[1] : s;
@@ -3647,6 +3701,27 @@ pub const Prelude =
     \\  g.HTMLAnchorElement = Node;
     \\  g.HTMLImageElement = Node;
     \\  g.HTMLButtonElement = Node;
+    \\  // Q11：input.type 反射。getter 按已知类型表净化（不认识的回落 'text'），
+    \\  // setter 写回 type 属性 —— 否则 `el.type = 'x'` 只落实例自有属性，
+    \\  // 属性监听（WPT MutationObserver-attributes）看不到记录。
+    \\  var __INPUT_TYPES = { hidden: 1, text: 1, search: 1, tel: 1, url: 1, email: 1, password: 1,
+    \\    date: 1, month: 1, week: 1, time: 1, 'datetime-local': 1, number: 1, range: 1, color: 1,
+    \\    checkbox: 1, radio: 1, file: 1, submit: 1, image: 1, reset: 1, button: 1 };
+    \\  Object.defineProperty(Node.prototype, 'type', {
+    \\    configurable: true,
+    \\    get: function(){
+    \\      if (this.nodeType !== 1) return undefined;
+    \\      var v = this._attrs ? this._attrs['type'] : undefined;
+    \\      if (this.tagName !== 'INPUT') return v;
+    \\      if (v === undefined || v === null) return 'text';
+    \\      var lv = asciiLower(v);
+    \\      return __INPUT_TYPES[lv] ? lv : 'text';
+    \\    },
+    \\    set: function(v){
+    \\      if (this.nodeType === 1 && this.tagName === 'INPUT') this.setAttribute('type', v === null ? '' : String(v));
+    \\      else this.__typeOther = v;
+    \\    }
+    \\  });
     \\  g.HTMLInputElement = Node;
     \\  g.HTMLTextAreaElement = Node;
     \\  g.HTMLSelectElement = Node;

@@ -1646,3 +1646,76 @@ flat tree 一族（`dialog-moveBefore-shadow-root` 7 条、`form-owner-after-mov
 把 `insertAdjacent*` 的 beforebegin/afterend 改成返回 undefined。修法是锚点带唯一上下文（这里是 `get length(){` 那一行）。
 规则已写进 `AGENTS.md` §8.9：**补丁锚点必须在文件里唯一**，只靠缩进不算。
 
+## 25-12 第十五轮：`T7-W-Q0/Q1/Q1b/Q4/Q11`（2026-12-21）
+
+### 25-12-1 Q0 `T7-W-HANG` 结案（不可复现）
+
+- 单文件 `ParentNode-querySelector-All.html` 单跑 **1975/1975**（9 s），不挂；
+- 322 行前缀单进程 **315 文件 / 1845 断言**跑完（1349 过），不挂；161 行前缀同样跑完。
+- 结论：旧 398 行单进程的挂死**已不可复现**（T7-W-E/F 之后消失），`T7-W-HANG` 降级为「留观」，
+  568/561 这个分母是真的，不需要为它扣分。322/161/80 三份清单保留备用。
+
+### 25-12-2 Q1 类名/标签名匹配（一处收口）
+
+`bridge.zig` 三处：`getElementsByTagName` / `getElementsByClassName` / `createElement`。
+
+- **切词只按 ASCII 空白**（`\t \n \f \r 空格`）：之前用 JS 的 `/\s+/`，NBSP / OGHAM SPACE / EN QUAD
+  等 Unicode 空白被当分隔符 → `getElementsByClassName` 20 条全挂。`whitespace-class-names` **6/26 → 26/26**。
+- **标签名匹配按命名空间分口径**：HTML 文档里 HTML 命名空间的元素比 `qualifiedName === ASCII小写(查询)`；
+  非 HTML 命名空间的元素按 qualifiedName **精确**比；XML 文档一律精确比。
+  `localName`/`tagName` 一律用 ASCII 小写（不是 JS 的 `toLowerCase`——`aÇ` 会被折成 `aç`，两条用例专测这个）。
+- `createElement` 的 `localName` 走 ASCII 小写并显式落 `_ln`（`createElement("aÇ").localName === "aÇ"`）。
+- `getElementsByClassName` 的返回值补 `'html'` 类型（之前落到默认 `'node'`，被当成 NodeList）。
+
+抽样 7 文件：**97 条里 93 过**（改动前 84）。
+
+### 25-12-3 Q1b `HTMLCollection` 只读 `set` 陷阱（做一半，按用户决定）
+
+`listProxy` 加 `set` 陷阱：数字索引与 `length` 赋值一律返回 false —— 严格模式抛 `TypeError`、
+非严格模式静默丢弃。**故意没做**的另一半（`item`/`namedItem` 遮蔽 + `getOwnPropertyDescriptor`/`ownKeys`）
+留待后续，两个 `getElementsByTagName` 文件各剩 2 条就是它。
+
+### 25-12-4 Q4 `ChildNode.before/after/replaceWith` 改规范算法
+
+之前逐个 `insertBefore`，参数里含 `this` 或它的兄弟时排错序（12+9 条）。改成：
+先算 viable 兄弟（跳过参数字里的节点）→ 用 `__convertNodes` 把参数整体收进一个片段（收的过程就摘出原父节点）
+→ 一次 `insertBefore` 插回。`replaceWith` 按规范判 `this.parentNode === parent` 决定 `replaceChild` / `insertBefore`。
+`ChildNode-after` **33→45**、`replaceWith` **24→33**。
+
+### 25-12-5 Q11 `HTMLInputElement.type` 反射
+
+`Node.prototype.type` 加 get/set：getter 按 22 个已知类型净化（不认识回落 `text`），setter 写回 `type` 属性。
+`MutationObserver-attributes` **41→42**（`n04.type = "unknown"` 现在发得出 attributes 记录）。
+
+### 25-12-6 全量对账
+
+| 轮次 | 通过/总 | 率 | 说明 |
+|---|---|---|---|
+| `wfull9` | 3789/4350 | 87.10% | MO 批 5 之后 |
+| `wfull10` | 3830/4350 | 88.05% | Q1 之后（DOWN 0，+41） |
+| `wfull11` | 3832/4350 | 88.09% | Q1b 只读 set 之后（DOWN 0，+2） |
+| `wfull12` | **3854/4350** | **88.60%** | Q4+Q11 之后（DOWN 0，+22） |
+
+`wfull11 -> wfull12` UP 3 文件 +22：`ChildNode-after` 33→45(+12)、`ChildNode-replaceWith` 24→33(+9)、
+`MutationObserver-attributes` 41→42(+1)。块口径：842→738、333→199、509→358、2666→2559。
+
+### 25-12-7 Q2 探针（改了看数字，不靠猜）
+
+探针页 `C:\Windows\TEMP\probe_pre.html` 走同一套 harness，故意让断言失败把真数字打进 `R` 行：
+
+```
+impl=yes || doctype nt=10 canHost=false kids=0 || createDocument nt=9 kids=[1] firstChild=1 canHost=true
+|| createDoc(null,null) nt=9 kids=0 docElem=null || createHTMLDocument nt=9 kids=[1] name=#document hasBody=y
+|| div canHost=true kids=1 || text canHost=false || frag canHost=true
+```
+
+结论（Q2 的真实根因，与队列里「异常与顺序」的猜测不完全一致）：
+
+1. **`createHTMLDocument` / `createDocument(..., doctype)` 不建 doctype 节点**：`kids=[1]` 只有元素、
+   `doc.doctype` 为 null。WPT 大量用例先 `doc.childNodes` 对账 `[comment, doctype]`，第一步就 length 不符；
+   doctype 唯一性/相对顺序的校验也全部失效。
+2. **`replaceChild` 自己的 `child.parentNode !== this` 检查跑在 `ensurePreInsertionValidity` 之前** →
+   5 条「Should check … before checking …」类用例报 `threw NotFoundError expected HierarchyRequestError`。
+3. `frames` 未定义贡献 `Node-removeChild` 的 9 条，**不是 Q2 收益**，已移入不做清单。
+
+**Q2 口径修正：38 → 26~28**（去掉 9 条 `frames`，其余 3 条为 doctype 相对顺序，依赖第 1 项）。

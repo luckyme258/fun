@@ -1222,18 +1222,19 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 | # | 批次 | 预估 | 层 | 风险 | 备注 |
 |---|---|---|---|---|---|
-| Q0 | `T7-W-HANG` bisect（322/161/80 清单早备好，从没跑过） | 0（止损） | 环境 | 低 | 只跑不改；先确认 568 这个分母是真的 |
-| Q1 | 类名/标签名匹配：`getElementsByClassName` 空白分隔 20 + `getElementsByTagName` HTML 大小写不敏感 / XML 敏感 24 | 44 | 点 | 低 | 纯匹配函数，一处收口 |
-| Q2 | `Node-replaceChild` 15 / `insertBefore` 13 / `removeChild` 10 的异常与顺序 | 38 | 点 | 中 | 先探针列每条断言的期望，别一把改 |
+| Q0 | `T7-W-HANG` bisect | 0（止损） | 环境 | 低 | **已收（2026-12-21）**：单文件 1975/1975、322 前缀 315 文件、161 前缀全跑完，**挂死不可复现** → 降级「留观」，分母是真的 |
+| Q1 | 类名/标签名匹配 | 44 | 点 | 低 | **已收（`wfull10` +41，DOWN 0）**：ASCII 空白切词（20 条全消）+ 命名空间分口径比 qualifiedName + `createElement` 走 ASCII 小写；`wfull10` 3830/4350 = 88.05% |
+| Q1b | `HTMLCollection` 属性语义（`listProxy` 承重墙） | ~8 | 共享件 | 中 | **半收（`wfull11` +2）**：只读 `set` 陷阱已入（严格模式抛 TypeError）；**故意留下** `item`/`namedItem` 遮蔽 + `ownPropertyNames`（两文件各 2 条），等后续批次 |
+| Q2 | `Node-replaceChild` 15 / `insertBefore` 13 / `removeChild` 10 的异常与顺序 | **26~28**（原 38，扣 9 条 `frames`） | 点 | 中 | **探针已跑（2026-12-21），真根因三项**：① `createHTMLDocument`/`createDocument(doctype)` 不建 doctype 节点（`doc.doctype` null、`kids=[1]`），先做这个；② `replaceChild` 的 child-is-child 检查跑在 `ensurePreInsertionValidity` 之前（5 条 order 类）；③ doctype 相对顺序校验依赖 ① |
 | Q3 | `attributes` 有序 NamedNodeMap + `getAttributeNames` 顺序 + own property names（`attributes` 20 / `namednodemap` 5 / `are-nodes` 1） | 26 | 面 | 中高 | 动属性存储顺序，必须全量对账 |
-| Q4 | `ChildNode.before/after/replaceWith`（`ChildNode-after` 12） | 12 | 点 | 低 | |
+| Q4 | `ChildNode.before/after/replaceWith` | 12 | 点 | 低 | **已收（`wfull12` +21）**：改规范算法（viable 兄弟 + 参数整体收进片段 + 一次插回）；`after` 33→45、`replaceWith` 24→33 |
 | Q5 | `getSelection` 最小选区模型 6 + `createTreeWalker` 10 调用 | 16 | 点 | 低 | 两个小批合一次编译 |
 | Q6 | 命名空间属性隔离：`namespaced-attribute-mutations` 20（带命名空间的同名 `style`/事件/`slot`/`src`/`type`/`selected` 不该影响 HTML 语义） | 20 | 面 | 中 | 与 Q3 同族，Q3 收完接着做 |
 | Q7 | form 关联（`form-owner-after-move` 15） | 15 | 面 | 中 | |
 | Q8 | realm 一族：未连接 iframe 的 `contentWindow.document`（34，6 文件） | 34 | 环境 | 高 | 带开关，先抽 6 文件 |
 | Q9 | SHADOW 批 2：`<slot>` 分配 / flat tree | 7+ | 面 | 中 | 牵扯选择器与序列化 |
 | Q10 | `relevant-mutations`（`<img>` / `<picture>` / `<source>`） | 2 | 面 | 低 | 要引入 relevant mutation |
-| Q11 | `HTMLInputElement.type` 反射与净化 | 1 | 点 | 低 | 顺手 |
+| Q11 | `HTMLInputElement.type` 反射与净化 | 1 | 点 | 低 | **已收（`wfull12` +1）**：get/set + 22 个已知类型净化，MO 记录能发出来 |
 
 **不做（写死，别再来回讨论）**：Custom Elements 全族（11）；`test_driver` / `EventWatcher` / `format_value` / `trusted_request` / `frames` 等 harness 依赖（约 40）；依赖真实布局的 `offsetTop` / `offsetHeight`。
 
@@ -1241,7 +1242,8 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 | 阶段 | 通过/总 | 率 |
 |---|---|---|
-| 现在（`wfull8`） | 3786/4350 | 87.03% |
+| 现在（`wfull12`，Q0/Q1/Q1b/Q4/Q11 收完） | 3854/4350 | **88.60%** |
+| Q2–Q5 收完 | ≈ 3940 | ≈ 90.6% |
 | Q0–Q5 收完 | ≈ 3940 | ≈ 90.6% |
 | Q6–Q11 收完 | ≈ 4090 | ≈ 94.0% |
 | 再往后（跨域 / 布局族，每批 +3~+5） | ≈ 4130 | ≈ 95% |
