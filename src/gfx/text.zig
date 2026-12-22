@@ -97,6 +97,16 @@ pub const AtlasRect = struct {
     v1: f32,
 };
 
+/// D3D11_BOX（`dx.zig` 只封了用到的槽位，没有这个结构，就近声明）
+const D3D11Box = extern struct {
+    left: u32,
+    top: u32,
+    front: u32,
+    right: u32,
+    bottom: u32,
+    back: u32,
+};
+
 /// 单页 R8 图集，shelf（货架）装箱：一行放满换下一行，简单且够用
 pub const Atlas = struct {
     size: u32,
@@ -104,7 +114,12 @@ pub const Atlas = struct {
     shelf_x: u32 = 1,
     shelf_y: u32 = 1,
     shelf_h: u32 = 0,
-    dirty: bool = false,
+    /// 脏行带 [dirty_y0, dirty_y1)：宽度恒为整行，所以上传时不需要重排 src 行距，
+    /// 可以直接从 pixels 里按行偏移取指针（见 flush）。
+    /// 为什么不是整页 dirty：1024×1024 R8 = 1 MB，一帧里字形是陆续加进来的，
+    /// 原来的 `dirty: bool` 会让每次 flush 都重传整页 —— 首帧 577 个 run 就是几百 MB。
+    dirty_y0: u32 = std.math.maxInt(u32),
+    dirty_y1: u32 = 0,
     device: *dx.Device,
     texture: ?*dx.Texture2D = null,
     srv: ?*dx.ShaderResourceView = null,
@@ -157,12 +172,13 @@ pub const Atlas = struct {
             const src_off = @as(usize, yy) * src_stride;
             @memcpy(self.pixels[dst_off..][0..w], src[src_off..][0..w]);
         }
+        self.dirty_y0 = @min(self.dirty_y0, r.y);
+        self.dirty_y1 = @max(self.dirty_y1, r.y + r.h);
         const s: f32 = @floatFromInt(self.size);
         r.u0 = @as(f32, @floatFromInt(r.x)) / s;
         r.v0 = @as(f32, @floatFromInt(r.y)) / s;
         r.u1 = @as(f32, @floatFromInt(r.x + r.w)) / s;
         r.v1 = @as(f32, @floatFromInt(r.y + r.h)) / s;
-        self.dirty = true;
         return r;
     }
 
@@ -192,10 +208,23 @@ pub const Atlas = struct {
             self.srv = srv.?;
         }
 
-        if (!self.dirty) return;
-        self.dirty = false;
+        // 只传改动过的那几行：宽度 = 整行，所以 src 行距仍是 size，可以直接起点偏移，不用重排。
+        const y0 = self.dirty_y0;
+        const y1 = self.dirty_y1;
+        if (y0 >= y1) return;
+        self.dirty_y0 = std.math.maxInt(u32);
+        self.dirty_y1 = 0;
         if (self.texture) |t| {
-            ctx.vtbl.UpdateSubresource(ctx, @ptrCast(t), 0, null, self.pixels.ptr, self.size, 0);
+            var box = D3D11Box{
+                .left = 0,
+                .top = y0,
+                .front = 0,
+                .right = self.size,
+                .bottom = y1,
+                .back = 1,
+            };
+            const src = self.pixels.ptr + @as(usize, y0) * @as(usize, self.size);
+            ctx.vtbl.UpdateSubresource(ctx, @ptrCast(t), 0, @ptrCast(&box), src, self.size, 0);
         }
     }
 };
