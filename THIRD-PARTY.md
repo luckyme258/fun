@@ -27,13 +27,13 @@
 | 项 | 值 |
 | --- | --- |
 | 仓库 | <https://github.com/luckyme258/zfly>（公开） |
-| 许可证 | **AGPL-3.0**（不是 MIT——早期 README 写错过，已更正） |
+| 许可证 | **MPL-2.0**（v0.1.2 / 2026-12-22 起。历史：v0.1.0–0.1.1 是 MIT → 2026-12-21 短暂改为 AGPL-3.0-or-later → 2026-12-22 起 MPL-2.0。2026-12-23 按 `LICENSE` 与 v0.1.2 tag 实测复核，本表此前写 AGPL-3.0 是旧状态） |
 | 与本项目的关系 | **同作者**（luckyme258）。fun 的若干文件由作者本人从 zfly **移植并改写**：`src/gfx/dx.zig`（D3D11 COM 绑定）、`src/gfx/dwrite.zig`（字形三通道踩坑结论）、`src/gfx/imgdec.zig`（stb_image 内存解码 + 解码即缩放）、`src/gfx/text.zig` 与 `src/page/*` 的部分写法 |
 | 是否链接 | **不链接、不进 `third_party/`、不进构建**（`build.zig` 无外部模块依赖） |
-| 授权成立的理由 | 作者是两份代码的著作权人，有权把自己的 zfly 代码以 **GPL-3.0-or-later** 在本仓库再分发；因此 fun 整体仍按 GPL-3.0-or-later 发布，不触发 AGPL 传染 |
-| 第三方要注意 | 若**外部贡献者**想从 zfly 复制代码进 fun，不能凭本条豁免——须按 AGPL-3.0 处理（该协议含网络服务条款），或取得作者单独授权 |
+| 授权成立的理由 | 两条各自成立：① **MPL-2.0 与 GPLv3 兼容**——§3.3 允许把 MPL 代码作为 Larger Work 的一部分按 GPL 分发，义务是保留原文件的版权与许可声明（`src/gfx/*` 已保留出处注释）；② 作者是两份代码的著作权人，可自行再许可。因此 fun 整体仍按 GPL-3.0-or-later 发布 |
+| 第三方要注意 | 若**外部贡献者**想从 zfly 复制代码进 fun，按 zfly 的 **MPL-2.0** 处理即可：**文件级** copyleft，保留版权与许可声明，与 GPLv3 不冲突（不是 AGPL，没有网络服务条款） |
 
-一句话：**zfly 是 AGPL，fun 是 GPL；能这么做只因为两份代码同一个作者。**
+一句话：**zfly 是 MPL-2.0，fun 是 GPL-3.0-or-later；这两种协议本来就兼容（MPL-2.0 §3.3），加上两份代码同一个作者，授权链上没有悬空项。**
 
 ## 许可取向：为什么是 GPL-3.0-or-later
 
@@ -59,7 +59,7 @@
 
 ## 修改声明
 
-截至本文件写入时，`third_party/` 下的代码**未做任何修改**。对 litehtml 的行为影响全部发生在 `src/platform/litehtml_adapter.cpp`（我方代码）与 `build.zig` 的编译选项（如 `-Dlh-perf` 只打开上游自带的埋点宏，不改源码）。
+截至本文件写入时，`third_party/` 下的上游文件**未做任何修改**（`third_party/stb/stb_c.h` 是 translate-c 的声明根、`stb_impl.c` 是唯一 C 编译单元，都是 T16 加入的构建包装，不是上游发行文件）。对 litehtml 的行为影响全部发生在 `src/platform/litehtml_adapter.cpp`（我方代码）与 `build.zig` 的编译选项（如 `-Dlh-perf` 只打开上游自带的埋点宏，不改源码）。
 
 若将来修改 `third_party/` 内代码：BSD-3 与 Apache-2.0 都要求**保留版权声明与免责声明**，并在本文件登记改动范围。
 
@@ -68,7 +68,7 @@
 GPLv3 的义务绑定在“分发”上，不绑定在“使用”上：
 
 - 只自己编译、自己用：无任何义务。
-- 把 `fun.exe` 发给别人（哪怕免费）：**必须同时向对方提供对应源码**。当前仓库是 PRIVATE，所以此时要主动给源码包（或把仓库转为公开并注明地址），否则构成违反 GPL。
+- 把 `fun.exe` 发给别人（哪怕免费）：**必须同时向对方提供对应源码**。仓库已公开就给仓库地址 + 对应 tag / commit；未公开则随包附源码，否则构成违反 GPL。
 - 修改后分发：同样要给源码，并保留本文件与各 LICENSE。
 - 卖（商业分发）：同样合法，义务与上面完全相同 —— 收了钱也得给源码。**GPL 管的是「开源」，不是「免费」**。
 - 别人要拿 fun 去做闭源产品：不允许。这正是本项目的许可目的（见上节）。
@@ -82,3 +82,4 @@ GPLv3 的义务绑定在“分发”上，不绑定在“使用”上：
 ## 变更记录
 
 - 2026-12-20：剔除 `third_party/zig-quickjs-ng`（第三方 Zig 绑定包，从未参与构建；引擎走 `translate-c` 自绑 C API）。随之上表移除该项。
+- 2026-12-23：**逐项复核全部第三方许可并更正 zfly 的标注** —— zfly 现为 **MPL-2.0**（v0.1.2 / 2026-12-22 起），此前写 AGPL-3.0 是 12-21 的旧状态；「分发时的 GPL 义务」里“当前仓库是 PRIVATE”一句改为不依赖仓库状态的写法。复核依据：本地 `third_party/litehtml/LICENSE`（BSD-3）、`third_party/litehtml/src/gumbo/LICENSE`（Apache-2.0）、`third_party/quickjs/LICENSE`（MIT）与 `quickjs.h` 版本宏 0.18.0、`stb_image.h` 尾部 MIT / Public Domain 双选声明、`VERSION.txt`（Gumbo 0.14.1）；上游 raw LICENSE：lexbor（Apache-2.0）、Ladybird（BSD-2-Clause）、netsurf-browser 的 libdom / libcss / libhubbub / libnsgif（MIT）、SheenBidi（Apache-2.0）、plutosvg（MIT）、nanosvg / nanovg / blend2d（zlib）、z2d（MPL-2.0）。

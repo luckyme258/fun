@@ -18,7 +18,7 @@
 | **自研**（GPL-3.0-or-later） | 本仓库自己写的代码 | 胶水层（`src/js/bridge.zig` + `script.zig`）、D3D11 渲染对接（`src/gfx/*`）、网络层（`src/net/*`）、页面层（`src/page/*`）、外壳层（`src/shell/*`，从作者另一个项目 QuickShark 改造而来）、工具与探针（`tools/*`、`test/*`、`include/fun/*`） |
 | **引用**（静态链接，不改源码） | 宽松协议的纯 C / C++ 库，原样编进二进制 | [gumbo](https://github.com/google/gumbo-parser)（Apache-2.0）、[litehtml](https://github.com/litehtml/litehtml)（BSD-3）、[QuickJS-NG](https://github.com/quickjs-ng/quickjs)（MIT）、[stb_image](https://github.com/nothings/stb)（MIT / 公有领域） |
 | **系统 API**（零依赖，不打包） | Windows 自带 DLL | [Direct3D 11](https://learn.microsoft.com/windows/win32/direct3d11/dx-graphics-overviews)、[DirectWrite](https://learn.microsoft.com/windows/win32/directwrite/direct-write-portal)、[WIC](https://learn.microsoft.com/windows/win32/wic/-wic-lh)、[WinHTTP](https://learn.microsoft.com/windows/win32/winhttp/winhttp-start-page)、[Media Foundation](https://learn.microsoft.com/windows/win32/medfound/microsoft-media-foundation-sdk)、[Win32](https://learn.microsoft.com/windows/win32/) |
-| **仅参考**（不进构建、不链接、不拷代码） | 只读源码看写法 | [zfly](https://github.com/luckyme258/zfly)（**AGPL-3.0**，同作者，已公开）、[Lexbor](https://github.com/lexbor/lexbor)（Apache-2.0，参考克隆已 gitignore）、[Ladybird](https://github.com/LadybirdBrowser/ladybird)（理念参考，BSD-2-Clause） |
+| **仅参考**（不进构建、不链接、不拷代码） | 只读源码看写法 | [zfly](https://github.com/luckyme258/zfly)（**MPL-2.0**，同作者，已公开；v0.1.2 / 2026-12-22 起为 MPL-2.0，此前 v0.1.0–0.1.1 是 MIT、12-21 曾短暂 AGPL-3.0-or-later）、[Lexbor](https://github.com/lexbor/lexbor)（Apache-2.0，参考克隆已 gitignore）、[Ladybird](https://github.com/LadybirdBrowser/ladybird)（理念参考，BSD-2-Clause） |
 
 一句话记法：**`third_party/` 里的都是"引用"；`src/`、`tools/`、`test/`、`include/` 里的是"自研"；`ref/` 里的只是"参考"，连构建都不进。**
 
@@ -69,11 +69,11 @@ NetSurf 全家桶（均为 C + MIT，可按需取用，镜像见 [netsurf-browse
 
 ## D3D11 绘制参考：zfly（原 MyZig / zcat）
 
-D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考同作者的自研 GUI 框架 **zfly**：<https://github.com/luckyme258/zfly>（原项目名 MyZig，Zig 包名 `.zcat`，Zig 0.17.1，协议 **AGPL-3.0**）。
+D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考同作者的自研 GUI 框架 **zfly**：<https://github.com/luckyme258/zfly>（原项目名 MyZig，Zig 包名 `.zcat`，Zig 0.17.1，协议 **MPL-2.0**——v0.1.2 / 2026-12-22 起）。
 
 说明：本项目**不依赖** zfly 编译——`build.zig` 没有外部模块依赖，`.zig` 源码里只有注释级引用（写法来源）；参考实现见上面链接。
 
-**协议关系要说清楚**：fun 是 GPL-3.0-or-later，zfly 是 AGPL-3.0。两者只在本项目**注释与实现思路**层面有借鉴（`src/gfx/dx.zig` 等由同一作者从 zfly 移植并改写），作者本人对两份代码均有著作权，故以 GPL-3.0-or-later 分发 fun 不存在授权冲突；第三方若要从 zfly 取代码，仍须遵守 zfly 的 AGPL-3.0（含网络服务条款）。逐项记录见 [`THIRD-PARTY.md`](THIRD-PARTY.md)。
+**协议关系要说清楚**：fun 是 GPL-3.0-or-later，zfly 是 **MPL-2.0**（2026-12-22 起；本节此前写 AGPL-3.0 是 12-21 的旧状态，已按 `LICENSE` 与 v0.1.2 tag 复核更正）。两者只在本项目**注释与实现思路**层面有借鉴（`src/gfx/dx.zig` 等由同一作者从 zfly 移植并改写）。合规由两条各自成立：① **MPL-2.0 与 GPLv3 兼容** —— MPL-2.0 §3.3 允许把 MPL 代码作为 Larger Work 的一部分按 GPL 分发，义务是保留原文件的版权与许可声明（`src/gfx/*` 已保留出处注释）；② 更直接的一条：作者本人对两份代码均有著作权，可自行再许可。第三方若要从 zfly 取代码，按 zfly 的 MPL-2.0 处理即可（**文件级** copyleft，不传染整个项目，也不是 AGPL 那种网络服务条款）。逐项记录见 [`THIRD-PARTY.md`](THIRD-PARTY.md)。
 
 可直接借鉴/复用的模块：
 
@@ -94,14 +94,14 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 - **省时间**：D3D11 全套 + 文字层 + Win32 窗口/IME/剪贴板 + 图片解码这些底层活从零写要几周甚至几个月（还要调大量坑），复用后几天到一两周即可接上，精力集中到 litehtml / QuickJS 的胶水层。
 - **省体积**：系统 DLL（D3D11 / DirectWrite / WIC / WinHTTP）不打包，加上 zcat 自身 ReleaseSmall 约 677 KB，成品预计个位数 MB。
 - **省心**：经过实战验证的成熟代码（中英文图集、IME 组合串、脏区重绘等），少写少错，维护单点。
-- 注意：只拎低层模块，不搬 UI 框架；若与 zcat 的 scene 有耦合，拆接口适配即可；Zig 版本锁 0.17.1。**若要整目录取用 zfly 的代码，需按 AGPL-3.0 处理（本项目现做法是只借鉴写法、自行改写，故仍是 GPL-3.0-or-later）。**
+- 注意：只拎低层模块，不搬 UI 框架；若与 zcat 的 scene 有耦合，拆接口适配即可；Zig 版本锁 0.17.1。**若要整目录取用 zfly 的代码，需按它的 MPL-2.0 处理**（保留版权与许可声明，改动过的 MPL 文件继续以 MPL 公开；MPL-2.0 与 GPLv3 兼容，不会要求整个项目改用 MPL。本项目现做法仍是只借鉴写法、自行改写，故整体为 GPL-3.0-or-later）。
 
 ## 构建与集成要点
 
 - 纯 C 库（gumbo、QuickJS、SheenBidi、stb_image）：`zig build` 直接编译其 `.c`，或用 `zig cc` 产出静态库；C 接口一律经 `zig translate-c` 生成的绑定（或手写 `extern`）调用，再包一层 Zig 风格薄封装（参考 MyZig 封 D3D11 的方式）。
 - litehtml（C++）：用 `zig c++` 编成 `.lib` / `.a` 再链接，不翻译。
 - 跨语言内存归属明确：QuickJS 的 `JSValue` 必须走其 API 释放，不与 Zig allocator 混用。
-- 协议合规：`third_party/` 下保留各库的 `LICENSE`（gumbo 为 Apache-2.0，`third_party/litehtml/src/gumbo/LICENSE` 随库入库；litehtml BSD-3 在 `third_party/litehtml/LICENSE`），注明来源提交；修改过的第三方代码须标注“已修改”。目前入库的第三方代码：`third_party/quickjs`（MIT，原样保留）、`third_party/litehtml`（BSD-3 + 内置 gumbo，来源见 `SOURCE.txt`）；逐项清单见 `THIRD-PARTY.md`。**仓库里没有 Lexbor / libcss 的代码**，只有一个不进构建的 `ref/` 参考克隆。
+- 协议合规：`third_party/` 下保留各库的 `LICENSE`（gumbo 为 Apache-2.0，`third_party/litehtml/src/gumbo/LICENSE` 随库入库；litehtml BSD-3 在 `third_party/litehtml/LICENSE`），注明来源提交；修改过的第三方代码须标注“已修改”。目前入库的第三方代码：`third_party/quickjs`（MIT，原样保留）、`third_party/litehtml`（BSD-3 + 内置 gumbo，来源见 `SOURCE.txt`）、`third_party/stb`（stb_image 单头文件，MIT / 公有领域双选——**没有独立 `LICENSE` 文件，许可声明写在 `stb_image.h` 文件尾**，本项目取 MIT 分支）；逐项清单见 `THIRD-PARTY.md`。**仓库里没有 Lexbor / libcss 的代码**，只有一个不进构建的 `ref/` 参考克隆。
 
 ### 依赖引入方式
 
@@ -110,7 +110,7 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
   - （历史）曾 vendor `mitchellh/zig-quickjs-ng` 并为 Zig 0.17.1 打过 5 处补丁；T7-E-0 起改为 `translate-c` 自绑，该目录已于 2026-12-20 剔除（它自带一份 quickjs 源码，与固定版引擎重复）。
   - `third_party/quickjs`：[QuickJS-NG](https://github.com/quickjs-ng/quickjs) 上游 commit `c73f301` 的源码（去除 `.git`），原样保留 + 其 `LICENSE`（MIT）。
   - 项目 `build.zig` 直接把 `third_party/quickjs` 的 5 个 C 文件编成静态库 `quickjs-ng`，再用 `translate-c` 生成 `quickjs_c` 模块，供 `src/js/script.zig` 以 `@import("quickjs_c")` 调用。
-- **[zfly](https://github.com/luckyme258/zfly)（原 MyZig / zcat，AGPL-3.0）**：仅作实现参考与移植来源，**不进构建、不链库**。本项目 `build.zig` 无外部模块依赖，`zig build` 只吃仓库内源码 + `third_party/`。协议关系见上节说明。
+- **[zfly](https://github.com/luckyme258/zfly)（原 MyZig / zcat，MPL-2.0）**：仅作实现参考与移植来源，**不进构建、不链库**。本项目 `build.zig` 无外部模块依赖，`zig build` 只吃仓库内源码 + `third_party/`。协议关系见上节说明。
 
 ### 低配机器优化重点
 
