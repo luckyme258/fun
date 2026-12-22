@@ -15,7 +15,37 @@ const std = @import("std");
 const dx = @import("dx.zig");
 const dwrite = @import("dwrite.zig");
 const drawlist = @import("drawlist.zig");
-const now_ns = struct { extern "kernel32" fn QueryPerformanceCounter(c: *i64) i32; fn get() u64 { var c: i64 = 0; _ = QueryPerformanceCounter(&c); return @intCast(c); } };
+// 统一的纳秒时钟：QPC 返回的是 tick，必须除以频率才是 ns。
+// （上一轮把 tick 当 ns 报出去过，教训写在 docs/PERF-口径.md §4-J-8。）
+pub const clock = struct {
+    extern "kernel32" fn QueryPerformanceCounter(c: *i64) i32;
+    extern "kernel32" fn QueryPerformanceFrequency(f: *i64) i32;
+    var freq: u64 = 0;
+    fn freqHz() u64 {
+        if (freq != 0) return freq;
+        var f: i64 = 0;
+        _ = QueryPerformanceFrequency(&f);
+        freq = if (f > 0) @intCast(f) else 1;
+        return freq;
+    }
+    fn tick() u64 {
+        var c: i64 = 0;
+        _ = QueryPerformanceCounter(&c);
+        return @intCast(c);
+    }
+};
+
+pub fn qpcNs() u64 {
+    return clock.tick() *% 1_000_000_000 / clock.freqHz();
+}
+
+fn tickRaw() u64 {
+    return clock.tick();
+}
+
+fn ticksToNs(d: u64) u64 {
+    return d *% 1_000_000_000 / clock.freqHz();
+}
 
 // ---- GDI（只用字形轮廓，不建窗口）---------------------------------------
 const HDC = *anyopaque;
@@ -291,6 +321,93 @@ pub var g_ras_n: usize = 0;
 pub var g_ras_repeat: usize = 0;
 pub var g_ras_full: usize = 0;
 pub var adv_hit: u64 = 0; // advs 命中（P0-A）
+// ---- measure 四层分层（FUN_STATS=1 才记；单位 ns，qpcNs 已除频率）----
+pub var m_ns_decode: u64 = 0;
+pub var m_ns_hit: u64 = 0;
+pub var m_ns_miss: u64 = 0;
+pub var m_ns_extent: u64 = 0;
+pub var m_ns_other: u64 = 0;
+var g_stats: ?bool = null;
+pub fn statsOn() bool {
+    if (g_stats) |v| return v;
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("FUN_STATS");
+    var buf: [8]u16 = undefined;
+    const n = GetEnvironmentVariableW(name, &buf, buf.len);
+    const on = n > 0 and buf[0] != 0x30;
+    g_stats = on;
+    return on;
+}
+
+// ---- advance 分布：CJK 全角是否等宽，决定能不能按等价类归约 ----
+var adv_vals: [64]f32 = undefined;
+var adv_cnts: [64]u32 = undefined;
+var adv_nv: usize = 0;
+fn advHisto(w: f32) void {
+    var i: usize = 0;
+    while (i < adv_nv) : (i += 1) {
+        const d = adv_vals[i] - w;
+        if (d < 0.01 and d > -0.01) {
+            adv_cnts[i] += 1;
+            return;
+        }
+    }
+    if (adv_nv < adv_vals.len) {
+        adv_vals[adv_nv] = w;
+        adv_cnts[adv_nv] = 1;
+        adv_nv += 1;
+    }
+}
+
+pub fn printAdvDist() void {
+    // fix5：adv_nv==0（首帧还没量过任何字）时下面的 idx[] 还没初始化，
+    // idx[0] 是栈上垃圾 → adv_vals[垃圾] 越界读 → ReleaseFast 静默崩。必须先挡。
+    if (adv_nv == 0) {
+        std.debug.print("[adv] cps=0 distinct_adv=0 top=n/a covers 0/0=0.00%\n", .{});
+        return;
+    }
+    // 按占比排序：决定「CJK 全角等宽」这条归约能不能成立
+    var idx: [64]usize = undefined;
+    var m: usize = 0;
+    while (m < adv_nv) : (m += 1) idx[m] = m;
+    var a: usize = 1;
+    while (a < adv_nv) : (a += 1) {
+        const k = idx[a];
+        var b = a;
+        while (b > 0 and adv_cnts[idx[b - 1]] < adv_cnts[k]) : (b -= 1) idx[b] = idx[b - 1];
+        idx[b] = k;
+    }
+    var total: u32 = 0;
+    for (adv_cnts[0..adv_nv]) |c| total += c;
+    const top_pct: f64 = if (total == 0 or adv_nv == 0) 0 else @as(f64, @floatFromInt(adv_cnts[idx[0]])) * 100.0 / @as(f64, @floatFromInt(total));
+    std.debug.print("[adv] cps={d} distinct_adv={d} top={d:.2}px covers {d}/{d}={d:.2}%", .{ total, adv_nv, adv_vals[idx[0]], adv_cnts[idx[0]], total, top_pct });
+    var k: usize = 0;
+    while (k < adv_nv and k < 10) : (k += 1) {
+        const pct: f64 = if (total == 0) 0 else @as(f64, @floatFromInt(adv_cnts[idx[k]])) * 100.0 / @as(f64, @floatFromInt(total));
+        std.debug.print(" | {d:.2}px x{d} {d:.2}%", .{ adv_vals[idx[k]], adv_cnts[idx[k]], pct });
+    }
+    std.debug.print("\n", .{});
+    // T24-P0-A2 自证：bulk 填了多少、失败多少、前 5 个失败码点
+    std.debug.print("[adv] bulk n={d} fail={d} calls={d}", .{ g_bulk_n, g_bulk_fail, g_bulk_calls });
+    var fi: usize = 0;
+    while (fi < g_bulk_fail_cnt) : (fi += 1) {
+        std.debug.print(" fail_cp=U+{X}", .{g_bulk_fails[fi]});
+    }
+    std.debug.print("\n", .{});
+}
+
+pub fn printMeasureSplit(host_ns: u64, host_calls: u64) void {
+    // T24-P1-2：窗口 = measure() 自己。known/prewarm 是它的子项，other 是同一窗口内的残差。
+    // host 那份（cbTextWidth 外层）单独打出来对账：host < all 说明有 measure 不经宿主回调。
+    const known = m_ns_decode + m_ns_hit + m_ns_miss;
+    const seg = known + m_ns_prewarm;
+    const other: u64 = if (m_ns_all > seg) m_ns_all - seg else 0;
+    const sum = seg + other;
+    std.debug.print("[m] decode={d} adv_hit={d} adv_miss={d} of_which_extent={d} prewarm={d} other={d} known={d} sum={d} all={d} host={d} gap={d:.2}% calls={d}/{d}\n", .{
+        m_ns_decode, m_ns_hit, m_ns_miss, m_ns_extent, m_ns_prewarm, other, known, sum, m_ns_all, host_ns,
+        if (m_ns_all == 0) 0.0 else (@as(f64, @floatFromInt(sum)) - @as(f64, @floatFromInt(m_ns_all))) * 100.0 / @as(f64, @floatFromInt(m_ns_all)),
+        m_calls, host_calls,
+    });
+}
 pub var adv_miss: u64 = 0; // advs 未命中（P0-A）
 pub var adv_fb: u64 = 0; // 走回退链（GetTextExtentPoint32W）的次数
 var g_seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
@@ -319,6 +436,49 @@ pub fn printRasterStats() void {
 var g_assert_measure: u8 = 0;
 extern "kernel32" fn GetEnvironmentVariableW(lpName: [*:0]const u16, lpBuffer: [*]u16, nSize: u32) u32;
 
+// ---- T24-P0-A2：bulk advance 预热 ----
+extern "gdi32" fn GetTextExtentExPointW(dc: HDC, s: [*]const u16, n: i32, max_extent: i32, fit: ?*i32, dx: ?[*]i32, sz: *GdiSize) i32;
+var g_pre_src: ?[]const u8 = null;
+var g_pre_gen: u32 = 0;
+pub var m_ns_prewarm: u64 = 0;
+/// measure() 自己的外层窗口（所有分段都是它的子项），以及调用次数
+pub var m_ns_all: u64 = 0;
+pub var m_calls: u64 = 0;
+var g_bulk_n: u64 = 0;
+var g_bulk_fail: u64 = 0;
+var g_bulk_calls: u64 = 0;
+var g_bulk_fails: [5]u32 = .{ 0, 0, 0, 0, 0 };
+var g_bulk_fail_cnt: usize = 0;
+var g_prew_n: usize = 0;
+
+/// 每次开页前把 html 交给这里：下一个 measure 会用同一次源做一次全量预热
+pub fn setPrewarmSource(src: []const u8) void {
+    g_pre_src = src;
+    g_pre_gen +%= 1;
+}
+
+var g_adv_gdi: u8 = 0;
+fn advGdi() bool { // FUN_ADV_GDI=1 → 回退到逐字 GetTextExtentPoint32W
+    if (g_adv_gdi == 0) {
+        const name = std.unicode.utf8ToUtf16LeStringLiteral("FUN_ADV_GDI");
+        var buf: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(name, &buf, buf.len);
+        g_adv_gdi = if (n > 0 and buf[0] != '0') 1 else 2;
+    }
+    return g_adv_gdi == 1;
+}
+
+var g_adv_assert: u8 = 0;
+fn advAssertOn() bool { // FUN_ADV_ASSERT=1 → bulk 与逐字对账
+    if (g_adv_assert == 0) {
+        const name = std.unicode.utf8ToUtf16LeStringLiteral("FUN_ADV_ASSERT");
+        var buf: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(name, &buf, buf.len);
+        g_adv_assert = if (n > 0 and buf[0] != '0') 1 else 2;
+    }
+    return g_adv_assert == 1;
+}
+
 pub const TextSystem = struct {
     alloc: std.mem.Allocator,
     face: dwrite.Face,
@@ -327,6 +487,8 @@ pub const TextSystem = struct {
     font: ?HFONT = null,
     /// 超采样倍数（4x 光栅 → 4x4 box 平均回逻辑像素）
     ss: u32 = 1,
+    /// 预热代数：与 g_pre_gen 不等就说明是「新一页」，要再做一次 bulk 预热
+    pre_gen: u32 = 0,
     /// 回退后端（建不出来的直接跳过，不影响主字体）
     fbs: [fallback_families.len]Fallback = undefined,
     fb_count: usize = 0,
@@ -524,14 +686,20 @@ pub const TextSystem = struct {
     /// T24-E：只为「这个字有多宽」服务。主字体走 DWrite 设计单位，回退链走 GDI 度量，
     /// 都不建位图。宽度语义与旧路径逐字一致（同 fb.dc 的 extentAdv / 同 glyphMetrics x scale）。
     fn advOf(self: *TextSystem, cp: u32) f32 {
+        const st = statsOn();
+        const _a0 = if (st) qpcNs() else 0;
         if (self.advs.get(cp)) |w| {
             adv_hit += 1;
+            if (st) m_ns_hit += qpcNs() - _a0;
+            advHisto(w);
             return w;
         }
         adv_miss += 1;
+        var ext: u64 = 0;
         var w: f32 = 0;
         var ids: [1]u16 = .{0};
         const one: [1]u32 = .{cp};
+        const _p0 = if (st) qpcNs() else 0;
         self.face.glyphIndices(one[0..], ids[0..]) catch {};
         if (ids[0] != 0) {
             var mets: [1]dwrite.GlyphMetrics = undefined;
@@ -539,7 +707,8 @@ pub const TextSystem = struct {
             w = @as(f32, @floatFromInt(mets[0].advance_width)) * self.face.scale();
         } else {
             adv_fb += 1;
-            // 主字体没有这个字：沿回退链问宽度（GetTextExtentPoint32W，实测约 375 ns，不出位图）
+            const _x0 = if (st) qpcNs() else 0;
+            // 主字体没有这个字：沿回退链问宽度（GetTextExtentPoint32W，不出位图）
             for (self.fbs[0..self.fb_count]) |fb| {
                 const a = self.extentAdv(fb.dc, cp);
                 if (a > 0) {
@@ -550,8 +719,15 @@ pub const TextSystem = struct {
             if (w == 0) {
                 if (self.dc) |dc| w = self.extentAdv(dc, cp);
             }
+            if (st) ext = qpcNs() - _x0;
         }
         self.advs.put(self.alloc, cp, w) catch {};
+        advHisto(w);
+        if (st) {
+            const _p1 = qpcNs();
+            m_ns_extent += ext;
+            m_ns_miss += _p1 - _p0;
+        }
         return w;
     }
 
@@ -595,13 +771,223 @@ pub const TextSystem = struct {
         return cell;
     }
 
+    /// 一次 GetTextExtentExPointW 量一整串：lpnDx 差分得到每字 advance。
+    /// adv[i] 写 0 表示「这个 dc 量不出来」（随后交给下一个回退字体）。
+    /// 约束：nMaxExtent=0 + lpnFit=NULL = 不限制、全量算；串里不能有 NUL（cps 已在调用侧过滤控制符）。
+    fn bulkAdvs(self: *TextSystem, dc: HDC, cps: []const u32, adv: []f32) void {
+        const alloc = self.alloc;
+        if (cps.len == 0 or adv.len != cps.len) return;
+        const wbuf = alloc.alloc(u16, cps.len * 2) catch return;
+        defer alloc.free(wbuf);
+        const off = alloc.alloc(u32, cps.len) catch return;
+        defer alloc.free(off);
+        var wn: usize = 0;
+        for (cps, 0..) |cp, k| {
+            off[k] = @intCast(wn);
+            if (cp <= 0xFFFF) {
+                wbuf[wn] = @intCast(cp);
+                wn += 1;
+            } else {
+                const v = cp - 0x10000;
+                wbuf[wn] = @intCast(0xD800 + (v >> 10));
+                wbuf[wn + 1] = @intCast(0xDC00 + (v & 0x3FF));
+                wn += 2;
+            }
+        }
+        if (wn == 0) return;
+        const dxs = alloc.alloc(i32, wn) catch return;
+        defer alloc.free(dxs);
+        var sz = GdiSize{ .cx = 0, .cy = 0 };
+        g_bulk_calls += 1;
+        if (GetTextExtentExPointW(dc, wbuf.ptr, @intCast(wn), 0, null, dxs.ptr, &sz) == 0) {
+            for (adv) |*a| a.* = 0;
+            return;
+        }
+        for (cps, 0..) |_, k| {
+            const o = off[k];
+            const can_end: usize = if (cps[k] <= 0xFFFF) o else o + 1;
+            if (can_end >= wn) {
+                adv[k] = 0;
+                continue;
+            }
+            const last = dxs[can_end];
+            const prev: i32 = if (o == 0) 0 else dxs[o - 1];
+            const d = last - prev;
+            adv[k] = if (d > 0) @as(f32, @floatFromInt(d)) / @as(f32, @floatFromInt(self.ss)) else 0;
+        }
+    }
+
+    /// 全页预热：把本次 html 里出现过的非 ASCII 码点一次性填进 advs。
+    /// 主字体走 DWrite 批量；主字体没有的走回退链的批量 GDI。填不出来的留给逐字 miss 路径。
+    fn prewarm(self: *TextSystem) void {
+        const src = g_pre_src orelse return;
+        if (advGdi()) return; // 回退开关：完全不预热 = 老的逐字路径
+        const alloc = self.alloc;
+        const _t0 = qpcNs();
+        var _t1: u64 = 0;
+        var _t2: u64 = 0;
+        var _t3: u64 = 0;
+        defer {
+            std.debug.print("[adv] prewarm collect={d}us dwidx={d}us dwmet={d}us gdi={d}us n={d}\n", .{
+                (@divTrunc(_t1 - _t0, 1000)), (@divTrunc(_t2 - _t1, 1000)), (@divTrunc(_t3 - _t2, 1000)), (@divTrunc(qpcNs() - _t3, 1000)), g_prew_n,
+            });
+        }
+        // 一次预分配：page_allocator 上逐条 append，每次扩容都是一次 VirtualAlloc（mptr_set 老坑）
+        const cap: usize = @min(src.len + 1, 65536);
+        const cbuf = alloc.alloc(u32, cap) catch return;
+        defer alloc.free(cbuf);
+        var cn: usize = 0;
+        var i: usize = 0;
+        while (i < src.len) {
+            if (src[i] < 0x80) {
+                i += 1;
+                continue;
+            }
+            const need: usize = std.unicode.utf8ByteSequenceLength(src[i]) catch {
+                i += 1;
+                continue;
+            };
+            if (i + need > src.len) break;
+            const cp: u32 = std.unicode.utf8Decode(src[i .. i + need]) catch {
+                i += need;
+                continue;
+            };
+            i += need;
+            if (cp < 0x20) continue;
+            if (self.advs.contains(cp)) continue;
+            if (cn >= cap) break;
+            cbuf[cn] = cp;
+            cn += 1;
+        }
+        // 去重：同一个字量一次就够（bulk 是按字符收费的）
+        var cn2: usize = cn;
+        if (cn2 > 1) {
+            std.mem.sort(u32, cbuf[0..cn2], {}, std.sort.asc(u32));
+            var w2: usize = 1;
+            var r2: usize = 1;
+            while (r2 < cn2) : (r2 += 1) {
+                if (cbuf[r2] == cbuf[w2 - 1]) continue;
+                cbuf[w2] = cbuf[r2];
+                w2 += 1;
+            }
+            cn2 = w2;
+        }
+        const cs = cbuf[0..cn2];
+        g_prew_n = cn2;
+        _t1 = qpcNs();
+        if (cn2 == 0) return;
+        const n = cn2;
+        const ids = alloc.alloc(u16, n) catch return;
+        defer alloc.free(ids);
+        @memset(ids, 0);
+        self.face.glyphIndices(cs, ids) catch {};
+        _t2 = qpcNs();
+
+        // 主字体有这个字：一次批量 glyphMetrics（设计单位 x scale，与 advOf 逐字同式）
+        var mid: std.ArrayListUnmanaged(u16) = .empty;
+        defer mid.deinit(alloc);
+        var mcp: std.ArrayListUnmanaged(u32) = .empty;
+        defer mcp.deinit(alloc);
+        for (ids, 0..) |gid, k| {
+            if (gid == 0) continue;
+            mid.append(alloc, gid) catch continue;
+            mcp.append(alloc, cs[k]) catch continue;
+        }
+        if (mid.items.len > 0) {
+            const mets = alloc.alloc(dwrite.GlyphMetrics, mid.items.len) catch return;
+            defer alloc.free(mets);
+            self.face.glyphMetrics(mid.items, mets) catch return;
+            for (mets, 0..) |mt, k| {
+                const w = @as(f32, @floatFromInt(mt.advance_width)) * self.face.scale();
+                if (w <= 0) continue;
+                self.advs.put(alloc, mcp.items[k], w) catch continue;
+                g_bulk_n += 1;
+            }
+        }
+
+        _t3 = qpcNs();
+        // 主字体没有的字：沿回退链批量量，回退字体也都画不出的最后问主 dc
+        var rest: std.ArrayListUnmanaged(u32) = .empty;
+        defer rest.deinit(alloc);
+        for (ids, 0..) |gid, k| {
+            if (gid == 0) rest.append(alloc, cs[k]) catch {};
+        }
+        if (rest.items.len == 0) return;
+        var dcs: [8]HDC = undefined;
+        var ndc: usize = 0;
+        for (self.fbs[0..self.fb_count]) |fb| {
+            if (ndc < dcs.len) {
+                dcs[ndc] = fb.dc;
+                ndc += 1;
+            }
+        }
+        if (self.dc) |dc| {
+            if (ndc < dcs.len) {
+                dcs[ndc] = dc;
+                ndc += 1;
+            }
+        }
+        for (dcs[0..ndc]) |dc| {
+            if (rest.items.len == 0) break;
+            const adv = alloc.alloc(f32, rest.items.len) catch break;
+            self.bulkAdvs(dc, rest.items, adv);
+            var next: std.ArrayListUnmanaged(u32) = .empty;
+            for (adv, 0..) |a, k| {
+                if (a <= 0) {
+                    next.append(alloc, rest.items[k]) catch {};
+                    continue;
+                }
+                if (advAssertOn()) {
+                    const one = self.extentAdv(dc, rest.items[k]);
+                    if (@abs(one - a) > 0.01) {
+                        std.debug.print("[adv] ASSERT bulk!=gdi cp=U+{X} bulk={d:.2} gdi={d:.2} n={d}\n", .{ rest.items[k], a, one, rest.items.len });
+                        @panic("bulk advance 与逐字 GetTextExtentPoint32W 不一致");
+                    }
+                }
+                self.advs.put(alloc, rest.items[k], a) catch {};
+                g_bulk_n += 1;
+            }
+            alloc.free(adv);
+            rest.deinit(alloc);
+            rest = next;
+        }
+        for (rest.items) |cp| {
+            g_bulk_fail += 1;
+            if (g_bulk_fail_cnt < g_bulk_fails.len) {
+                g_bulk_fails[g_bulk_fail_cnt] = cp;
+                g_bulk_fail_cnt += 1;
+            }
+        }
+    }
+
     /// 量一行文字的宽度（像素）
     pub fn measure(self: *TextSystem, text: []const u8) !f32 {
+        // T24-P1-2：外层窗口就在这里，decode/hit/miss/prewarm 都是它的子项
+        const _st_all = statsOn();
+        const _m0 = if (_st_all) qpcNs() else 0;
+        defer if (_st_all) {
+            m_calls += 1;
+            m_ns_all += qpcNs() - _m0;
+        };
         // T24-E：这段里禁止出位图（cellFor 会自检并在 FUN_ASSERT_MEASURE=1 时 panic）
         self.measuring += 1;
         defer self.measuring -= 1;
+        // T24-P0-A2：新一页的第一次 measure 先做一次全量 bulk 预热（只在有源时触发）
+        if (self.pre_gen != g_pre_gen and g_pre_src != null) {
+            self.pre_gen = g_pre_gen;
+            if (statsOn()) {
+                const _w0 = qpcNs();
+                self.prewarm();
+                m_ns_prewarm += qpcNs() - _w0;
+            } else {
+                self.prewarm();
+            }
+        }
         var cps: [1024]u32 = undefined;
+        const st = statsOn();
+        const _d0 = if (st) qpcNs() else 0;
         const n = decode(text, &cps);
+        if (st) m_ns_decode += qpcNs() - _d0;
         if (n == 0) return 0;
 
         // P0-A：单字调用先查全页共享宽度表（advs）。CJK 页面实测 10673 次调用 max=3B，全是单字。

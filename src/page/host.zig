@@ -598,6 +598,8 @@ pub fn printHostStats() void {
     std.debug.print("[measure] calls={d} distinct_cp={d} ratio={d:.2} by_phase=open:{d} paint:{d} other:{d}\n", .{
         total_calls, dcp, ratio, hstat_m_open, hstat_m_paint, hstat_m_other,
     });
+    gfx.text.printMeasureSplit(hstat_measure_ns, hstat_measure_n);
+    gfx.text.printAdvDist();
 }
 
 fn cbDeleteFont(user: ?*anyopaque, font: usize) callconv(.c) void {

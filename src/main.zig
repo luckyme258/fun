@@ -1303,6 +1303,7 @@ fn onLoaded(s: *State, ok: bool) void {
     g_pre = p;
     defer g_pre = null;
     const t_open = nowMs();
+    text.setPrewarmSource(p.html); // T24-P0-A2：布局前把本次 html 交给宽度预热
     s.nav.go(p.url) catch |e| {
         std.debug.print("[app] 解析失败 {s}：{s}\n", .{ p.url, @errorName(e) });
         return;
@@ -1768,6 +1769,7 @@ pub fn main() !void {
                     text.resetAtlasStats();
                 }
                 ok = if (p1.ok) blk: {
+                    text.setPrewarmSource(p1.html); // T24-P0-A2
                     nav.go(p1.url) catch break :blk false;
                     break :blk true;
                 } else false;
