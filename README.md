@@ -363,7 +363,8 @@ fun/                           # 仓库根（原 zigfly）
 │  ├─ page/                    # page.zig（文档 + 容器 + 滚动 + draw + 子文档挂载）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）/ frames.zig（T7-F-B 子文档上屏）/ images.zig（图片 LRU 纹理槽）/ url.zig / address.zig
 │  └─ main.zig                 # 桌面出口：窗口 + 消息循环（事件驱动阻塞）+ 三种帧 full/chrome/content + 环形像素带 + 上屏
 ├─ test/                       # 35 个文件（27 .zig + 4 .c + 2 .cpp + wpt_harness.js + wpt_skip.txt）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
-├─ tools/                      # **56 个文件，其中 45 个是 `patch_*.py` 历史补丁脚本（已过期，别当工具引用；建议归档到 `tools/patches/`）**。真正在用的：`wpt_run.zig`（WPT 跑测器）+ `check_text.py`（编码自检：全项目 UTF-8 无 BOM）+ `fix_crlf_text.py` + `js_api_scan.py`（JS API 扫描）+ `gen_t24_pages.py` / `gen_t24_zh_slices.py`（切片页生成）+ `t24_*.ps1` × 3（度量脚本）+ `sites_23.txt`（站点清单，**现 17 站，以文件头为准**）
+├─ tools/                      # **11 个在用工具**（2026-12-22 归档后）：`wpt_run.zig`（WPT 跑测器）+ `check_text.py`（编码自检：全项目 UTF-8 无 BOM）+ `fix_crlf_text.py` + `js_api_scan.py`（JS API 扫描）+ `gen_t24_pages.py` / `gen_t24_zh_slices.py`（切片页生成）+ `t24_measure.ps1` / `t24_parse_split_run.ps1` / `site_probe.ps1`（度量与探针）+ `sel_probe.js` + `sites_23.txt`（站点清单，**现 17 站，以文件头为准**）
+│  └─ patches/                 # **45 个 `patch_*.py` 一次性改码脚本 —— 已全部应用进源码，只作历史留档，别运行、别当工具引用**（重跑会二次打补丁把文件改坏，见 `AGENTS.md` §9.26）
 └─ docs/                       # **32 份 .md，约 0.6 MB（体积主要在 WPT 基线 186 KB 与 TODO 155 KB）**。一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22（核心结论已被下一条推翻）/ PERF-网络混入parse-2026-12-22（更正 T19 归因：parse 里 86%+ 是网络等待）/ PERF-parse单位元素成本-2026-12-22 / P1-样式拆解实测 / T18-发布档崩溃-2026-12-22 / T24-JS能力上限抬升-2026-12-22 / T24-measure批量取宽-施工单-2026-12-22 / T25-站点级JS策略-2026-12-22（已降级为备选）/ T7-W-C-帧源接线设计 / JS-API-实测**、网站兼容清单（17 站）、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单，顶部总览唯一权威）+ TODO-归档
 ```
 
