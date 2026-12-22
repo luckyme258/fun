@@ -3,7 +3,7 @@
 状态取值：`待开工` · `进行中` · `阻塞` · `待复验` · `已完成`
 最后更新：2026-12-22
 
-> **体量**：**906 行 / 93 KB**（2026-12-22 梳理后实测）。已完成条目**已全部迁出**（原 1,861 行 → 现在 906 行），正文剩下的每一行都是未完成或进行中的工单。
+> **体量**：**930 行 / 96 KB**（2026-12-22 梳理后实测）。已完成条目**已全部迁出**（原 1,861 行 → 现在 930 行），正文剩下的每一行都是未完成或进行中的工单。
 >
 > 规矩：**状态总览（顶部表）必须留在这里**；新完成的条目按同样方式整段搬去 [`docs/TODO-归档.md`](TODO-归档.md) 并在下面的「已归档」表里加一行；单段超 ~15 KB 的按 T 段拆 `docs/TODO-T1x.md`。
 >
@@ -770,6 +770,30 @@ B ParentNode-querySelector-All.html bytes=105
 | **选择器探针**（脚本，不是 env 钩子） | `tools/sel_probe.js` | `node tools/sel_probe.js [selectors.js] [bridge.zig]` | 两行总数 + 逐条明细：`invalid 总数=N 该抛没抛=M` / `valid 总数=N 不该抛却抛=M`，每条列出名字与原文 | **改选择器解析器后的第一道闸门**：它把 prelude 里 `cssUnescape/cssIdent/parseCompound/parseSelectorList` 剥出来在 node 里单跑，拿 WPT 自己的 `selectors.js`（34 条非法 + 207 条合法）对打，1 秒出结果，比「改一处 → 编译两分钟 → 看 WPT」快两个数量级。2026-12-20 靠它一轮揪出 32 条误抛（`\t` 空白、`[lang\|="en"]`、`:nth-last-*`、伪元素、`\|*`），修完 34/34 该抛全抛、误抛归零（仅剩 1 条 WPT 自己标错位置的 `[align="center"` 未闭合，行为正确）。退出码非 0 即有缺口，可进 CI |
 
 **构建期开关**（不是运行时钩子，放这儿一起查）：`-Dreact-dir`（默认 `.zig-cache/react182`）、`-Dvue-dir`（默认 `.zig-cache/vue35`）、`-Dwpt-list`（默认 `C:/Windows/TEMP/wpt_filelist.txt`）、`-Dwpt-harness`（默认 `test/wpt_harness.js`）、`-Drelease`（走 ReleaseFast）。
+
+## T18　发布档崩溃：脚本跑完后的第二次 `fun_doc_render` 崩 0xC0000005 —— **P0 阻塞，排查中**
+
+只在**桌面路径**的 `fun.exe` 上触发，`zig-out` 下的 debug / fast 档不崩；两次 WER 记录偏移一致（`0x69b42`），说明是确定性路径不是随机内存踩踏。
+
+取证现状（可复跑，未结案）：
+- 触发点：脚本执行完毕后第二次进入 `fun_doc_render`。第一次上屏正常、页面可见。
+- A/B 已做：同源码 `55bb16f` 的四个二进制 —— `E:\fun_try\zig-out\bin\fun.exe` = 0、桌面旧 `fun.exe` = 0、`zig-out\bin` 旧档 = 0、A3 后 `zig-out-fast\bin\fun.exe` = **-1073741819**。最后一份的崩已定位为 A3 的 `g_disk_reg` 悬空指针（见台账 §0，已修）；**桌面路径那一份的 `0x69b42` 仍无人认领**。
+- 未做：拿桌面那份跑 `cdb -c "g"` 抓调用栈；未对比桌面 vs `zig-out` 两边的加载路径差异（怀疑与 cwd / 相对资源路径有关，`FUN_OPEN` 的 `file:///` 一向 `ok=false`，见台账 §6）。
+
+判据（结案标准）：桌面路径 `fun.exe` 连开 3 次 `FUN_OPEN_TIMES=3` 退出码全 0，且 `zig build test` 仍 10/10。
+
+> 注意：这单与 A3-P0（已在 `a975835` 修复）是**两回事**，别被"现在不崩了"骗过去 —— A3 修的是 `zig-out-fast` 那一份。
+
+## T17-C　跨域资源并发抓（外链脚本 / 样式表 / 图片，预扫 + 4 路并发 + 缓存） —— **P0，待开工**
+
+现状是**串行阻塞解析**：遇到跨域 `<link rel=stylesheet>` 就同步抓、同步解析，抓完才继续解析下一个标签。必应首页实测 6 个跨域样式表吃掉 **840 ms**，而且全部挡在首屏之前 —— 这是首屏时间的主要成分，不是字形、不是 JS。
+
+要做的三件事（顺序不能换）：
+1. **预扫**：HTML 解析到 `<head>` 结束前先扫一遍全部外链（script/link/img），得到 URL 清单；
+2. **4 路并发抓**：固定 4 个 worker（这台机器 2 核，再多没收益），抓完按原文档顺序交付，保证脚本执行序不变；
+3. **同页缓存**：同 URL 只抓一次（跨域样式表常被多页复用，跨页缓存见 T17-D，本单只做页内）。
+
+判据：必应首页 `[ttfp]` 与 `[paint] doc` 各降 ≥ 300 ms；`zig build test` 10/10；`t7site` 站点体检无新增 `ok=false`。
 
 ## T7-W-RESTYLE（插入后重算祖先样式）
 
