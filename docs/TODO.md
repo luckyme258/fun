@@ -1462,6 +1462,8 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 **2026-12-21 21:00 调整**：8 个网络层不可达的站（Internet Archive、AP News、Reddit 旧版、CNN、Google、X、Facebook、Gmail）从 `tools/sites_23.txt` 移出跑测，条目改成注释并逐条写死原因，清单不删。改后复跑 15 个在测站：14 个拿到并排出，百度百科这次回 403（前一轮 200，服务端限流）。**字节上限与超时已加并实测**（`-MaxBytes` 默认 4MB、`-Timeout` 默认 25s，另加总耗时秒表，因为 `HttpWebRequest.Timeout` 是按单次请求算的、跳转会乘倍数）：CNN 从「挂死 >600s」变成 「25.9s 返回超时（已读 393KB）」，15 站在测整轮从 50–110s 降到 **21.3s**。CNN 仍留在停测段，放开也只会在预算内被掐。
 
+**2026-12-22 调整**：X（`x.com`）与 Facebook（`facebook.com`）按用户判定删除（非高频站点），`tools/sites_23.txt` 变 **21 站**（在测 15 + 停测 6），`docs/网站兼容清单.md` §五 删 EN-7 / EN-8 两行并留空号；跑测范围同步收窄，3 号画像按 21 站统计，不再按 23 站。
+
 ---
 
 ## T7-W-HANG　全量跑测挂死在 `ParentNode-querySelector-All.html`（未定位）

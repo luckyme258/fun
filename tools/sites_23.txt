@@ -1,6 +1,6 @@
-# T7-S2 站点清单（23 站，2026-12-21 用户圈定）
+# T7-S2 站点清单（21 站，2026-12-21 用户圈定；2026-12-22 删除 X / Facebook 两条）
 # 格式：档位<TAB>名称<TAB>入口 URL；`#` 开头为注释，脚本会跳过。
-# 2026-12-21 20:59 起：8 个在本机网络层拿不到的站**移出跑测**，原因写在第 3 节，保留条目只为不丢清单。
+# 2026-12-21 20:59 起：网络层拿不到的站**移出跑测**（改注释、附原因）；2026-12-22 再删 X / Facebook 两条，在测 15 + 停测 6 = 21 站。
 
 # --- 在测（15 个，全部抓得到） ---
 A	百度百科	https://baike.baidu.com/item/HTML
@@ -19,12 +19,10 @@ B	36氪	https://36kr.com/
 D	Notion	https://www.notion.so/
 D	DeepSeek对话	https://chat.deepseek.com/
 
-# --- 已停测（8 个，网络层不可达，不是渲染器的问题） ---
+# --- 已停测（6 个，网络层不可达，不是渲染器的问题） ---
 # A	InternetArchive	https://archive.org/		DNS 被劫持到 31.13.91.33（Facebook 段），连接超时
 # A	APNews	https://apnews.com/			服务端直接 403
 # A	RedditOld	https://old.reddit.com/		TLS 握手被重置
 # C	CNN	https://edition.cnn.com/		单页 7MB，抓取挂死（超 10 分钟不返回），需先给脚本加字节上限
 # C	Google	https://www.google.com/		握手完成后立刻被重置
-# D	X	https://x.com/				DNS 被劫持到 157.240.12.36（Facebook 段）
-# D	Facebook	https://www.facebook.com/		连接被重置
 # D	Gmail	https://mail.google.com/		连接超时
