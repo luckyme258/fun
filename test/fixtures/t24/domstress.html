@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>domstress</title>
+<style>body{margin:20px;font-size:15px;line-height:1.6}
+.row{display:block;margin:2px 0}</style></head><body>
+<h1>结构写探针：100 次 appendChild</h1>
+<div id="host"></div>
+<script>
+var host = document.getElementById('host');
+for (var i = 0; i < 100; i++) {
+  var d = document.createElement('div');
+  d.className = 'row';
+  d.textContent = 'row ' + i + ' 追加测试';
+  host.appendChild(d);
+}
+</script>
+</body></html>
