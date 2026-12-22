@@ -375,7 +375,7 @@ fun/                           # 仓库根（原 zigfly）
 - **GPL 不禁收费**，只要求随分发提供源码。只自己编译自己用，没有任何义务；一旦把 `fun.exe` 发给别人，就要同时给源码。
 - **没有商业授权渠道**：不接受商业定制、不接商业支持、不卖例外许可（例外条款本身会被 GPL 第 7 条限制，写进协议只会让自己处于灰色地带）。商业公司想用就只有一条路——遵守 GPLv3，随分发给源码、改动继续开源。将来若真要做闭源变体，前提是先取得所有贡献者对该版本的同意（见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §1），不是维护者单方面能决定的事。
 - 第三方组件、版本、许可证与版权人见 [`THIRD-PARTY.md`](THIRD-PARTY.md)；各库 LICENSE 在 `third_party/` 下原样保留，未裁剪。
-- 我方源文件统一带 SPDX 头：`SPDX-License-Identifier: GPL-3.0-or-later`。实测覆盖 **127/127**（`src`/`tools`/`test` 下 127 个 .zig/.js/.c/.h/.cpp/**`.py`/`.ps1`**，含 `tools/patches/` 里 45 个历史补丁；不含 `third_party`、`ref`；2026-12-22 复核发现旧口径漏了 49 个 `.py` + 4 个 `.ps1`，已全部补齐，见 `AGENTS.md` §9.27）。
+- 我方源文件统一带 SPDX 头：`SPDX-License-Identifier: GPL-3.0-or-later`。实测覆盖 **123/124**（`src`/`tools`/`test` 下**已跟踪**的 124 个 .zig/.js/.c/.h/.cpp/`.py`/`.ps1`，含 `tools/patches/` 里 45 个历史补丁；不含 `third_party`、`ref`）。缺的 1 个是 `tools/t24_measure.ps1` —— 它带着 1 号 未提交的竞争进程前置检查，SPDX 随那次提交一起补（**不抢别人未完成的文件**）。2026-12-22 复核发现旧口径「70/70」只数了 5 种扩展名，漏掉 49 个 `.py` + 4 个 `.ps1`，已补 52 个，见 `AGENTS.md` §9.27。
 - **「fun」名称与图标不随代码许可授予**：可以 fork，但不能顶着这个名字/图标发版（见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §2）。
 - **贡献授权**：提交即同意以 GPL-3.0-or-later 分发，并授权维护者另授许可（GPL 不可逆，这一句保住将来双许可的余地）。细则见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §1。
 - `ref/` 下的 lexbor / litehtml / quickjs 参考副本已 gitignore，不入库、不参与构建、不随产物分发。
