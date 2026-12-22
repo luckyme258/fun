@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! 真页面宿主：把 litehtml 的 30 个容器回调翻成 DrawList 图元。
@@ -541,6 +541,26 @@ pub var hstat_len_short: u64 = 0; // 1..3 B（单个 1-3 字节字，含 3 字�
 pub var hstat_len_word: u64 = 0; // 4..24 B
 pub var hstat_len_long: u64 = 0; // >24 B
 pub var hstat_max_len: u64 = 0;
+/// measure 的阶段归属：0=其他 1=open(抓取/解析/布局) 2=paint
+pub var mphase: u8 = 0;
+pub var hstat_m_open: u64 = 0;
+pub var hstat_m_paint: u64 = 0;
+pub var hstat_m_other: u64 = 0;
+/// per-call 统计总闸：FUN_STATS=1 才记（默认关，仪表开销必须远小于被测对象）
+var g_stats: ?bool = null;
+pub fn statsOn() bool {
+    if (g_stats) |v| return v;
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("FUN_STATS");
+    var buf: [8]u16 = undefined;
+    const n = GetEnvironmentVariableW(name, &buf, buf.len);
+    const on = n > 0 and buf[0] != 0x30;
+    g_stats = on;
+    return on;
+}
+
+pub fn setMeasurePhase(p: u8) void {
+    mphase = p;
+}
 pub var hstat_font_n: u64 = 0;
 pub var hstat_font_ns: u64 = 0;
 
@@ -552,6 +572,9 @@ pub fn resetHostStats() void {
     hstat_len_word = 0;
     hstat_len_long = 0;
     hstat_max_len = 0;
+    hstat_m_open = 0;
+    hstat_m_paint = 0;
+    hstat_m_other = 0;
     hstat_font_n = 0;
     hstat_font_ns = 0;
 }
@@ -559,13 +582,21 @@ pub fn resetHostStats() void {
 /// 一行打出「度量账」：次数 / 总耗时 / 每字节耗时 —— 用来判断是不是逐字符回退
 pub fn printHostStats() void {
     const per_b: f64 = if (hstat_measure_bytes == 0) 0 else @as(f64, @floatFromInt(hstat_measure_ns)) / @as(f64, @floatFromInt(hstat_measure_bytes));
-    std.debug.print("[host] measure n={d} bytes={d} {d:.1} ms ({d:.0} ns/B) fontFor n={d} {d:.1} ms\n", .{
+    std.debug.print("[host] measure n={d} bytes={d} {d:.1} ms ({d:.0} ns/B) fontFor n={d} {d:.1} ms stats={s}\n", .{
         hstat_measure_n, hstat_measure_bytes, @as(f64, @floatFromInt(hstat_measure_ns)) / 1e6, per_b,
         hstat_font_n, @as(f64, @floatFromInt(hstat_font_ns)) / 1e6,
+        if (statsOn()) "on" else "off",
     });
     const per_call: f64 = if (hstat_measure_n == 0) 0 else @as(f64, @floatFromInt(hstat_measure_ns)) / @as(f64, @floatFromInt(hstat_measure_n));
     std.debug.print("[host] measure len<=3B={d} 4-24B={d} >24B={d} max={d}B ns_per_call={d:.0}\n", .{
         hstat_len_short, hstat_len_word, hstat_len_long, hstat_max_len, per_call,
+    });
+    // distinct_cp 直接读宽度表未命中数：同一帧内「adv_miss = 首次见该码点」，不再另建 map
+    const dcp: u64 = gfx.text.adv_miss;
+    const total_calls: u64 = gfx.text.adv_hit + dcp;
+    const ratio: f64 = if (dcp == 0) 0 else @as(f64, @floatFromInt(total_calls)) / @as(f64, @floatFromInt(dcp));
+    std.debug.print("[measure] calls={d} distinct_cp={d} ratio={d:.2} by_phase=open:{d} paint:{d} other:{d}\n", .{
+        total_calls, dcp, ratio, hstat_m_open, hstat_m_paint, hstat_m_other,
     });
 }
 
@@ -581,13 +612,21 @@ fn cbTextWidth(user: ?*anyopaque, t: [*c]const u8, font: usize) callconv(.c) f32
     const e: *FontEntry = @ptrFromInt(font);
     const s = std.mem.span(t);
     if (s.len == 0) return 0;
-    const t0 = gfx.nowNs();
+    const st = statsOn();
+    const t0 = if (st) gfx.nowNs() else 0;
     const w = e.ts.measure(s) catch 0;
-    hstat_measure_n += 1;
-    hstat_measure_ns += @intCast(gfx.nowNs() - t0);
-    hstat_measure_bytes += s.len;
-    if (s.len <= 3) hstat_len_short += 1 else if (s.len <= 24) hstat_len_word += 1 else hstat_len_long += 1;
-    if (s.len > hstat_max_len) hstat_max_len = s.len;
+    if (st) {
+        hstat_measure_n += 1;
+        hstat_measure_ns += @intCast(gfx.nowNs() - t0);
+        hstat_measure_bytes += s.len;
+        if (s.len <= 3) hstat_len_short += 1 else if (s.len <= 24) hstat_len_word += 1 else hstat_len_long += 1;
+        if (s.len > hstat_max_len) hstat_max_len = s.len;
+        switch (mphase) {
+            1 => hstat_m_open += 1,
+            2 => hstat_m_paint += 1,
+            else => hstat_m_other += 1,
+        }
+    }
 
     return w;
 }

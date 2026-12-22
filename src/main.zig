@@ -1,4 +1,4 @@
-﻿// SPDX-FileCopyrightText: 2026 luckyme258
+// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! fun 浏览器主程序（v1 壳）。
@@ -371,6 +371,7 @@ fn worker(j: Job) void {
 
 fn startLoad(alloc: std.mem.Allocator, s: *State, url: []const u8) void {
     if (g_busy) return; // 一次只跑一个
+    page.host_mod.setMeasurePhase(1); // 抓取/解析/布局都算 open
     const hwnd = s.hwnd orelse return;
     const copy = alloc.dupe(u8, url) catch return;
     g_busy = true;
@@ -634,6 +635,8 @@ fn paintChrome(s: *State) void {
 }
 
 fn paintContent(s: *State) void {
+    page.host_mod.setMeasurePhase(2);
+    defer page.host_mod.setMeasurePhase(1);
     const cr = contentRect();
     const clip = s.draw_clip orelse contentRectZ();
     s.list.fillRect(
@@ -784,7 +787,10 @@ fn paintFull(s: *State) void {
     s.list.reset(bg_page);
     text.resetGlyphCount();
     paintContent(s);
-    if (s.frame_trace) text.printRasterStats();
+    if (s.frame_trace) {
+        text.printRasterStats();
+        page.host_mod.printHostStats(); // [measure]/[host] 与 [glyph] 同一调用点
+    }
     paintChrome(s);
     syncAtlas(s);
     const t1 = if (tr) gfx.nowNs() else 0;

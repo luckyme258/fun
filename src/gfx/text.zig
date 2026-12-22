@@ -15,6 +15,7 @@ const std = @import("std");
 const dx = @import("dx.zig");
 const dwrite = @import("dwrite.zig");
 const drawlist = @import("drawlist.zig");
+const now_ns = struct { extern "kernel32" fn QueryPerformanceCounter(c: *i64) i32; fn get() u64 { var c: i64 = 0; _ = QueryPerformanceCounter(&c); return @intCast(c); } };
 
 // ---- GDI（只用字形轮廓，不建窗口）---------------------------------------
 const HDC = *anyopaque;
@@ -289,6 +290,9 @@ pub var g_glyphs_drawn: usize = 0;
 pub var g_ras_n: usize = 0;
 pub var g_ras_repeat: usize = 0;
 pub var g_ras_full: usize = 0;
+pub var adv_hit: u64 = 0; // advs 命中（P0-A）
+pub var adv_miss: u64 = 0; // advs 未命中（P0-A）
+pub var adv_fb: u64 = 0; // 走回退链（GetTextExtentPoint32W）的次数
 var g_seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
 var g_seen_alloc: ?std.mem.Allocator = null;
 
@@ -301,8 +305,8 @@ pub fn resetGlyphCount() void {
 pub fn printRasterStats() void {
     const distinct = g_ras_n - g_ras_repeat;
     const ratio: f64 = if (g_ras_n == 0) 0 else @as(f64, @floatFromInt(g_ras_repeat + g_ras_full)) * 100.0 / @as(f64, @floatFromInt(g_ras_n));
-    std.debug.print("[glyph] drawn={d} rasterize={d} distinct={d} repeat={d} full={d} repeat+full={d:.1}%\n", .{
-        g_glyphs_drawn, g_ras_n, distinct, g_ras_repeat, g_ras_full, ratio,
+    std.debug.print("[glyph] drawn={d} rasterize={d} distinct={d} repeat={d} full={d} repeat+full={d:.1}% adv_hit={d} adv_miss={d} fb={d}\n", .{
+        g_glyphs_drawn, g_ras_n, distinct, g_ras_repeat, g_ras_full, ratio, adv_hit, adv_miss, adv_fb,
     });
     // 打完清零：这行是「本次 paint 的账」，不是累计
     g_ras_n = 0;
@@ -520,7 +524,11 @@ pub const TextSystem = struct {
     /// T24-E：只为「这个字有多宽」服务。主字体走 DWrite 设计单位，回退链走 GDI 度量，
     /// 都不建位图。宽度语义与旧路径逐字一致（同 fb.dc 的 extentAdv / 同 glyphMetrics x scale）。
     fn advOf(self: *TextSystem, cp: u32) f32 {
-        if (self.advs.get(cp)) |w| return w;
+        if (self.advs.get(cp)) |w| {
+            adv_hit += 1;
+            return w;
+        }
+        adv_miss += 1;
         var w: f32 = 0;
         var ids: [1]u16 = .{0};
         const one: [1]u32 = .{cp};
@@ -530,7 +538,8 @@ pub const TextSystem = struct {
             self.face.glyphMetrics(ids[0..1], mets[0..1]) catch {};
             w = @as(f32, @floatFromInt(mets[0].advance_width)) * self.face.scale();
         } else {
-            // 主字体没有这个字：沿回退链问宽度（GetTextExtentPoint32W，几微秒，不出位图）
+            adv_fb += 1;
+            // 主字体没有这个字：沿回退链问宽度（GetTextExtentPoint32W，实测约 375 ns，不出位图）
             for (self.fbs[0..self.fb_count]) |fb| {
                 const a = self.extentAdv(fb.dc, cp);
                 if (a > 0) {
@@ -594,6 +603,11 @@ pub const TextSystem = struct {
         var cps: [1024]u32 = undefined;
         const n = decode(text, &cps);
         if (n == 0) return 0;
+
+        // P0-A：单字调用先查全页共享宽度表（advs）。CJK 页面实测 10673 次调用 max=3B，全是单字。
+        // advOf 的 miss 路径与下面的快路径逐字等价（同 glyphIndices + glyphMetrics × scale），
+        // 所以宽度按位相同，不是近似 —— 由 diffpx=0 验证。
+        if (n == 1) return self.advOf(cps[0]);
 
         // 快路径：整串一次 glyphIndices + 一次 glyphMetrics。
         // 全串主字体都有时直接算完，不进逐码点缓存（否则 measure 变成 n 次散列查找）。
