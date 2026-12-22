@@ -37,11 +37,21 @@ namespace
 {
     long g_calls_create_font = 0;
     long g_calls_create_element = 0;
+// T24-0：createFromString 全程耗时 + 建出来的元素数（[phase2] 用）
+uint64_t g_t24_create_ns = 0;
+uint64_t g_t24_elems = 0;
 namespace
 {
 constexpr size_t kCssRxBytes   = 512 * 1024;
 constexpr size_t kCssBaseBytes = 2048;
 }
+}
+
+// 适配层自己的一份 now()（document.cpp 里的 fun_now_ns 不在这个编译单元可见）
+static inline uint64_t fun_adapter_now_ns()
+{
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
 extern "C" void fun_dbg_reset_calls()
@@ -711,7 +721,13 @@ void* fun_doc_create(void* canvas, const char* html, int32_t html_len)
 {
     if (!canvas || !html) return nullptr;
     std::string src(html, html_len > 0 ? static_cast<size_t>(html_len) : std::strlen(html));
+    // T24-0：[phase2] 的真实入口在这里 —— gumbo 是 createFromString 内部直接调的，
+    // 原来埋在 append_children_from_string（JS 改 DOM 那条路）所以永远是 0。
+    g_calls_create_element = 0;
+    const uint64_t t_create0 = fun_adapter_now_ns();
     auto doc = litehtml::document::createFromString(src, static_cast<zig_canvas*>(canvas));
+    g_t24_create_ns += fun_adapter_now_ns() - t_create0;
+    g_t24_elems += static_cast<uint64_t>(g_calls_create_element);
     if (!doc) return nullptr;
     return new litehtml::document::ptr(doc);
 }
@@ -911,12 +927,16 @@ extern "C"
 {
     extern uint64_t fun_stat_dom_n;
     extern uint64_t fun_stat_parse_ns;
+extern uint64_t fun_stat_gumbo_ns;
     extern uint64_t fun_stat_rebuild_ns;
     extern uint64_t fun_stat_dom_max_ns;
     extern uint64_t fun_stat_layout_ns;
     extern uint64_t fun_stat_layout_n;
 
     uint64_t fun_stat_dom_n_get(void) { return fun_stat_dom_n; }
+uint64_t fun_stat_gumbo_ns_get(void) { return fun_stat_gumbo_ns; }
+uint64_t fun_stat_create_ns_get(void) { return g_t24_create_ns; }
+uint64_t fun_stat_elems_get(void) { return g_t24_elems; }
     uint64_t fun_stat_parse_ns_get(void) { return fun_stat_parse_ns; }
     uint64_t fun_stat_rebuild_ns_get(void) { return fun_stat_rebuild_ns; }
     uint64_t fun_stat_dom_max_ns_get(void) { return fun_stat_dom_max_ns; }

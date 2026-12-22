@@ -282,7 +282,14 @@ const fallback_families: [2][:0]const u16 = .{
     std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI Symbol"),
 };
 
+/// T24-A1 取证：这一帧真正进图集（含命中）的非空白字形数 —— 判断「视口裁剪值不值得做」的分母
+pub var g_glyphs_drawn: usize = 0;
+pub fn resetGlyphCount() void {
+    g_glyphs_drawn = 0;
+}
+
 /// T24-E 断言开关：0=未知 / 1=开 / 2=关（只读一次环境变量）
+
 var g_assert_measure: u8 = 0;
 extern "kernel32" fn GetEnvironmentVariableW(lpName: [*:0]const u16, lpBuffer: [*]u16, nSize: u32) u32;
 
@@ -609,6 +616,7 @@ pub const TextSystem = struct {
         var i: usize = 0;
         while (i < n) : (i += 1) {
             const cp = cps[i];
+            if (cp != ' ') g_glyphs_drawn += 1;
             const c = self.cellFor(cp) catch continue;
             // 空白（空格/换行/字体里没有）：只推进笔位，不占图集
             if (c.g.rect) |r| {

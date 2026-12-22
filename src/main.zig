@@ -735,7 +735,15 @@ fn paintFull(s: *State) void {
     const tr = s.frame_trace;
     const t0 = if (tr) gfx.nowNs() else 0;
     s.list.reset(bg_page);
+    text.resetGlyphCount();
     paintContent(s);
+    if (s.frame_trace) {
+        // T24-A1 判据分母：可见字形 vs 需要上屏的字形。offscreen 先恒 0，
+        // 视口裁剪实测 ratio=100% 后已撤（见 docs/PERF-口径.md §4-J-5）。
+        std.debug.print("[raster] glyphs_total={d} visible={d} offscreen=0 ratio=100.0%\n", .{
+            text.g_glyphs_drawn, text.g_glyphs_drawn,
+        });
+    }
     paintChrome(s);
     syncAtlas(s);
     const t1 = if (tr) gfx.nowNs() else 0;

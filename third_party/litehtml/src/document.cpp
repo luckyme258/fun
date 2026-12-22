@@ -74,6 +74,8 @@ extern "C"
     uint64_t fun_stat_dom_max_ns   = 0; // 单次结构写（parse + rebuild）最长
     uint64_t fun_stat_layout_ns    = 0; // 累计 document::render
     uint64_t fun_stat_layout_n      = 0; // document::render 次数
+uint64_t fun_stat_gumbo_ns      = 0; // 累计 gumbo_parse_with_options（真入口）
+uint64_t fun_stat_create_ns     = 0; // 累计 document::createFromString 全程
 
     void fun_stat_reset(void)
     {
@@ -83,6 +85,8 @@ extern "C"
         fun_stat_dom_max_ns  = 0;
         fun_stat_layout_ns   = 0;
         fun_stat_layout_n    = 0;
+    fun_stat_gumbo_ns    = 0;
+    fun_stat_create_ns   = 0;
     }
 }
 
@@ -489,7 +493,9 @@ namespace litehtml
         // Instead, we parse entire file and then handle <meta> tags.
 
         // Using gumbo_parse_with_options to pass string length (m_text may contain NUL chars).
+        const uint64_t t_gumbo = fun_now_ns();
         GumboOutput* output = gumbo_parse_with_options(&kGumboDefaultOptions, m_text.data(), m_text.size());
+        fun_stat_gumbo_ns += fun_now_ns() - t_gumbo;
 
         if(str.confidence == confidence::certain)
         {
@@ -3723,7 +3729,9 @@ void document::unshare_styles()
         // T24-0：parse 段 = gumbo 解析 + 建 element + 挂样式；rebuild 段 = 整树重建。
         const uint64_t fun_t_parse = fun_now_ns();
         // parse document into GumboOutput
+        const uint64_t t_gumbo = fun_now_ns();
         GumboOutput* output = gumbo_parse_with_options(&opts, str, strlen(str));
+        fun_stat_gumbo_ns += fun_now_ns() - t_gumbo;
 
         // Create litehtml::elements.
         elements_list child_elements;

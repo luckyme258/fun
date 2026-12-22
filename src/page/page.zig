@@ -173,10 +173,12 @@ pub const Page = struct {
             std.debug.print("[phase] canvas={d:.1} parse={d:.1} layout={d:.1} ms\n", .{
                 nsToMs(out.canvas), nsToMs(out.parse), nsToMs(out.layout),
             });
-            std.debug.print("[phase2] gumbo+create_node={d:.1} rebuild={d:.1} ms elems={d}\n", .{
-                nsToMs(@intCast(zf.fun_stat_parse_ns_get())),
-                nsToMs(@intCast(zf.fun_stat_rebuild_ns_get())),
-                zf.fun_stat_dom_n_get(),
+            // 真实入口（T24-0 修正，见 §4-J）：gumbo 由 createFromString 内部直接调，
+            // append_children_from_string 是 JS 改 DOM 那条路，量它永远是 0。
+            std.debug.print("[phase2] gumbo={d:.1} create={d:.1} ms elems={d}\n", .{
+                nsToMs(@intCast(zf.fun_stat_gumbo_ns_get())),
+                nsToMs(@intCast(zf.fun_stat_create_ns_get())),
+                zf.fun_stat_elems_get(),
             });
             host_mod.printHostStats();
         }
