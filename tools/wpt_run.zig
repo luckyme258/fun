@@ -41,6 +41,69 @@ var g_fail_print: usize = MAX_FAIL_PRINT_DEFAULT;
 /// FUN_WPT_STACK=1 时让 harness 把异常栈拼进失败消息（定位 `cannot read property 'x' of undefined`）。
 var g_stack: usize = 0;
 
+// --- T7-W-HANG 自证钩子（2026-12-22）--------------------------------------
+// FUN_WPT_MEM=1：每个文件跑完打一行 `M <file> rss_kb=.. js_kb=.. js_obj=.. js_str=..`
+//   目的：回答「跑 300 多个文件后内存是不是单调涨」，而不是靠猜。
+// FUN_WPT_FILEWATCH=<秒>：单文件看门狗。超时打 `WATCH <file> #<序号> sec=.. rss_kb=..`
+//   并用专用退出码 94 自杀，把「整轮挂住」变成一条可读记录。
+var g_mem: usize = 0;
+var g_watch_s: usize = 0;
+const WATCH_EXIT_CODE: u8 = 94;
+var g_cur: [512]u8 = @splat(0);
+var g_cur_len: usize = 0;
+var g_cur_t0: u64 = 0;
+var g_js_kb: i64 = 0;
+var g_file_idx: usize = 0;
+
+const ProcessMemoryCounters = extern struct {
+    cb: u32 = 0,
+    PageFaultCount: u32 = 0,
+    PeakWorkingSetSize: usize = 0,
+    WorkingSetSize: usize = 0,
+    QuotaPeakPagedPoolUsage: usize = 0,
+    QuotaPagedPoolUsage: usize = 0,
+    QuotaPeakNonPagedPoolUsage: usize = 0,
+    QuotaNonPagedPoolUsage: usize = 0,
+    PagefileUsage: usize = 0,
+    PeakPagefileUsage: usize = 0,
+};
+
+extern "kernel32" fn K32GetProcessMemoryInfo(h: ?*anyopaque, pmc: *ProcessMemoryCounters, cb: u32) callconv(.winapi) i32;
+extern "kernel32" fn GetCurrentProcess() callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
+extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+
+/// Zig 0.17 里 std.time.milliTimestamp 已不存在（std.time 只剩 epoch 等），
+/// 用 Win32 的单调毫秒计数，跨版本稳定。
+fn nowMs() u64 {
+    return GetTickCount64();
+}
+
+fn rssKb() usize {
+    var pmc = ProcessMemoryCounters{};
+    pmc.cb = @sizeOf(ProcessMemoryCounters); // 不写 cb 会直接失败
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, @sizeOf(ProcessMemoryCounters)) == 0) return 0;
+    return pmc.WorkingSetSize / 1024;
+}
+
+fn watchThread() void {
+    while (true) {
+        Sleep(1000);
+        const lim = g_watch_s;
+        if (lim == 0) continue;
+        const n = g_cur_len;
+        if (n == 0) continue;
+        const el = nowMs() - g_cur_t0;
+        if (el >= @as(u64, @intCast(lim)) * 1000) {
+            std.debug.print("WATCH {s} #{d} sec={d} rss_kb={d} js_kb={d} exit={d}\n", .{
+                g_cur[0..n], g_file_idx, el / 1000, rssKb(), g_js_kb, WATCH_EXIT_CODE,
+            });
+            std.process.exit(WATCH_EXIT_CODE);
+        }
+    }
+}
+
+
 /// 读环境变量当无符号十进制。本版 std 的 env API 已变（见 probe_net.zig:46 的注释），
 /// 一律直接问内核，写法与本仓库其它探针一致。
 extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, size: u32) callconv(.winapi) u32;
@@ -48,13 +111,19 @@ fn envUsize(name: [*:0]const u16, dflt: usize) usize {
     var wbuf: [32]u16 = undefined;
     const got = GetEnvironmentVariableW(name, &wbuf, wbuf.len);
     if (got == 0 or got > wbuf.len) return dflt;
-    const len = got - 1; // got 含结尾 0
-    if (len == 0) return dflt;
+    // 2026-12-22 修正：原实现写 `len = got - 1`（按「got 含结尾 0」算），实测这台机器上
+    // GetEnvironmentVariableW 的返回值已经是「不含结尾 0 的字符数」，于是最后一位被吃掉：
+    // FUN_WPT_FILEWATCH=120 被解析成 12、FUN_WPT_MEM=1 被解析成 0（等于开关静默失效）。
+    // 现在不猜语义：从头逐个读，遇到 0 或非数字即止。
     var v: usize = 0;
-    for (wbuf[0..len]) |d| {
+    var any = false;
+    for (wbuf[0..@min(got, wbuf.len)]) |d| {
+        if (d == 0) break;
         if (d < '0' or d > '9') return dflt;
         v = v * 10 + (d - '0');
+        any = true;
     }
+    if (!any) return dflt;
     return v;
 }
 
@@ -809,6 +878,15 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
         baseName(path), pass_n + fail_n, pass_n, fail_n, skip_n, script_errors,
     });
 
+    if (g_mem != 0) {
+        var u: c.JSMemoryUsage = std.mem.zeroes(c.JSMemoryUsage);
+        c.JS_ComputeMemoryUsage(rt.?, &u); // rt 在本文件内还在，延迟 free 在 return 时才执行
+        g_js_kb = @intCast(@divTrunc(u.memory_used_size, 1024));
+        std.debug.print("M {s} ms={d} rss_kb={d} js_kb={d} js_obj={d} js_str={d}\n", .{
+            baseName(path), nowMs() - g_cur_t0, rssKb(), g_js_kb, u.obj_count, u.str_count,
+        });
+    }
+
     // 缺成员明细：__missing 是原型/document 上的记录器攒下来的
     var miss_buf: [2048]u8 = undefined;
     const miss = evalString(ctx,
@@ -843,7 +921,15 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
 pub fn main() !void {
     g_fail_print = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_FAILPRINT"), MAX_FAIL_PRINT_DEFAULT);
     g_stack = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_STACK"), 0);
+    g_mem = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_MEM"), 0);
+    g_watch_s = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_FILEWATCH"), 0);
+    if (g_watch_s > 0) {
+        const th = std.Thread.spawn(.{}, watchThread, .{}) catch null;
+        if (th) |t| t.detach();
+    }
     if (g_fail_print == 0) g_fail_print = MAX_FAIL_PRINT_DEFAULT;
+    // 配置自证：跑测器一律先报自己这套开关，避免「以为开了其实没开」的空跑
+    std.debug.print("[wpt] cfg mem={d} watch_s={d} failprint={d} stack={d}\n", .{ g_mem, g_watch_s, g_fail_print, g_stack });
     // 清单路径允许被环境变量覆盖（FUN_WPT_LIST）：这样一次编译就能并行跑多种清单，
     // 不必为每块重新编（-Dwpt-list 是编译期常量，改一次要重编 wpt_run）。
     const list_path: []const u8 = blk: {
@@ -892,7 +978,14 @@ pub fn main() !void {
             std.debug.print("S {s} (perf-guard)\n", .{baseName(line)});
             continue;
         }
+        g_file_idx = files + 1;
+        const bn = baseName(line);
+        const bn_n = @min(bn.len, g_cur.len);
+        @memcpy(g_cur[0..bn_n], bn[0..bn_n]);
+        g_cur_t0 = nowMs();
+        g_cur_len = bn_n; // 最后写长度：看门狗读到非零时，名字已经就位
         runOne(canvas, harness_src, line, &stat);
+        g_cur_len = 0;
         files += 1;
     }
 

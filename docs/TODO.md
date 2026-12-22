@@ -19,6 +19,7 @@
 | T7-D | 可变树验证（改节点 + 重排，像素对账） | P0 | 已完成 | T7-A |
 | T7-S | 真实站点体检（抓真电商站跑 litehtml，量构成与耗时） | P0 | 已完成 | T7-A |
 | T7-E | QuickJS 接入 + DOM 绑定（WPT 全量清单 407 文件） | P0 | 进行中（**7371 / 8187 = 90.04%**，逐文件 DOWN 0，2026-12-22 `wfull38`；开工基线 2868 / 1480 / 65.96%，累计 **+4503 过**。最近五批：Q20 classList+window 事件、Q21 iframe 帧源三处断点、Q22 名字与命名空间校验、Q23 XMLDocument 一家、Q24 无 src iframe 与文档工厂方法上原型。`dom/ranges` 仍是 C13 时点未复跑；React 18.2 / Vue 3.5 双哨兵全绿） | T7-D |
+| T7-W-SLOW | 单个 WPT 文件 85 s：`ParentNode-querySelector-All.html` 占整轮 32.1% | **P1**（2026-12-22 从 T7-W-HANG 拆出） | 实测：该文件 **84,969 ms**、1975 条断言（43 ms/条），同族 `-content` 版只要 1,250 ms（**差 68 倍**）；全量 391 文件合计 264,903 ms、均值 677 ms、每文件固定底噪约 296 ms。数据见 `docs/T7-W-HANG-挂死定位-2026-12-22.md` §3.2 |
 | T7-W | WPT 跑测器（自写 harness）与真 testharness 的语义对齐 | P2 | 进行中（`setup` / `async_test(t)` / `__finalize` 已修；**iframe 的 `load` 派发 JS 侧已有（T7-F-A）**，缺的是 harness 侧把 iframe 文档接进来；仍缺真实定时器、超时机制） | T7-E |
 | T7-F | iframe / 子文档加载（多文档模型 + 上屏） | P1 | **T7-F-A / T7-F-B 都已完成（2026-12-20）**：DOM/事件（`contentDocument`/`contentWindow`/`load`）+ 真上屏（同一 canvas 第二份文档、画在父文档之后、裁到 iframe 盒子）；`t7e-iframe` A1–A22、`frames` B1–B9 全过，check exit=0。未做：层叠顺序、点击穿透、嵌套、网络内容来源 | T7-E |
 | T7-F-C | iframe 跨文档对账 + 点击穿透 + 嵌套 | P2 | 待开工（父改子/子改父出字对账、shell 命中接 `Frames.hitTest`、嵌套一层） | T7-F |
@@ -717,11 +718,23 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 ## T7-W-HANG　全量跑测挂死在 `ParentNode-querySelector-All.html`（未定位）
 
-**状态**：**未修**，已用四段分跑临时规避　**优先级**：P1（挡住「全量数字可信」这一条）　**发现**：2026-12-21（`wfull3`、`wfull5` 两次）
+**状态**：**未复现（2026-12-22），看门狗已就位**；真正的可执行项拆成 **T7-W-SLOW**（单文件 85 s）　**优先级**：P1 → **P2**（不再挡「全量数字可信」）　**发现**：2026-12-21（`wfull3`、`wfull5` 两次）　**结案记录**：`docs/T7-W-HANG-挂死定位-2026-12-22.md`
 
 > **读名字的口径**：`wfullN` 只是 `cc.ps1 -Name` 的日志标签，同一个标签会被反复用。本节说的 `wfull3`/`wfull5`
 > 是**当日更早**的两轮（398 行单进程清单，挂死）；同日稍后的同名 run（四段分跑，见 §25-8/§25-9）都跑完了，
 > 该文件在其中是 `tests=1975 pass=1975`。引用时一律带上「哪份清单、分不分块」。
+
+### 2026-12-22 复跑结果（先看这段，下面的现象是历史记录）
+
+- **两轮 398 清单单进程全量（无分块）都跑完了**：`files=391 tests=8759 pass=6831 fail=1928 rate=77.99%`，
+  两轮逐字一致，`WATCH: 无`，没有残留进程。判据按本节「真挂死 vs 极慢」采样：在 322/323 号文件处
+  CPU 增量 **10.94 s / 12 s ≈ 91%**、日志仍前进 → 属**极慢**，不是死锁。
+- **「像挂死」的那个文件是 `ParentNode-querySelector-All.html` 本身慢**：单文件 **84,969 ms**，
+  占整轮 391 文件总耗时（264,903 ms）的 **32.1%**；同族 `-content` 版只要 1,250 ms（**差 68 倍**）。
+- 内存：JS 堆末-首 **-26 KB**（每文件新建/销毁，无跨文件泄漏）；RSS 14.3 → 25.2 MB，峰值 33.1 MB
+  恰好也在这个 85 s 的文件上，文件结束即回落。
+- 历史「CPU 89.6 s 后不增长」那次的原始日志**已不存在**（TEMP 里 141,998 B 的文件没了），
+  所以本单**不写「已修」，只写「未复现」**。
 
 ### 现象（实测，不是猜）
 
@@ -741,11 +754,14 @@ B ParentNode-querySelector-All.html bytes=105
 
 全量改 **4 段分跑**（每段 ≈100 文件，各自独立进程），数字按段拼合；`wfull5` 那种「单进程 391 文件」的数字在修好之前**不再作为基线**。
 
-### 待做（自证钩子，先让程序把数字打出来）
+### 待做 → 已完成（2026-12-22）
 
-1. **每文件内存**：`FUN_WPT_MEM=1` 时每个文件结束打一行 `M <file> rss_kb=<n> js_kb=<n>`（进程 RSS + `JS_ComputeMemoryUsage`），先用它回答「是不是单调涨」。
-2. **单文件看门狗**：`FUN_WPT_FILEWATCH=<秒>`，超时后打印「当前文件 + 已跑断言数 + rss/js 堆」并自己退出（退出码专用值），把挂死点变成一条可读记录，而不是让整轮挂住。
-3. **前缀复现 + 二分**：用前 322 文件的清单复现，二分到最小触发前缀（先 322 → 161 → …）。二分前不猜根因。
+1. ✅ **每文件内存 + 耗时**：`FUN_WPT_MEM=1` 每文件结束打
+   `M <file> ms=<墙钟> rss_kb=<n> js_kb=<n> js_obj=<n> js_str=<n>`。已用于两轮全量。
+2. ✅ **单文件看门狗**：`FUN_WPT_FILEWATCH=<秒>`，超时打
+   `WATCH <file> #<序号> sec=<n> rss_kb=<n> js_kb=<n> exit=94` 并按专用退出码 94 自杀；
+   已用 12 秒阈值实测触发过一次（验证路径通）。
+3. ⏸ **前缀复现 + 二分**：因为复现不出来而**暂不需要**；工具已备（`t7wh_prefix.py <N>`），复发时直接用。
 
 ### 判据
 
@@ -755,7 +771,7 @@ B ParentNode-querySelector-All.html bytes=105
 
 ## 调试钩子清单（长期保留）
 
-**纪律**：钩子一律长期保留，不随功能提交删除。新增钩子必须满足三条：① 默认关闭（环境变量或开关）；② 只在调试路径打日志，不进产品收益路径；③ 在本节登记。
+**纪律**：钩子一律长期保留，不随功能提交删除。新增钩子必须满足四条：① 默认关闭（环境变量或开关）；② 只在调试路径打日志，不进产品收益路径；③ 在本节登记；④ **数字型 env 一律逐字符解析，不许写 `len = got - 1`** —— 2026-12-22 实测这台机器上 `GetEnvironmentVariableW` 返回的已经是不含结尾 0 的字符数，减 1 会吃掉末位：`FUN_WPT_FILEWATCH=120` 被读成 12、`FUN_WPT_MEM=1` 被读成 0（开关静默失效，跑完整轮才发现日志里一行 `M` 都没有）。
 
 | 钩子 | 位置 | 开关 | 打出什么 | 用途 / 首次使用 |
 |---|---|---|---|---|
@@ -767,6 +783,8 @@ B ParentNode-querySelector-All.html bytes=105
 | `FUN_NET_URL` | `test/probe_net.zig`（第 49 行，直接问内核） | 环境变量给一个 URL | 抓它并打印状态码 / 长度 / 头 | T13 网络层：`net` step 可喂真站；不设则用内置夹具 |
 | `FUN_WPT_FAILPRINT` | `tools/wpt_run.zig`（`main` 读、`g_fail_print` 用） | 环境变量给一个十进制数，默认 **40** | 每个 WPT 文件最多打印多少条 `R … FAIL|…` 明细 | 聚某一批失败用：默认 40 条会把 `ParentNode-querySelector-All.html` 的 747 条截断，设 2000 才能全量归因。2026-12-20 起可用 |
 | `FUN_WPT_STACK` | `tools/wpt_run.zig`（`main` 读 → `globalThis.__envStack`）+ `test/wpt_harness.js`（`__errText`） | 环境变量 `FUN_WPT_STACK=1` | 失败消息后面多打一段异常栈（`at matchCompound (prelude.js:1521:27)` …） | **定位"消息看不出行号"的失败**：`cannot read property 'id' of undefined` 这种只有一句话，靠栈才追到 `matchCompound` 直接读 `el._attrs['id']`、而部分元素没有 `_attrs`。2026-12-21 装好，实测 3368 行栈输出 |
+| `FUN_WPT_MEM` | `tools/wpt_run.zig`（`main` 读 `g_mem`，`runOne` 末尾打） | 环境变量 `FUN_WPT_MEM=1` | 每个文件跑完一行 `M <file> rss_kb=… js_kb=… js_obj=… js_str=…`（进程工作集 + `JS_ComputeMemoryUsage`） | **回答「跑三百多个文件后内存是不是单调涨」**，T7-W-HANG 第 1 条自证钩子。首轮实测见 `docs/T7-W-HANG-挂死定位-2026-12-22.md` |
+| `FUN_WPT_FILEWATCH` | `tools/wpt_run.zig`（`main` 起 `watchThread`） | 环境变量给秒数，如 `FUN_WPT_FILEWATCH=300`；0 = 关 | 单文件超时打 `WATCH <file> #<序号> sec=… rss_kb=… js_kb=… exit=94` 并用**专用退出码 94** 自杀 | **把「整轮无声挂住」变成一条可读记录**，T7-W-HANG 第 2 条自证钩子。默认关；开上报数必须带 `[wpt] cfg …` 行（跑测器开跑第一行就自报配置） |
 | `__stats`（脚本侧计数器，不是 env） | `src/js/bridge.zig` prelude（`g.__stats`） | 自动挂载，无需开关 | `replace`（重写次数）、`replaced`（累计重写节点数）、`maxNodes` / `maxTag`（最大一次重写的规模）、`syncUp`（向上找指针次数） | 证伪"一个小改动把整棵树重建了"这类猜测；读法示例 `test/probe_t7e_hit.zig:378` |
 | `fun_dbg_style_stats` / `fun_dbg_sizeof_css_properties` / `fun_dbg_sizeof_element` | `src/platform/litehtml_adapter.cpp` | 无 env 开关，只由 `test/bench_res.zig` 调用 | 每次取样返回：节点数、去重样式对象数、样式字节数；另两个返回 `sizeof(css_properties)=4360`、`sizeof(element)=192` | P1 拆解：量出「每元素 8 KB 样式、1.9 对象/元素、objKB 恒等于 sizeof」，结论见 `docs/P1-样式拆解实测.md` |
 | **选择器探针**（脚本，不是 env 钩子） | `tools/sel_probe.js` | `node tools/sel_probe.js [selectors.js] [bridge.zig]` | 两行总数 + 逐条明细：`invalid 总数=N 该抛没抛=M` / `valid 总数=N 不该抛却抛=M`，每条列出名字与原文 | **改选择器解析器后的第一道闸门**：它把 prelude 里 `cssUnescape/cssIdent/parseCompound/parseSelectorList` 剥出来在 node 里单跑，拿 WPT 自己的 `selectors.js`（34 条非法 + 207 条合法）对打，1 秒出结果，比「改一处 → 编译两分钟 → 看 WPT」快两个数量级。2026-12-20 靠它一轮揪出 32 条误抛（`\t` 空白、`[lang\|="en"]`、`:nth-last-*`、伪元素、`\|*`），修完 34/34 该抛全抛、误抛归零（仅剩 1 条 WPT 自己标错位置的 `[align="center"` 未闭合，行为正确）。退出码非 0 即有缺口，可进 CI |
