@@ -282,6 +282,10 @@ const fallback_families: [2][:0]const u16 = .{
     std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI Symbol"),
 };
 
+/// T24-E 断言开关：0=未知 / 1=开 / 2=关（只读一次环境变量）
+var g_assert_measure: u8 = 0;
+extern "kernel32" fn GetEnvironmentVariableW(lpName: [*:0]const u16, lpBuffer: [*]u16, nSize: u32) u32;
+
 pub const TextSystem = struct {
     alloc: std.mem.Allocator,
     face: dwrite.Face,
@@ -294,6 +298,11 @@ pub const TextSystem = struct {
     fbs: [fallback_families.len]Fallback = undefined,
     fb_count: usize = 0,
     cache: std.AutoHashMapUnmanaged(u32, Cell) = .empty,
+    /// T24-E：只存 advance 的度量缓存（cp -> 像素宽）。**不含位图**，
+    /// 所以量宽度永远不会把字形光栅化。
+    advs: std.AutoHashMapUnmanaged(u32, f32) = .empty,
+    /// T24-E：measure 期间 > 0 —— 此刻只准量、不准画（cellFor 会拿它自检）
+    measuring: u32 = 0,
     rasterized: usize = 0,
 
     pub fn init(alloc: std.mem.Allocator, atlas: *Atlas, family: [:0]const u16, px: f32) !TextSystem {
@@ -357,6 +366,7 @@ pub const TextSystem = struct {
         if (self.font) |f| _ = DeleteObject(f);
         if (self.dc) |d| _ = DeleteDC(d);
         self.cache.deinit(self.alloc);
+        self.advs.deinit(self.alloc);
         self.face.deinit();
     }
 
@@ -453,7 +463,49 @@ pub const TextSystem = struct {
     }
 
     /// 解析一个码点：主字体优先，没有就沿回退链找，都找不到当空白。
+    /// T24-E：`FUN_ASSERT_MEASURE=1` 时，measure 期内调 cellFor 直接炸。
+    /// 让程序自己抓违规，不靠人眼审代码（0/1 只读一次，避免每字一次 GetEnvironmentVariable）。
+    fn assertMeasureOn() bool {
+        if (g_assert_measure == 0) {
+            const name = std.unicode.utf8ToUtf16LeStringLiteral("FUN_ASSERT_MEASURE");
+            var buf: [8]u16 = undefined;
+            const n = GetEnvironmentVariableW(name, &buf, buf.len);
+            g_assert_measure = if (n > 0 and buf[0] != '0') 1 else 2;
+        }
+        return g_assert_measure == 1;
+    }
+
+    /// T24-E：只为「这个字有多宽」服务。主字体走 DWrite 设计单位，回退链走 GDI 度量，
+    /// 都不建位图。宽度语义与旧路径逐字一致（同 fb.dc 的 extentAdv / 同 glyphMetrics x scale）。
+    fn advOf(self: *TextSystem, cp: u32) f32 {
+        if (self.advs.get(cp)) |w| return w;
+        var w: f32 = 0;
+        var ids: [1]u16 = .{0};
+        const one: [1]u32 = .{cp};
+        self.face.glyphIndices(one[0..], ids[0..]) catch {};
+        if (ids[0] != 0) {
+            var mets: [1]dwrite.GlyphMetrics = undefined;
+            self.face.glyphMetrics(ids[0..1], mets[0..1]) catch {};
+            w = @as(f32, @floatFromInt(mets[0].advance_width)) * self.face.scale();
+        } else {
+            // 主字体没有这个字：沿回退链问宽度（GetTextExtentPoint32W，几微秒，不出位图）
+            for (self.fbs[0..self.fb_count]) |fb| {
+                const a = self.extentAdv(fb.dc, cp);
+                if (a > 0) {
+                    w = a;
+                    break;
+                }
+            }
+            if (w == 0) {
+                if (self.dc) |dc| w = self.extentAdv(dc, cp);
+            }
+        }
+        self.advs.put(self.alloc, cp, w) catch {};
+        return w;
+    }
+
     fn cellFor(self: *TextSystem, cp: u32) !Cell {
+        if (self.measuring > 0 and assertMeasureOn()) @panic("measure 触发了 rasterize");
         if (self.cache.get(cp)) |c| {
             atlas_hit += 1;
             return c;
@@ -494,6 +546,9 @@ pub const TextSystem = struct {
 
     /// 量一行文字的宽度（像素）
     pub fn measure(self: *TextSystem, text: []const u8) !f32 {
+        // T24-E：这段里禁止出位图（cellFor 会自检并在 FUN_ASSERT_MEASURE=1 时 panic）
+        self.measuring += 1;
+        defer self.measuring -= 1;
         var cps: [1024]u32 = undefined;
         const n = decode(text, &cps);
         if (n == 0) return 0;
@@ -526,10 +581,11 @@ pub const TextSystem = struct {
             }
         }
 
+        // T24-E：慢路径只量宽度。旧实现在这里调 cellFor —— 那是「为了知道多宽，先画一遍」，
+        // 中文每字约 150 us（GDI 轮廓 x4 超采样 + 图集上传），把 createFromString 拖到 1.6 s。
         var w: f32 = 0;
         for (cps[0..n]) |cp| {
-            const c = self.cellFor(cp) catch continue;
-            w += c.adv;
+            w += self.advOf(cp);
         }
         return w;
     }
