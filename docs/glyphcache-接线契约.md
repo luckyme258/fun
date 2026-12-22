@@ -4,7 +4,8 @@
 > 读盘失败 / CRC 不过 / 版本不符 / 写盘失败 —— **一律回落光栅，不抛错、不 panic、不 assert、不弹窗**。缓存是纯加速品，最坏结果是慢。
 
 只读依据：主树 `E:\codes\fun\src\gfx\text.zig`（1087 行）——`rasterize:570`、`cellFor:734`、`advOf:688`、`bulkAdvs:777`。
-磁盘格式不重写：见 `docs/字形磁盘缓存格式规格.md`（183 行，v3：28 B 头 + 32 B entry + hdr_crc + entry crc32）。
+磁盘格式不重写：见 `docs/字形磁盘缓存格式规格.md`（186 行，v3：28 B 头 + 32 B entry + hdr_crc + entry crc32）。
+落地事实（`88e0814`，以代码为准）：`magic="FGLY"`（`src/gfx/glyphcache.zig:87`）、`version=3`（`:92`）、`header_size=28`（`:94`）、`entry_header_size=32`（`:98`）、`max_file=8 MB`（`:102`）。
 
 ---
 

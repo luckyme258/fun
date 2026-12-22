@@ -333,7 +333,7 @@ RT 降级成只负责刻录、刻完立刻读回、内容一律不信任。滚�
 
 这与静态分析严丝合缝：prelude 正文 **261,118 B / 6,010 行、整段是一个 IIFE**、**反 bytecode 构造 0 处**（`eval(` / `new Function(` / 裸 `Function(` / `with(` / `import(` 五个模式全 0 命中）、字节 **100% 可 parse**（纯 JS 逻辑 94.6% / 声明性 5.4% / 动态构造 0%）。闭包**不是障碍**——`JS_WriteFunctionTag`（`quickjs.c:39254`）的 `closure_var` 表只写名字与槽位元数据（`:39304-39316`），**一个捕获值都不写**，捕获关系在运行期建闭包时重绑。`__zf_*` 在 prelude 里**全是全局查名**（32 次 / 20 个名、28 次裸调用、**0 处赋给局部**），反序列化后照样按名查，µs 级。**但 `JS_EvalFunction` 仍要建 692 个函数对象 + 69 张表 —— bytecode 省 parse+codegen，exec 一分不省。**
 
-规格与数据暂存 `C:\Windows\TEMP\t26_jswarm\`（`T26-JS预热-规格.md` 372 行、`T26-module与RCE-附页.md` 9,965 B、`jswarm_sites.csv` 17×23、`ext_scripts.csv` 181 URL），**待迁入 `docs/`**。
+规格与数据已迁入 **`docs/t26/`**（`88e0814`：`T26-JS预热-规格.md` 386 行、`T26-module与RCE-附页.md` 11,345 B、`jswarm_sites.csv` 1,992 B、`ext_scripts.csv` 32,268 B）；原 `C:\Windows\TEMP\t26_jswarm\` 副本不再是事实源。
 
 ## 里程碑
 
@@ -397,7 +397,7 @@ fun/                           # 仓库根（原 zigfly）
 ├─ test/                       # 35 个文件（27 .zig + 4 .c + 2 .cpp + wpt_harness.js + wpt_skip.txt）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
 └─ tools/                      # **10 个文件：9 个在用工具 + 1 个站点清单**（2026-12-22 归档后实测；`fix_crlf_text.py` 是一次性补丁、早在 `a4683d1` 就落在 `tools/patches/`，**不在根目录**）：`wpt_run.zig`（WPT 跑测器）+ `check_text.py`（编码自检：全项目 UTF-8 无 BOM）+ `js_api_scan.py`（JS API 扫描）+ `gen_t24_pages.py` / `gen_t24_zh_slices.py`（切片页生成）+ `t24_measure.ps1` / `t24_parse_split_run.ps1` / `site_probe.ps1`（度量与探针）+ `sel_probe.js` + `sites_23.txt`（站点清单，**现 17 站，以文件头为准**）
 │  └─ patches/                 # **45 个 `patch_*.py` 一次性改码脚本 —— 已全部应用进源码，只作历史留档，别运行、别当工具引用**（重跑会二次打补丁把文件改坏，见 `AGENTS.md` §9.26）
-└─ docs/                       # **35 份 .md，约 0.7 MB（体积主要在 WPT 基线 186 KB 与 TODO 157 KB）**。一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22（核心结论已被下一条推翻）/ PERF-网络混入parse-2026-12-22（更正 T19 归因：parse 里 86%+ 是网络等待）/ PERF-parse单位元素成本-2026-12-22 / P1-样式拆解实测 / T18-发布档崩溃-2026-12-22 / T24-JS能力上限抬升-2026-12-22 / T24-measure批量取宽-施工单-2026-12-22 / T25-站点级JS策略-2026-12-22（已降级为备选）/ T7-W-C-帧源接线设计 / JS-API-实测**、网站兼容清单（17 站）、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单，顶部总览唯一权威）+ TODO-归档
+└─ docs/                       # **42 份 .md + 4 份 .csv，约 846 KB（体积主要在 WPT 基线 186 KB 与 TODO 163 KB）；分类地图与权威关系见 `docs/README.md`**。一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22（核心结论已被下一条推翻）/ PERF-网络混入parse-2026-12-22（更正 T19 归因：parse 里 86%+ 是网络等待）/ PERF-parse单位元素成本-2026-12-22 / P1-样式拆解实测 / T18-发布档崩溃-2026-12-22 / T24-JS能力上限抬升-2026-12-22 / T24-measure批量取宽-施工单-2026-12-22 / T25-站点级JS策略-2026-12-22（已降级为备选）/ T7-W-C-帧源接线设计 / JS-API-实测**、网站兼容清单（17 站）、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单，顶部总览唯一权威）+ TODO-归档
 ```
 
 ## 许可证

@@ -71,7 +71,9 @@ error: process exited with code 5            <-- zig build 判 step 失败
 
 修后热缓存实测（缓存已含 526 字形，非冷启）：`[paint] doc=15.01 ms`、`[ttfp] open->pixel=172 ms`；`FUN_OPEN_TIMES=2` 第二次 `[paint] doc=1.59 ms`、`[ttfp]=94 ms`（net=0）。
 
-### 0.7　未证实（留账，不许当结论用）
+### 0.7　更正与未证实（留账，不许当结论用）
+
+- **更正（提交信息笔误）**：`a975835` 的提交说明写「文件格式 v1」，实际是 **v3** —— `src/gfx/glyphcache.zig:92` `version: u16 = 3`、`:94` `header_size = 28`、`:98` `entry_header_size = 32`、`:87` `magic = "FGLY"`。以代码和 `docs/字形磁盘缓存格式规格.md` 为准，提交信息不改写（已推送，不 force push）。
 
 - `[m] all` 同机 A/B：基线 c09f386 = 27.08 ms，A3 = 31.41 ms（+3–4 ms）。A3 未改 `advOf`/`bulkAdvs`/`prewarm` 一行，怀疑是「同进程多 8 MB blob 首次触页」，**没有单独埋点证明**。钉死办法：加 `FUN_DISK=0` 开关，同一份二进制开/关再跑同一页。
 - 冷启（缓存目录清空）在修复后的二进制上还没重跑一轮；0.6 里的 15.01 ms 是热数字。
