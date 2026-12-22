@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 luckyme258
+﻿// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! fun 浏览器主程序（v1 壳）。
@@ -730,6 +730,53 @@ fn traceFrame(kind: []const u8, t0: i64, t1: i64, t2: i64, tp: i64, t3: i64) voi
     });
 }
 
+// ---- [bin] 自证：三个输出目录并存（zig-out / zig-out-fast / zig-out-t24），
+// 日志必须自己说明数据出自哪份二进制，不靠人去查目录。----
+const FILETIME = extern struct { dwLowDateTime: u32, dwHighDateTime: u32 };
+const SYSTEMTIME = extern struct {
+    wYear: u16,
+    wMonth: u16,
+    wDayOfWeek: u16,
+    wDay: u16,
+    wHour: u16,
+    wMinute: u16,
+    wSecond: u16,
+    wMilliseconds: u16,
+};
+extern "kernel32" fn GetModuleFileNameW(h: ?*anyopaque, buf: [*]u16, n: u32) u32;
+extern "kernel32" fn GetFileTime(h: ?*anyopaque, c: ?*FILETIME, a: ?*FILETIME, w: *FILETIME) i32;
+extern "kernel32" fn GetFileSize(h: ?*anyopaque, hi: ?*u32) u32;
+extern "kernel32" fn FileTimeToSystemTime(ft: *const FILETIME, st: *SYSTEMTIME) i32;
+extern "kernel32" fn CloseHandle(h: ?*anyopaque) i32;
+
+fn printBinIdentity() void {
+    var wbuf: [512]u16 = undefined;
+    const n = GetModuleFileNameW(null, &wbuf, wbuf.len);
+    if (n == 0) return;
+    var ubuf: [1024]u8 = undefined;
+    const un = std.unicode.utf16LeToUtf8(&ubuf, wbuf[0..@intCast(n)]) catch return;
+    const path = ubuf[0..un];
+    // 0x80000000 = GENERIC_READ, 1/3/3 = share all, 3 = OPEN_EXISTING, 0x80 = NORMAL
+    var wpath: [512]u16 = undefined;
+    const wn = std.unicode.utf8ToUtf16Le(wpath[0 .. wpath.len - 1], path) catch return;
+    wpath[wn] = 0;
+    const h = CreateFileW(@ptrCast(&wpath[0]), 0x80000000, 7, null, 3, 0x80, null) orelse {
+        std.debug.print("[bin] path={s} mtime_utc=? bytes=?\n", .{path});
+        return;
+    };
+    defer _ = CloseHandle(h);
+    var bft: FILETIME = .{ .dwLowDateTime = 0, .dwHighDateTime = 0 };
+    var bst: SYSTEMTIME = .{ .wYear = 0, .wMonth = 0, .wDayOfWeek = 0, .wDay = 0, .wHour = 0, .wMinute = 0, .wSecond = 0, .wMilliseconds = 0 };
+    const size = GetFileSize(h, null);
+    if (GetFileTime(h, null, null, &bft) != 0 and FileTimeToSystemTime(&bft, &bst) != 0) {
+        std.debug.print("[bin] path={s} mtime_utc={d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} bytes={d}\n", .{
+            path, bst.wYear, bst.wMonth, bst.wDay, bst.wHour, bst.wMinute, bst.wSecond, size,
+        });
+    } else {
+        std.debug.print("[bin] path={s} mtime_utc=? bytes={d}\n", .{ path, size });
+    }
+}
+
 fn paintFull(s: *State) void {
     defer markTtfp(s); // T24-0：整帧（含内容）贴完就是「可读」
     const tr = s.frame_trace;
@@ -737,13 +784,7 @@ fn paintFull(s: *State) void {
     s.list.reset(bg_page);
     text.resetGlyphCount();
     paintContent(s);
-    if (s.frame_trace) {
-        // T24-A1 判据分母：可见字形 vs 需要上屏的字形。offscreen 先恒 0，
-        // 视口裁剪实测 ratio=100% 后已撤（见 docs/PERF-口径.md §4-J-5）。
-        std.debug.print("[raster] glyphs_total={d} visible={d} offscreen=0 ratio=100.0%\n", .{
-            text.g_glyphs_drawn, text.g_glyphs_drawn,
-        });
-    }
+    if (s.frame_trace) text.printRasterStats();
     paintChrome(s);
     syncAtlas(s);
     const t1 = if (tr) gfx.nowNs() else 0;
@@ -1678,6 +1719,7 @@ pub fn main() !void {
     g_ready = true;
     paintFull(&st);
 
+    printBinIdentity();
     std.debug.print("[app] driver={d} 上屏={s} 画布 {d}x{d} · 配置目录 {s}\n", .{
         r.driver_type, @tagName(st.mode), canvas_w, canvas_h, pdir,
     });

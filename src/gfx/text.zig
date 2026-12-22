@@ -282,10 +282,32 @@ const fallback_families: [2][:0]const u16 = .{
     std.unicode.utf8ToUtf16LeStringLiteral("Segoe UI Symbol"),
 };
 
-/// T24-A1 取证：这一帧真正进图集（含命中）的非空白字形数 —— 判断「视口裁剪值不值得做」的分母
+/// 这一帧真正进图集（含命中）的非空白字形数
 pub var g_glyphs_drawn: usize = 0;
+/// 光栅账：distinct = 本进程首次光栅的码点；repeat = 同一码点第二次光栅；
+/// full = 图集装不下（AtlasFull）。判据：repeat+full > 20% 先修缓存策略，否则才谈降单字成本。
+pub var g_ras_n: usize = 0;
+pub var g_ras_repeat: usize = 0;
+pub var g_ras_full: usize = 0;
+var g_seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+var g_seen_alloc: ?std.mem.Allocator = null;
+
 pub fn resetGlyphCount() void {
     g_glyphs_drawn = 0;
+}
+
+/// 一行打出光栅账（只在 FUN_FRAME=1 时由 main 调）
+/// 注意：`distinct` 用进程级 seen 表算，所以它是「本进程首次见」而不是「本页首次见」。
+pub fn printRasterStats() void {
+    const distinct = g_ras_n - g_ras_repeat;
+    const ratio: f64 = if (g_ras_n == 0) 0 else @as(f64, @floatFromInt(g_ras_repeat + g_ras_full)) * 100.0 / @as(f64, @floatFromInt(g_ras_n));
+    std.debug.print("[glyph] drawn={d} rasterize={d} distinct={d} repeat={d} full={d} repeat+full={d:.1}%\n", .{
+        g_glyphs_drawn, g_ras_n, distinct, g_ras_repeat, g_ras_full, ratio,
+    });
+    // 打完清零：这行是「本次 paint 的账」，不是累计
+    g_ras_n = 0;
+    g_ras_repeat = 0;
+    g_ras_full = 0;
 }
 
 /// T24-E 断言开关：0=未知 / 1=开 / 2=关（只读一次环境变量）
@@ -381,6 +403,15 @@ pub const TextSystem = struct {
     /// `dc` 决定用哪套字体画（主字体或某个回退字体）。
     fn rasterize(self: *TextSystem, dc: HDC, cp: u32) !CachedGlyph {
         const ss = self.ss;
+        // T24-A1 取证：这里是所有光栅的唯一入口，distinct / repeat 就在这里判
+        g_ras_n += 1;
+        {
+            if (g_seen_alloc == null) g_seen_alloc = self.alloc;
+            const gop = g_seen.getOrPut(g_seen_alloc.?, cp) catch null;
+            if (gop) |e| {
+                if (e.found_existing) g_ras_repeat += 1;
+            } else g_ras_repeat += 1;
+        }
 
         var gm: GdiGlyphMetrics = undefined;
         const mat = Mat2{
@@ -440,7 +471,11 @@ pub const TextSystem = struct {
             }
         }
 
-        const rect = self.atlas.addGray(dw, dh, out, dw) orelse return error.AtlasFull;
+        const rect = self.atlas.addGray(dw, dh, out, dw) orelse {
+            g_ras_full += 1; // T24-A1 取证：图集装不下 = 等于被挤掉
+            return error.AtlasFull;
+        };
+
         const inv: f32 = 1.0 / @as(f32, @floatFromInt(ss));
         self.rasterized += 1;
         return .{

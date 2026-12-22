@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 luckyme258
+﻿// SPDX-FileCopyrightText: 2026 luckyme258
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! 真页面宿主：把 litehtml 的 30 个容器回调翻成 DrawList 图元。
@@ -536,6 +536,11 @@ fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.fun_font_desc, out: [*c]zf
 pub var hstat_measure_n: u64 = 0;
 pub var hstat_measure_ns: u64 = 0;
 pub var hstat_measure_bytes: u64 = 0;
+/// 调用长度分档（判「每字一次调用」还是「每段重解 utf8」）
+pub var hstat_len_short: u64 = 0; // 1..3 B（单个 1-3 字节字，含 3 字节汉字）
+pub var hstat_len_word: u64 = 0; // 4..24 B
+pub var hstat_len_long: u64 = 0; // >24 B
+pub var hstat_max_len: u64 = 0;
 pub var hstat_font_n: u64 = 0;
 pub var hstat_font_ns: u64 = 0;
 
@@ -543,6 +548,10 @@ pub fn resetHostStats() void {
     hstat_measure_n = 0;
     hstat_measure_ns = 0;
     hstat_measure_bytes = 0;
+    hstat_len_short = 0;
+    hstat_len_word = 0;
+    hstat_len_long = 0;
+    hstat_max_len = 0;
     hstat_font_n = 0;
     hstat_font_ns = 0;
 }
@@ -553,6 +562,10 @@ pub fn printHostStats() void {
     std.debug.print("[host] measure n={d} bytes={d} {d:.1} ms ({d:.0} ns/B) fontFor n={d} {d:.1} ms\n", .{
         hstat_measure_n, hstat_measure_bytes, @as(f64, @floatFromInt(hstat_measure_ns)) / 1e6, per_b,
         hstat_font_n, @as(f64, @floatFromInt(hstat_font_ns)) / 1e6,
+    });
+    const per_call: f64 = if (hstat_measure_n == 0) 0 else @as(f64, @floatFromInt(hstat_measure_ns)) / @as(f64, @floatFromInt(hstat_measure_n));
+    std.debug.print("[host] measure len<=3B={d} 4-24B={d} >24B={d} max={d}B ns_per_call={d:.0}\n", .{
+        hstat_len_short, hstat_len_word, hstat_len_long, hstat_max_len, per_call,
     });
 }
 
@@ -573,6 +586,9 @@ fn cbTextWidth(user: ?*anyopaque, t: [*c]const u8, font: usize) callconv(.c) f32
     hstat_measure_n += 1;
     hstat_measure_ns += @intCast(gfx.nowNs() - t0);
     hstat_measure_bytes += s.len;
+    if (s.len <= 3) hstat_len_short += 1 else if (s.len <= 24) hstat_len_word += 1 else hstat_len_long += 1;
+    if (s.len > hstat_max_len) hstat_max_len = s.len;
+
     return w;
 }
 
