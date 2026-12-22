@@ -14,6 +14,101 @@
 
 ---
 
+## 0A　2026-12-22 20:5x　T18：桌面档 `0xC0000005 @0x7b3cc` = prewarm 读已释放页，已修
+
+> 编号约定：`0A` 比 `0` 新。不改已有编号，只往上加。
+
+### 0A.1　先纠正一件事：T18 原来记错了档案
+
+我先前在 `TODO.md` 里写的是「只在桌面路径触发、偏移 `0x69b42`」。查了事件日志（`Application Error`，`fun.exe`，2026-12-22 全天共 **40 条**），按「路径 + 偏移」归类是 **11 组**，其中：
+
+| 次数 | 路径 | 偏移 | 时间 |
+|---|---|---|---|
+| 12 | `E:\codes\fun\zig-out-fast\bin\fun.exe` | `0xa8f49` | 18:23:40–18:46:08 |
+| 7 | 同上 | `0x8d7c5` | 16:30:14–16:31:54 |
+| **5** | **`C:\Users\Administrator\Desktop\fun.exe`** | **`0x7b3cc`** | **18:07:39–18:11:47** |
+| 3 | `E:\codes\fun\zig-out\bin\fun.exe` | `0xee9f` | 03:27:15–03:27:38 |
+| 3 | `zig-out-fast\bin\fun.exe` | `0x6e323` | 17:29:55–17:30:10 |
+| 2 | `E:\codes\fun\zig-out\bin\fun.exe` | **`0x69b42`** | 03:27:43–03:27:50 |
+| 2 | 同上 | `0x136530` | 07:20:51–07:21:51 |
+| 2 | 同上 | `0x6a02d` | 03:29:22–03:30:38 |
+| 2 | 同上 | `0xb5d5d` | 03:32:28–03:32:36 |
+| 1 | `zig-out-fast\bin\fun.exe` | `0xa8ee7` | 18:21:41 |
+| 1 | `zig-out\bin\fun.exe` | `0x69ead` | 03:28:30 |
+
+所以：**`0x69b42` 是凌晨 03:27 老 `zig-out` 档的崩溃，跟桌面档无关**；桌面档真正的偏移是 **`0x7b3cc`**，5 次，集中在 18:07–18:11（也就是 18:01:07 那个构建出来的头几分钟）。上一版文档把两件事写成一件，已改。
+
+### 0A.2　桌面档与 `fun_try` 是同一个二进制
+
+`C:\Users\Administrator\Desktop\fun.exe` 与 `E:\fun_try\zig-out\bin\fun.exe`：**5,638,656 B / 12-22 18:01:07 / SHA256 前 12 位 `23A6B6B9374D`**，逐字节同源。
+⇒ 崩溃不是「哪个二进制」的问题，是**执行到的那条路径**的问题。同一份二进制我今天跑了 6 把（1x/2x/3x × 两个 cwd）**全部 EXIT:0**，说明它是**时序/内存相关**，不是稳定复现。
+
+### 0A.3　偏移 → 函数（没有调试器也能定位）
+
+本机没有 `cdb`/`windbg`/`procdump`，二进制也没有符号表（`zig objdump --symbols`：`No symbol table found`，无 DWARF）。改用 PE 自带的 **`.pdata`（RUNTIME_FUNCTION 表，8,490 条）** 把 RVA 圈到函数，再用 capstone 反汇编这个函数：
+
+```
+rva=0x7b3cc   in func [0x7b1f0, 0x81479)  size=25225   func+0x1dc
+```
+
+该函数 6,132 条指令里**只引用了 1 个字符串字面量**：`'bulk advance '` —— 对应 `text.zig:1948` 的 `@panic("bulk advance 与逐字 GetTextExtentPoint32W 不一致")`，即 `TextSystem.prewarm()`（函数被内联撑到 25 KB）。
+
+崩溃点指令原文：
+
+```
+0007b3c3  cmp      r12, rbx
+0007b3c6  jae      0x14007b543
+0007b3cc  movzx    eax, byte ptr [rsi + rdx]      <-- 崩在这
+0007b3d0  test     al, al
+0007b3d2  jns      0x14007b3b9
+```
+
+`movzx eax, byte [rsi+rdx]` + `test al,al / jns`（ASCII 快路径）= **UTF-8 扫描循环里读一个字节**。这不是边界检查跳的（那会 panic 不是 AV），是**指针本身已无效**。
+
+### 0A.4　根因：`g_pre_src` 是借用切片，调用方随后就 free 了
+
+```zig
+// text.zig:675
+var g_pre_src: ?[]const u8 = null;
+// text.zig:689（修前）
+pub fn setPrewarmSource(src: []const u8) void { g_pre_src = src; g_pre_gen +%= 1; }
+```
+
+```zig
+// main.zig:1279 进入 openPage 就挂上 defer
+defer { alloc.free(p.url); if (p.html.len > 0) alloc.free(p.html); ... alloc.destroy(p); }
+// main.zig:1317
+text.setPrewarmSource(p.html);
+```
+
+`p.html` 是 `page_allocator` 上的堆块。`setPrewarmSource` 只存了裸切片，**函数一返回 `p.html` 就被 `VirtualFree`**；而 `prewarm()` 由「下一次 `measure()` 且代数不同」触发（`text.zig:1980`），完全可能发生在 free **之后**（脚本跑完的重排、二次 render 都算一次 measure）——那时扫的就是已释放页 → `0xC0000005`。
+
+为什么只在桌面档看到：取决于 free 与 prewarm 的先后，属于**能踩到才炸**的 UAF，不是每次必炸。这解释了「debug 不崩、release 崩」「同一二进制有时崩有时不崩」。
+
+### 0A.5　修复
+
+1. `setPrewarmSource` 改为**自己持有一份拷贝**（`g_pre_buf: std.ArrayListUnmanaged(u8)` + `appendSlice`），生命周期归 `text.zig`；拷贝失败则 `g_pre_src = null`（宁可不预热，绝不拿着借用指针往下走）。一次拷贝 = 一页 html（本机测试页 223 KB 量级），代价远小于一次 AV。
+2. 顺带修一个假数字：`prewarm` 的 `_t1/_t2/_t3` 初值是 `0`，提前 `return` 时 `defer` 里减出来的是「开机至今的纳秒」，日志会打出 `gdi=316160042us`（≈316 s = 机器 uptime）。改成从 `_t0` 起步。
+
+### 0A.6　修后复测（本机，2026-12-22 20:38–20:40）
+
+二进制：`E:\codes\fun\zig-out\bin\fun.exe`，5,714,432 B / 20:17:20（含上面两处改动）。
+环境：`FUN_OPEN=http://127.0.0.1:18081/dom_home.html`（685,055 B 本地页）+ `FUN_SHOT` 自动退出；swapchain 拿不到（`hr=0x887A0022`）走 GDI 1:1 回落，同上次口径。
+
+| 用 | 退出码 | 耗时 | bmp | `[adv] prewarm` 行 | `[paint]` 行 | 假 `gdi=` 行 |
+|---|---|---|---|---|---|---|
+| 1x | **0** | 24,557 ms | 2,100,054 B | 8 | 1 | 0 |
+| 2x | **0** | 37,834 ms | 2,100,054 B | 16 | 2 | 8（修前口径，未重编） |
+| 3x | **0** | 53,913 ms | 2,100,054 B | 24 | 3 | 16（同上） |
+
+`zig build test`：**All 10 tests passed.**（`rc=0`）。
+
+### 0A.7　这张账的边界（不许越界引用）
+
+- **没有做出「复现 → 修复 → 复现消失」的闭环。** 修复前我在同样条件下跑了 6 把（1x/2x/3x × 桌面/`fun_try`）全部 EXIT:0，一次都没炸。所以本节的说服力来自**代码级 UAF 成立**（借用切片 + 立即 free + 异步 prewarm）+ **修后不再存在悬空读**，不是来自复现实验。
+- 桌面档那 5 次崩溃**只有偏移**，没有 dump、没有调用栈（本机无调试器、WER 没留 dump）。函数归属靠 `.pdata` + 唯一字符串 `'bulk advance '` 两条独立证据交叉，不是猜的，但也不是栈。
+- 上表 2x/3x 那 8/16 行假 `gdi=` 是**计时修复前的二进制**打出来的；计时修复已在源码里，重编后应为 0，这一条等下一轮复测补数（**没补到就不许引用**）。
+
 ## 0　2026-12-22 19:0x　A3-P0：退出路径 use-after-free（0xC0000005），已修（编号按插入顺序，0 = 最新）
 
 ### 0.1　条件

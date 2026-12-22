@@ -1370,3 +1370,19 @@ option 拆成 selectedness（可脏）+ defaultSelected（内容属性），inde
 - 嵌套 iframe 没探针（同一套代码理论上能用）。
 - 一次 `__frameLoad` 重建整个子文档，不做增量导航（本阶段没有导航语义）。
 
+## 归档-2026-12-22（第三批：T18 结案正文）
+
+> 从 `docs/TODO.md` 整段搬运，未改一字。
+
+## T18　发布档崩溃：脚本跑完后的第二次 `fun_doc_render` 崩 0xC0000005 —— **P0 阻塞，排查中**
+
+只在**桌面路径**的 `fun.exe` 上触发，`zig-out` 下的 debug / fast 档不崩；两次 WER 记录偏移一致（`0x69b42`），说明是确定性路径不是随机内存踩踏。
+
+取证现状（可复跑，未结案）：
+- 触发点：脚本执行完毕后第二次进入 `fun_doc_render`。第一次上屏正常、页面可见。
+- A/B 已做：同源码 `55bb16f` 的四个二进制 —— `E:\fun_try\zig-out\bin\fun.exe` = 0、桌面旧 `fun.exe` = 0、`zig-out\bin` 旧档 = 0、A3 后 `zig-out-fast\bin\fun.exe` = **-1073741819**。最后一份的崩已定位为 A3 的 `g_disk_reg` 悬空指针（见台账 §0，已修）；**桌面路径那一份的 `0x69b42` 仍无人认领**。
+- 未做：拿桌面那份跑 `cdb -c "g"` 抓调用栈；未对比桌面 vs `zig-out` 两边的加载路径差异（怀疑与 cwd / 相对资源路径有关，`FUN_OPEN` 的 `file:///` 一向 `ok=false`，见台账 §6）。
+
+判据（结案标准）：桌面路径 `fun.exe` 连开 3 次 `FUN_OPEN_TIMES=3` 退出码全 0，且 `zig build test` 仍 10/10。
+
+> 注意：这单与 A3-P0（已在 `a975835` 修复）是**两回事**，别被"现在不崩了"骗过去 —— A3 修的是 `zig-out-fast` 那一份。
