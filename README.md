@@ -148,10 +148,15 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 | T17 | 外壳体验四件（可感知反馈） | ✅ 2026-12-22，`ae59dea`：地址栏下 3px 进度条（按真实经过时间推进，完成后再亮 240ms）/ `WM_MOUSEMOVE` 命中 `<a href>` 变手型 + 链接盒子铺淡蓝底 / 按下位置 170ms 淡出蓝点 / `[perf]` 抓取·解析排版·脚本 分段日志 |
 | T17-A | 首屏先出（脚本前先上屏一帧） | ✅ `page.zig` 拆成 `openShell` / `runScripts`，`host.defer_scripts` 让探针与 bench 语义不变；实测必应页「可滚高度」早于脚本阶段打印 |
 | T17-B | 4xx 错误页说人话 | 🚧 编译通过，**未真机复验**：4xx 单独出「网站拒绝了这次请求（HTTP nnn）」，不再把 650 字节错误页当正文排版；空白页给三行成因 |
-| T18 | **发布档崩溃** | ⛔ **P0 阻塞**：`-Drelease`(ReleaseSmall) 与 `-Dfast`(ReleaseFast) 都在「脚本跑完的第二次 `fun_doc_render`」崩 0xC0000005，WER 偏移 `0x69b42`（两次一致），debug 不崩。**2026-12-22 实测缩小范围**：同一份代码在 ReleaseFast 下跑 `bench` 5 页 × 10 轮**零崩溃**，说明不是「O3 把 litehtml 编坏」，而是桌面路径特有（swapchain / 窗口回调 / `script_pending` 分支）。**它不解决就拿不到任何有意义的性能数字** |
+| T18 | **发布档崩溃** | ⛔ **P0 未关**：`-Drelease`(ReleaseSmall) 与 `-Dfast`(ReleaseFast) 都在「脚本跑完的第二次 `fun_doc_render`」崩 0xC0000005，WER 偏移 `0x69b42`（两次一致），debug 不崩。**2026-12-22 缩小范围**：`bench -Dfast` 5 页 × 10 轮**零崩溃**，且 bench 走同一条 `runScripts → rerender` 链 → 「litehtml 二次 render 在 O3 必崩」**被证伪**，改为「只在桌面路径触发」。**注意口径**：这一条只挡「发布档出货」，不挡 `-Dfast` 桌面帧计时（§性能现状的数字都是后者量出来的） |
 | T19 | **parse 慢的真因归因** | ✅ 2026-12-22：必应页 104 KB / 478 元素，2.8 s 里 gumbo **7 ms**、建 DOM **24 ms**、图片 **56 ms**、**`el_link` 2.25 s**。网络已被证伪（bench 用假地址，94 次 `import_css` 全 `bad_scheme`，一次 HTTP 没发，2.2 秒照样在）。`docs/PERF-parse归因-2026-12-22.md` |
 | T19-A | `import_css` 复用接收缓冲 | ✅ `828ca33`：原来每次回调都 `std::vector<char>(512*1024)`（值初始化=整块清零），94 次 = 48 MB 无谓写；改 `thread_local` + `new char[]`。`pa: el_link` **2277 → 745 ms**，file 页 parse **2808 → 1392 ms**（debug 档） |
 | T19-B | `Caps.max_sheets = 8` 太小 | ⛔ **P0 正确性**：必应一页 94 张样式表，真机（真实 `doc_url`）只抓前 8 张、**86 张被 `too_many` 丢弃** → 排版必然失真。不是性能问题，要单独修 |
+
+| T20 | 适配层只编一次（构建结构：litehtml C++ 静态库不再被每个 step 重编） | ✅ 完成，`AGENTS.md` §9.13 |
+| T21-A | `script` 段三段拆解（`rt` / `install` / `run`） | ✅ 完成 2026-12-22：建引擎 **0.36–0.95 ms**、装 prelude **35.0–35.6 ms（97%）**、页面自己脚本 2.5 ms；`Page.hasAnyScript()` 让无脚本页整段归零（`l` 页 120.3 → **0**）。剩余底价交 T21-C（qjsc 预编译，5–10 ms，已延后）。`docs/PERF-口径.md` §4-B |
+| T22 | **交互帧口径**（bench 六段之外的第二种仪器） | ✅ 完成 2026-12-22：`FUN_FRAME=1` 打 `[frame] full\|chrome\|content build/submit/present/total`；真页首帧 **44.59 ms**（build 35.31 主要是 layout）、稳态滚动 **7.8–10.1 ms**，并且量出 present 里 **96% 是 GPU→CPU 回读**而非 BitBlt。`docs/PERF-口径.md` §4-C |
+| T23 | **把滚动从 GPU 路径里整个搬出去** | ✅ 完成 2026-12-22（三小步，每步都做像素等价验收 `diffpx=0 maxdiff=0`）：**T23-b** 条带绘制 + 一帧一次 DC（`967518e`）；**T23-c** 环形像素带 + RT 只当刻录机，滚动帧零 GPU（`b88761e`）；**T23-d** 主循环轮询改事件驱动阻塞等待（`aee4659`）。典型滚动帧 **9.9–12.1 → 0.19–0.25 ms**、事件→像素 **0.25–0.26 ms**。`docs/PERF-口径.md` §4-D/§4-E/§4-F/§4-G |
 
 跑法：`zig build check`（一把梭，**16 个 step**：外壳层单测 10/10 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK` + `net` 单测 + `url` 单测 + T7-D 可变树 34/34 + `css` + `images` + `t7e-rect` + `t7e-script` + `t7e-iframe` + `frames`；**不含脏矩形单测**——那条只在 `zig build test` 里；本机实测：热缓存 15.8 s、冷缓存十几分钟（2026-12-20 23:07 实测，16 个 step 全绿 exit=0）。
 单跑清单（分六类，**完整 34 个 step 与 14 个自建选项以 `zig build --help` 为准**，列表见 `docs/项目梳理-2026-12-19.md` §3）：
@@ -163,7 +168,37 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 - **仪表**：`bench -Dfast -Dbench-runs=20`（时间，六段分档 + `zig-out\bench.json`，口径 `docs/PERF-口径.md`）；`bench-res -Dfast -Dalloc-perf=true -Dbench-runs=10`（资源，rss/分配/存活/CPU/体积 + `zig-out\bench_res.json`，口径 `docs/PERF-资源.md`；不给 `-Dalloc-perf` 也能跑，但分配与存活两列恒 0）。`-Dfast` = 全局 ReleaseFast，`-Drelease` 是 ReleaseSmall 体积档，两者别混。
 - **其他**：`parse-split`（解析分段）、`t7b`（真窗口联调）。
 
-待办与工单统一记在 **`docs/TODO.md`**（顶部状态总览是唯一权威）。**一句话现状：能上网了，正在解决「慢」。** T1–T7（含 T7-F A+B）、T10、T13、T15、T16、T17 已完成；T7-E 进行中 **90.04%**；T7-W 进行中；**T18（发布档崩溃）是唯一 P0 阻塞**，它挡住全部性能验收；**T19-B（`max_sheets=8`）是并列的正确性缺陷**。实施记录见 `docs/TODO-归档.md`，整体盘点见 `docs/项目梳理-2026-12-19.md`（已复核到 12-22）。
+待办与工单统一记在 **`docs/TODO.md`**（顶部状态总览是唯一权威）。**一句话现状：能上网，滚动已经是亚毫秒，慢的部分只剩「页面变了要重建」这一条路。** T1–T7（含 T7-F A+B）、T10、T13、T15、T16、T17、T20–T23 已完成；T7-E 进行中 **90.04%**；T7-W 进行中；**P0 还挂两个真问题：T18（发布档崩溃，只挡出货不挡 `-Dfast` 计时）、T19-B（`max_sheets=8`，必应一页 94 张样式表被丢 86 张，排版必失真）**；T10-C（资源四条线全部超线）与 **T7-S2（23 站真站体检）** 长期挂着 —— 现在所有性能数字都来自一个 1300 图元的自制长页，真站表现仍未知。实施记录见 `docs/TODO-归档.md`，整体盘点见 `docs/项目梳理-2026-12-19.md`（已复核到 12-22）。
+
+## 性能现状（2026-12-22，滚动这条线）
+
+本机口径：AMD A4-5300（1 核 2 逻辑）+ HD 7480D，`CreateSwapChain` 恒返 `0x887A0022`（远程会话典型），
+所以**全程 GDI 1:1 上屏**，没有 GPU 可借；桌面帧在 `-Dfast`（ReleaseFast）档量，页面为自制 40 KB / 80 段长页。
+
+| 口径 | 优化前（T22） | 现在（T23-d） |
+|---|---|---|
+| 典型滚动帧 `total` | 9.9–12.1 ms | **0.19–0.25 ms（p50 0.21）** |
+| 最差帧 | 12.1 ms | 14.64 ms（每 660 px 一次刻录，仍在 16.7 ms 一帧预算内） |
+| 9 次滚轮合计 | ~90 ms | **25.5 ms** |
+| **事件→像素**（用户真正感知的） | 未量；轮询理论平均白等 4 ms | **0.25–0.26 ms** |
+| 零 GPU 帧占比 | 0/9 | **7/9** |
+| 真页首帧（含 layout） | 44.59 ms | 44.59 ms（T22 时点实测；**T23 只动内容帧，整页帧没重新量，这是下一块**） |
+
+做到这一点的**关键不是算得快，是不算**：把「窗口像素真值」从 D3D 的 RT 搬到 CPU 侧 2 屏高环形带，
+RT 降级成只负责刻录、刻完立刻读回、内容一律不信任。滚动于是变成「在带上滑一下」——
+`scrollBy` 只改 `scroll_y`，不重排、不提交图元、不碰 GPU，绝大多数帧只是 1–2 次 blit。
+三条不变量（环覆盖判定 / 环满时滑 `lo` / 读回不跨环）写在代码注释与 `docs/PERF-口径.md` §4-E。
+
+**已经判死、别再翻的三条路**（都有实测证据）：`Map` + `D3D11_MAP_FLAG_DO_NOT_WAIT` 异步回读（本机
+`hr=0x80070057`，老 AMD 驱动不认该标志）、空闲时预刻下一屏（造出 31.91 ms 异常帧）、
+把环形带从 2 屏加到 8 屏（总栅格量不变，CPU 收益为零）。
+
+**还没逼近的下界**：滚 `dy` 行只需要 `w·dy·4 = 288 KB` 新像素，现在一次刻录产生 2.64 MB，差 9 倍。
+下一步要拿 `openTimed` 拆开刻录帧 `paint=7.86 ms` 里「layout」与「图元发射」各占多少，
+才决定投分块栅格缓存还是样式/布局 memo —— 这个数不出来，两个方向都只能靠猜。
+
+详见 [`docs/PERF-口径.md`](docs/PERF-口径.md)（§4-C 交互帧仪表、§4-D 回读三段、§4-E 滚动三不变量、
+§4-F 环形带、§4-G 轮询改阻塞）。
 
 ## 里程碑
 
@@ -175,7 +210,7 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 
 **1–5 全部已完成**（2026-12-22 复核）：骨架、文本、解析布局、脚本、导航都跑通了，真窗口里能打开必应 / 百度 / CSDN / GitHub。
 
-6. **性能与真实体验**（进行中）：先把发布档崩溃修掉（T18）拿到真实数字，再修样式表被丢（T19-B）、外链脚本并发与缓存（T17-C/D）、跳过无变化重排（T17-E）。
+6. **性能与真实体验**（进行中）：滚动已经压到亚毫秒（T23，见上节）。剩下三块，按收益排：①**刻录帧 14.6 ms 的内部构成没拆**（layout vs 图元发射），它是「页面变了」那条路的地基；②**T19-B 样式表被丢 86/94** 是正确性缺陷，不修则排版必然失真；③外链脚本并发与缓存（T17-C/D）、页面没变就不重排（T17-E）。T18（发布档崩溃）只挡出货，不挡计时。
 
 ## 外壳层（`src/shell/`）来源
 
@@ -216,10 +251,11 @@ fun/                           # 仓库根（原 zigfly）
 │  ├─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
 │  ├─ net/                     # T13/T15：http.zig（WinHTTP 主文档抓取）/ encoding.zig（字符集）/ url_join.zig / css.zig（外链 CSS 抓取 + @import 递归）
 │  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，3,446 行）+ script.zig（页面脚本宿主：内联 script + 微任务抽干）
-│  └─ page/                    # page.zig（文档 + 容器 + 滚动 + draw + 子文档挂载）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）/ frames.zig（T7-F-B 子文档上屏）/ images.zig（图片 LRU 纹理槽）/ url.zig / address.zig
+│  ├─ page/                    # page.zig（文档 + 容器 + 滚动 + draw + 子文档挂载）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）/ frames.zig（T7-F-B 子文档上屏）/ images.zig（图片 LRU 纹理槽）/ url.zig / address.zig
+│  └─ main.zig                 # 桌面出口：窗口 + 消息循环（事件驱动阻塞）+ 三种帧 full/chrome/content + 环形像素带 + 上屏
 ├─ test/                       # 32 个文件（27 .zig + 4 .c + wpt_harness.js）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
 ├─ tools/                      # wpt_run.zig（WPT 跑测器）+ check_text.py（文本编码自检：全项目 UTF-8 无 BOM）
-└─ docs/                       # 一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22**、网站兼容清单、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单）+ TODO-归档
+└─ docs/                       # 一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22 / PERF-网络混入parse-2026-12-22（更正 T19 归因）/ T18-发布档崩溃-2026-12-22**、网站兼容清单、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单）+ TODO-归档
 ```
 
 ## 许可证
