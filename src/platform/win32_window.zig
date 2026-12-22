@@ -101,6 +101,13 @@ extern "user32" fn SetForegroundWindow(h: HWND) callconv(.winapi) i32;
 extern "user32" fn PeekMessageW(msg: *MSG, h: ?HWND, min: u32, max: u32, remove: u32) callconv(.winapi) i32;
 extern "user32" fn TranslateMessage(msg: *const MSG) callconv(.winapi) i32;
 extern "user32" fn DispatchMessageW(msg: *const MSG) callconv(.winapi) isize;
+extern "user32" fn MsgWaitForMultipleObjectsEx(n: u32, hs: ?*const anyopaque, ms: u32, mask: u32, flags: u32) callconv(.winapi) u32;
+
+/// MsgWaitForMultipleObjectsEx 的返回值
+pub const WAIT_TIMEOUT: u32 = 258;
+pub const INFINITE: u32 = 0xFFFFFFFF;
+/// 队列里有任何输入（键盘/鼠标/重绘/定时器/投递消息）就醒
+const QS_ALLINPUT: u32 = 0x04FF;
 extern "user32" fn PostMessageW(h: HWND, m: u32, w: usize, l: isize) callconv(.winapi) i32;
 extern "user32" fn GetClientRect(h: HWND, r: *RECT) callconv(.winapi) i32;
 extern "user32" fn AdjustWindowRectEx(r: *RECT, style: u32, menu: i32, ex_style: u32) callconv(.winapi) i32;
@@ -486,6 +493,16 @@ pub const Window = struct {
         var rc: RECT = undefined;
         if (GetUpdateRect(self.hwnd, &rc, 0) != 0) _ = UpdateWindow(self.hwnd);
         return true;
+    }
+
+    /// 阻塞到「队列里有事」或超时（INFINITE = 一直等）。**不消费消息**，醒来仍由 pump 处理。
+    ///
+    /// 为什么要有这个：原来是「非阻塞取消息 + 没事 sleepMs(8)」。消息到达时刻在休眠窗口里
+    /// 均匀分布，按 M/D/1 的轮询等待，每次交互平均白等 τ/2 = 4 ms、最坏 8 ms —— 而一帧滚动
+    /// 只要 0.2 ms。也就是说交互延迟的九成在「等醒」，不在算。改成事件驱动后这段直接归零。
+    /// 异步完成走的是 PostMessageW（WM_APP_LOADED / WM_APP_FAILED），同样会把它唤醒。
+    pub fn waitMsg(timeout_ms: u32) void {
+        _ = MsgWaitForMultipleObjectsEx(0, null, timeout_ms, QS_ALLINPUT, 0);
     }
 
     pub fn isVisible(self: Window) bool {

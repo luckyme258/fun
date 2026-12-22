@@ -421,6 +421,9 @@ const State = struct {
 var st: State = undefined;
 /// 建窗时消息会立刻打进来，那时 st 还没挂好
 var g_ready = false;
+/// 最近一条滚轮消息到达的单调时刻（ns）。0 = 没有待结算的交互。
+/// 延迟只能这么量：量 total 是自欺，量「事件→像素」才是用户感知的那个数。
+var g_msg_ns: i64 = 0;
 
 /// `nav` 的 resolver：只认「刚下载好的这一份」
 var g_pre: ?*Load = null;
@@ -738,6 +741,7 @@ fn paintContentOnly(s: *State) void {
         presentShadow(s, cr, v);
         const t2 = gfx.nowNs();
         if (tr) traceBand(0, 0, t1 - t0, t2 - t0);
+        traceLatency(t2);
         s.shown_scroll = v;
         s.shadow_scroll = v;
         s.content_dirty = false;
@@ -772,6 +776,7 @@ fn paintContentOnly(s: *State) void {
         s.shown_scroll = v;
         s.shadow_scroll = v;
         s.content_dirty = false;
+        traceLatency(gfx.nowNs());
         return;
     }
 
@@ -827,6 +832,16 @@ fn tryBand(s: *State, cr: page.zf.fun_rect, anchor: i32, lo: i32, hi: i32) BandT
         std.debug.print("[present] band anchor={d} lo={d} hi={d}\n", .{ anchor, lo, hi });
     }
     return bt;
+}
+
+/// 结算「事件→像素」：滚轮消息进队 → 这一帧贴完的墙钟间隔。一个事件只结算一次。
+fn traceLatency(t_pixel: i64) void {
+    const t0 = g_msg_ns;
+    if (t0 == 0) return;
+    g_msg_ns = 0;
+    std.debug.print("[lat] wheel->pixel={d:.2} ms\n", .{
+        @as(f64, @floatFromInt(t_pixel - t0)) / 1_000_000.0,
+    });
 }
 
 fn traceBand(paint: i64, rb: i64, blit: i64, total: i64) void {
@@ -1318,6 +1333,7 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
         .timer => {},
         .loaded => |ok| onLoaded(s, ok),
         .wheel => |d| {
+            g_msg_ns = gfx.nowNs(); // 事件时刻：滚轮→像素的起点
             if (s.hist_open) {
                 s.hist_open = false;
                 s.chrome_dirty = true;
@@ -1590,7 +1606,7 @@ pub fn main() !void {
                 } else if (st.chrome_dirty) {
                     paintChromeOnly(&st);
                 }
-                sleepMs(4);
+                if (!st.content_dirty and !st.chrome_dirty) win32.Window.waitMsg(4);
             }
             std.debug.print("[app] 循环结束：加载中={} 历史={d} 条 形状={d}\n", .{
                 st.loading, shell.history.count(), list.shapeCount(),
@@ -1633,7 +1649,8 @@ pub fn main() !void {
             loadFinished(&st);
         }
         // 没事就小睡：不空转烧 CPU（这是老机器，空转很贵）
-        if (!st.content_dirty and !st.chrome_dirty and !st.script_pending) sleepMs(8);
+        // 没事就阻塞等事件：不空转，也不白等（原来 sleepMs(8) 平均白等 4 ms）
+        if (!st.content_dirty and !st.chrome_dirty and !st.script_pending) win32.Window.waitMsg(win32.INFINITE);
     }
 
     shell.history.flush();
