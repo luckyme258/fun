@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """第一步：qpcNs() 统一单位 + measure 四层分层 + [adv] distinct_adv 分布。
 第二步：按需归约（本脚本只出数，不做归约）。

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 # 去重：prewarm 收集后先排序+去重，只把 distinct cp 拼进 bulk 串
 # 上一轮 bulk n=31701 而 distinct 只有 15/4710 级别 —— 每个重复字符都按 ~100us 收费

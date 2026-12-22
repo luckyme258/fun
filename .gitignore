@@ -14,3 +14,7 @@ zig-out/
 .idea/
 Thumbs.db
 desktop.ini
+
+# Python 编译缓存（跑 py_compile / 语法检查就生成，绝不许入库）
+__pycache__/
+*.pyc

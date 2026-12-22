@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """advOf miss 内部拆分：DWrite 探针（glyphIndices+metrics） vs GDI 回退链 vs 缓存写入。
 

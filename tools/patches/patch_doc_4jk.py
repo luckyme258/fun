@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """把 §4-J（T24-0 基线）与 §4-K（自持脏循环识别法）插进 docs/PERF-口径.md 的「## 5」之前。"""
 import io

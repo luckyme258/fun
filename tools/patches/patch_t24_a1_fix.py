@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """修编译错误：adapter 里 fun_stat_create_ns / fun_stat_dom_n 的 extern 声明在 fun_doc_create 之后。
 

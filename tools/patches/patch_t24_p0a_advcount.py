@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """advs 表命中/未命中记账，接到 [glyph] 行上，回答「单字缓存到底有没有省到」。"""
 import io

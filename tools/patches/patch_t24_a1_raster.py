@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """补上 A1 的分母：`[raster] glyphs_total / visible / offscreen / ratio`。
 

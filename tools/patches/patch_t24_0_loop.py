@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """T24-0 前置修复：主循环自持脏循环（230 fps 在画没变的外壳）。
 

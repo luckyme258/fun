@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """§4-J-8：P0-A（单字 measure 走宽度表）+ 仪表自身开销的实测教训。"""
 import io

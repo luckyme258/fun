@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 param(
     [int]$MaxWaitSec = 900,
     [string]$Out = "C:\Windows\TEMP\parse_split.txt"

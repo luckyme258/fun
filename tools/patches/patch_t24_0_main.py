@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """T24-0：给 main.zig 加 [ttfp] / [mem] 两个埋点（文件是 CRLF，Edit 工具按 LF 匹配会失败）。
 

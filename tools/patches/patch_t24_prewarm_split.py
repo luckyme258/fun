@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 # 给 prewarm 加分段计时：collect / DWrite glyphIndices / DWrite glyphMetrics / GDI bulk
 # 目的：3.2 s 到底花在哪一段，不许猜

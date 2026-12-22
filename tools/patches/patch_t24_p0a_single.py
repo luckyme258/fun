@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """P0-A 修复：单字 measure 走全页共享的 advs 表（advOf），miss 路径与快路径逐字等价。"""
 import io

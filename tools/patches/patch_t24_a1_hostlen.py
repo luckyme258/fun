@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """补上 [host] measure 长度分档打印（上一版因 CRLF/LF 不匹配没落到文件里）。"""
 import io

@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """仓库文本编码自检：本项目文件一律 UTF-8 无 BOM。
 

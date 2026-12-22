@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 # T24-P0-A2：bulk advance 预热（GetTextExtentExPointW）
 # 1) 主字体：一次 glyphIndices + 一次 glyphMetrics 把整页非 ASCII 码点填进 advs

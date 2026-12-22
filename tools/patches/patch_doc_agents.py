@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """AGENTS.md 追加 9.23 / 9.24 两条纪律（自持脏循环）。"""
 import io

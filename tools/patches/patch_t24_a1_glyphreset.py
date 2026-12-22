@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """两件事：
 1. printRasterStats 打完就清零（之前是累计值，第二帧看起来像"重栅了 559 个"，其实是 540+19）。

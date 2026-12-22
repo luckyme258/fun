@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """在 §4-J 里补 4-J-4：T24-E 改前/改后对照（含未达标的项，如实写）。"""
 import io

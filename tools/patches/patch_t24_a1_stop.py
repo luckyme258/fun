@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """A1 停止：实测 visible/glyphs_total = 100%（litehtml 本来就按 clip 只画可见行），
 视口裁剪收益为 0，按监工判据（≥60% 停）撤掉裁剪，只留下分母仪表 [raster]。

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """T20 静态扫：统计真实站点 HTML 里前端 API 的使用率。
 

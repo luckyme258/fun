@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """advOf miss 内部拆分（不含 print，print 已单独加）。"""
 import io

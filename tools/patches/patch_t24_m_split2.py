@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """advOf miss 段重写（extent 与 miss 不重复计）+ host 总计时常开 + 打印接线。"""
 import io

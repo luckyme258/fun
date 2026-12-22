@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """§4-J-5：A1 判据实测（ratio=100%）→ 停 A1；[phase2] 已挪到真入口。"""
 import io

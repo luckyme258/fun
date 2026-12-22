@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """T24-0：给 host 的字体回调装计数器，定位「中文页 fun_doc_create 1325 ms」到底花在哪。
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """巡视整改：
 1. 去 BOM（三个源文件）；本脚本自身写盘一律 utf-8 无 BOM。

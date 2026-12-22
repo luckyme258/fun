@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """三处整改：
 ① [adv] 按占比降序打全（最多 10 个），首个带覆盖百分比；

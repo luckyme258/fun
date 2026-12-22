@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """advs 命中/未命中各自的耗时与回退链次数：判「命中也要 6 us」还是「miss 太贵」。"""
 import io

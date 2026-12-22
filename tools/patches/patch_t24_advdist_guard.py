@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 # fix5: printAdvDist 在 adv_nv==0 时读 idx[0]（未初始化）→ adv_vals[垃圾] 越界读 → ReleaseFast 下崩
 # 只在首帧（adv_nv=0）触发，表现为 [m] 打完、[adv] 永不出现、进程静默退出

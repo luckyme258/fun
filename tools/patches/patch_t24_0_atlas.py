@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """T24-0：main.zig 改用模块级字形账（正文用的是 host 现建的 TextSystem，按实例记会漏）。"""
 import io

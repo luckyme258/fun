@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # 生成 T5 探针用的 JPEG 夹具（像素值写死，对账才能算准）。
 # PNG 夹具不走这里：GDI+ 存带 alpha 的小图时会把纯蓝象限写成全透明（A0），
 # 所以 PNG 由探针自己按规范拼字节生成（probe_t5_image.zig 的 writeQuadPng）。

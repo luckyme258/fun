@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """追加 §4-J-7：字形光栅账（distinct/repeat/full）+ measure 调用长度分布 + [bin] 自证。"""
 import io

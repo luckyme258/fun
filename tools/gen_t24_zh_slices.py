@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """把 zh_long.html 切成 1/4、1/2、全长三个版本，用来量解析耗时的伸缩曲线。
 

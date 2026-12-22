@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """printAdvDist 按占比排序输出（决定 CJK 等宽归约能否成立）。"""
 import io

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """测量脚本加前置检查：有 zig/msbuild/node/cargo/fun 在跑就直接 abort，不出数。"""
 import io

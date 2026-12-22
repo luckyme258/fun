@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """T24-0 补丁 3：出图模式（FUN_OPEN + FUN_SHOT）也要有 ttfp / mem。
 

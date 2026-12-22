@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """T24-0：给 probe_parse.zig 的 main 末尾加「文件模式」——按文件量 A(gumbo)/B(createFromString)/C(首排)。
 

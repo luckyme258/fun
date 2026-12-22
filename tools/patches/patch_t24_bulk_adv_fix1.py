@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 # fix：bulkAdvs 里的局部 dx 撞了模块级 `const dx = @import("dx.zig")`，改名 dxs
 import io

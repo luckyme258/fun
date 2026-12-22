@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -*- coding: utf-8 -*-
 """T24-0：把 litehtml 侧的两段账（gumbo+create_node / rebuild_render_tree）接到 [phase2] 上。
 
