@@ -454,11 +454,19 @@ pub fn build(b: *std.Build) void {
     // ------------------------------------------------------------------
     const qjs_root = b.path("third_party/quickjs");
 
+    // 引擎的 C 代码**不跟宿主档走**：宿主默认是 Debug（-O0），而 -O0 的 quickjs.c 实测
+    // 慢 25–70 倍（1e6 空循环 571 ms vs 正常十几 ms），会把 WPT 的全量耗时和单文件耗时
+    // 全部污染成「产品很慢」的假象。这里默认 ReleaseFast，需要调试引擎本身用 -Dqjs-opt=debug。
+    const qjs_optimize = b.option(
+        std.builtin.Optimize,
+        "qjs-opt",
+        "QuickJS-ng 的 C 代码优化档（默认 ReleaseFast；调试引擎用 debug）",
+    ) orelse .fast;
     const qjs_lib = b.addLibrary(.{
         .name = "quickjs-ng",
         .root_module = b.createModule(.{
             .target = target,
-            .optimize = optimize,
+            .optimize = qjs_optimize,
         }),
         .linkage = .static,
     });

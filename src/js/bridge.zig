@@ -41,6 +41,9 @@ pub const Prelude =
     \\  if (!g.__byPtr) g.__byPtr = {};   // element* -> JS 节点，命中测试反查用
     \\  // 维护性计数（只增不减，探针读它出证据）
     \\  if (!g.__stats) g.__stats = { replace: 0, replaced: 0, maxNodes: 0, maxTag: '', syncUp: 0 };
+    \\  // T7-W-SLOW：querySelectorAll 的调用数/耗时/扫描节点/匹配尝试数。默认关（g.__selprof=1 才计数），
+    \\  // 因为这是热路径上的两次分支，不能白付给产品。
+    \\  if (!g.__sel) g.__sel = { on: (g.__selprof ? 1 : 0), c: 0, t: 0, n: 0, m: 0, p: 0, pt: 0, q: 0, qt: 0, sn: 0, pc: {}, tt: 0, at: 0 };
     \\  function esc(s){
     \\    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     \\  }
@@ -3154,6 +3157,15 @@ pub const Prelude =
     \\    return out;
     \\  }
     \\  function parseSelectorList(text){
+\\    var S = g.__sel;
+\\    if (!S || !S.on) return parseSelectorListInner(text);
+\\    S.p++;
+\\    var t0 = Date.now(), r = parseSelectorListInner(text);
+\\    S.pt += Date.now() - t0;
+\\    return r;
+\\  }
+\\  function parseSelectorListInner(text){
+    \\
     \\    var s = String(text), i = 0, list = [], parts = [], comb = null, sawComma = false;
     \\    while (i <= s.length) {
     \\      while (i < s.length && /\s/.test(s.charAt(i))) {
@@ -3210,11 +3222,21 @@ pub const Prelude =
     \\    return undefined;
     \\  }
     \\  function matchCompound(el, c, scope){
+\\    var S = g.__sel;
+\\    if (!S || !S.on) return matchCompoundInner(el, c, scope);
+\\    S.q++;
+\\    var t0 = Date.now(), r = matchCompoundInner(el, c, scope);
+\\    S.qt += Date.now() - t0;
+\\    return r;
+\\  }
+\\  function matchCompoundInner(el, c, scope){
+\\    var S = g.__sel, T = (S && S.on) ? 1 : 0, _t = T ? Date.now() : 0;
     \\    if (c.ns === 'none') {
     \\      var en = el.namespaceURI;
     \\      if ((en === undefined ? null : en) !== null) return false;
     \\    }
     \\    if (c.tag && c.tag !== '*' && String(el.tagName).toLowerCase() !== c.tag) return false;
+\\    if (T) { S.tt += Date.now() - _t; _t = Date.now(); }
     \\    // 不是每个元素都有 _attrs：litehtml 解析出来的节点、iframes 内搬运来的节点都可能没有。
     \\    // 这里统一用一个兜底空对象，读不到就当没有该属性（直接读 el._attrs 会 TypeError）。
     \\    var A = el._attrs || {};
@@ -3237,10 +3259,12 @@ pub const Prelude =
     \\      else if (at.op === '*=') { if (!want || String(av).indexOf(want) < 0) return false; }
     \\      else if (at.op === '|=') { if (av !== want && String(av).indexOf(want + '-') !== 0) return false; }
     \\    }
-    \\    for (var p = 0; p < c.pseudos.length; p++) {
+    \\    if (T) S.at += Date.now() - _t;
+\\    for (var p = 0; p < c.pseudos.length; p++) {
     \\      var ps = c.pseudos[p];
     \\      if (ps.pe) return false;   // 伪元素永不匹配元素
     \\      var nm = ps.name;
+\\      if (S && S.on) S.pc[nm] = (S.pc[nm] || 0) + 1;
     \\      if (nm === 'scope') { if (el !== scope) return false; }
     \\      else if (nm === 'root') { if (!(el.parentNode && el.parentNode.nodeType === 9)) return false; }
     \\      else if (nm === 'first-child') { if (sibIdx(el, 0, 0) !== 1) return false; }
@@ -3389,6 +3413,7 @@ pub const Prelude =
     \\    return p;
     \\  }
     \\  function sibIdx(el, ofType, fromEnd){
+\\    if (g.__sel && g.__sel.on) g.__sel.sn++;
     \\    // 同一父元素下所有元素子节点的 1 基序号；ofType=1 时只数同名标签；fromEnd=1 时从末尾数
     \\    var parent = el.parentNode;
     \\    if (!parent || !parent.children) return -1;
@@ -3419,6 +3444,7 @@ pub const Prelude =
     \\    return null;
     \\  }
     \\  function nthMatch(el, arg, ofType, fromEnd){
+\\    if (g.__sel && g.__sel.on) g.__sel.sn++;
     \\    var r = nthParse(arg);
     \\    if (!r) return false;
     \\    var idx = sibIdx(el, !!ofType, !!fromEnd);
@@ -3479,18 +3505,22 @@ pub const Prelude =
     \\  }
     \\  Node.prototype.querySelectorAll = function(sel){
     \\    __selRequired(arguments.length, 'querySelectorAll');
+    \\    var S = g.__sel, t0 = (S && S.on) ? Date.now() : 0;
     \\    var scope = this, list = parseSelectorList(sel), out = [];
     \\    (function walk(n){
+    \\      if (S && S.on) S.n++;
     \\      for (var i = 0; i < n.children.length; i++) {
     \\        var c = n.children[i];
     \\        if (c.nodeType === 1) {
     \\          for (var s = 0; s < list.length; s++) {
+    \\            if (S && S.on) S.m++;
     \\            if (matchSelectorParts(c, list[s], list[s].length - 1, scope)) { out.push(c); break; }
     \\          }
     \\        }
     \\        walk(c);
     \\      }
     \\    })(this);
+    \\    if (S && S.on) { S.c++; S.t += Date.now() - t0; }
     \\    return staticList(out);
     \\  };
     \\  Node.prototype.querySelector = function(sel){

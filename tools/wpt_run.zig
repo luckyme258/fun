@@ -47,6 +47,8 @@ var g_stack: usize = 0;
 // FUN_WPT_FILEWATCH=<秒>：单文件看门狗。超时打 `WATCH <file> #<序号> sec=.. rss_kb=..`
 //   并用专用退出码 94 自杀，把「整轮挂住」变成一条可读记录。
 var g_mem: usize = 0;
+/// FUN_WPT_SELSTAT=1：开 prelude 的 querySelectorAll 计数器，每文件打一行 `P <file> sel=<c>|<t_ms>|<nodes>|<matches>`
+var g_selstat: usize = 0;
 var g_watch_s: usize = 0;
 const WATCH_EXIT_CODE: u8 = 94;
 var g_cur: [512]u8 = @splat(0);
@@ -772,6 +774,22 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
 
     // harness 本体（先把栈开关写进全局，harness 里 __errText 读它）
     if (g_stack != 0) _ = evalQuiet(ctx, "globalThis.__envStack = 1;", &g_err_buf);
+    // FUN_WPT_SELFTEST=1：只测引擎基线（不动清单），用来把「引擎慢」和「选择器慢」分开
+    if (envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_SELFTEST"), 0) != 0) {
+        var sb: [512]u8 = undefined;
+        const r = evalString(ctx,
+            "(function(){var t0=Date.now(),s=0,i;" ++
+            "for(i=0;i<1000000;i++)s+=i;var t1=Date.now();" ++
+            "var o={x:1};for(i=0;i<500000;i++)s+=o.x;var t2=Date.now();" ++
+            "var st='abc';for(i=0;i<200000;i++)s+=('a'+st).toLowerCase().length;var t3=Date.now();" ++
+            "var re=/\\s/;for(i=0;i<200000;i++){if(re.test('x'))s++;}var t4=Date.now();" ++
+            "return 'loop1M='+(t1-t0)+'ms prop0.5M='+(t2-t1)+'ms str0.2M='+(t3-t2)+'ms re0.2M='+(t4-t3)+'ms';})()",
+            &sb,
+        );
+        std.debug.print("SELFTEST {s}\n", .{r});
+        return;
+    }
+    if (g_selstat != 0) _ = evalQuiet(ctx, "globalThis.__selprof = 1; if (globalThis.__sel) __sel.on = 1;", &g_err_buf);
     if (!evalQuiet(ctx, harness_src, &g_err_buf)) {
         const msg = excText(ctx, &g_err_buf);
         std.debug.print("F {s} harness-failed: {s}\n", .{ path, msg });
@@ -885,6 +903,13 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
         std.debug.print("M {s} ms={d} rss_kb={d} js_kb={d} js_obj={d} js_str={d}\n", .{
             baseName(path), nowMs() - g_cur_t0, rssKb(), g_js_kb, u.obj_count, u.str_count,
         });
+        if (g_selstat != 0) {
+            var pb: [768]u8 = undefined;
+            const ps = evalString(ctx,
+                "(function(){var S=__sel; if(!S) return '0|0|0|0|0|0|0|0|0|-';var o=[S.c,S.t,S.n,S.m,S.p,S.pt,S.q,S.qt,S.sn,S.tt,S.at].join('|'); return o+'|'+JSON.stringify(S.pc);})()",
+                &pb);
+            std.debug.print("P {s} sel={s}\n", .{ baseName(path), ps });
+        }
     }
 
     // 缺成员明细：__missing 是原型/document 上的记录器攒下来的
@@ -922,6 +947,7 @@ pub fn main() !void {
     g_fail_print = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_FAILPRINT"), MAX_FAIL_PRINT_DEFAULT);
     g_stack = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_STACK"), 0);
     g_mem = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_MEM"), 0);
+    g_selstat = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_SELSTAT"), 0);
     g_watch_s = envUsize(std.unicode.utf8ToUtf16LeStringLiteral("FUN_WPT_FILEWATCH"), 0);
     if (g_watch_s > 0) {
         const th = std.Thread.spawn(.{}, watchThread, .{}) catch null;
@@ -929,7 +955,7 @@ pub fn main() !void {
     }
     if (g_fail_print == 0) g_fail_print = MAX_FAIL_PRINT_DEFAULT;
     // 配置自证：跑测器一律先报自己这套开关，避免「以为开了其实没开」的空跑
-    std.debug.print("[wpt] cfg mem={d} watch_s={d} failprint={d} stack={d}\n", .{ g_mem, g_watch_s, g_fail_print, g_stack });
+    std.debug.print("[wpt] cfg mem={d} watch_s={d} failprint={d} stack={d} selstat={d}\n", .{ g_mem, g_watch_s, g_fail_print, g_stack, g_selstat });
     // 清单路径允许被环境变量覆盖（FUN_WPT_LIST）：这样一次编译就能并行跑多种清单，
     // 不必为每块重新编（-Dwpt-list 是编译期常量，改一次要重编 wpt_run）。
     const list_path: []const u8 = blk: {
