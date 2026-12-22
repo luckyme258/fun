@@ -364,6 +364,7 @@ pub const Page = struct {
         zf.fun_doc_draw(self.doc, 0, self.content_top - self.scroll_y, &clip);
         const d_doc = gfx.nowNs() - t_doc;
         if (host_mod.trace_split) {
+            gfx.text.resetPaintVis();
             tracePaintDoc(
                 d_doc,
                 self.host.list.shapeCount() - before,
@@ -374,11 +375,16 @@ pub const Page = struct {
             // T24-0：不开拆分也要有干净的「文档绘制」这一格。
             // 只多一次 QPC 对，不量回调 —— FUN_PAINT_SPLIT 下 cb 的逐回调计时本身
             // 就值几毫秒（1250 个图元），拿它当「冷首帧 paint doc」会虚高。
-            std.debug.print("[paint] doc={d:.2} shapes={d} glyphs={d}\n", .{
+            std.debug.print("[paint] doc={d:.2} shapes={d} glyphs={d} visible={d} total={d} ratio={d:.1}% clip={d:.1}%\n", .{
                 nsToMs(d_doc),
                 self.host.list.shapeCount() - before,
                 self.host.stats.glyphs - gl0,
+                gfx.text.p_vis,
+                gfx.text.p_tot,
+                if (gfx.text.p_tot == 0) 0.0 else @as(f64, @floatFromInt(gfx.text.p_vis)) * 100.0 / @as(f64, @floatFromInt(gfx.text.p_tot)),
+                if (gfx.text.p_tot == 0) 0.0 else @as(f64, @floatFromInt(gfx.text.p_clipd)) * 100.0 / @as(f64, @floatFromInt(gfx.text.p_tot)),
             });
+            gfx.text.resetPaintVis();
         }
         // T7-F-B：子文档在父文档之后画（不参与父页面层叠上下文，见 frames.zig 第 3 条决定）。
         // frames 会自己切宿主裁剪（盒子 ∩ 内容区），画完复位。

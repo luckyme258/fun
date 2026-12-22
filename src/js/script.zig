@@ -53,9 +53,13 @@ fn splitOn() bool {
         var cached: i8 = -1;
     };
     if (S.cached < 0) {
+        // 同一套统计开关：FUN_STATS 打开就出 [js] 三段（FUN_JS_SPLIT=1 仍然单独可用）
         var wbuf: [8]u16 = undefined;
         const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_JS_SPLIT"), &wbuf, wbuf.len);
-        S.cached = if (n > 0 and wbuf[0] == '1') 1 else 0;
+        var w2: [8]u16 = undefined;
+        const n2 = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_STATS"), &w2, w2.len);
+        const on = (n > 0 and wbuf[0] == '1') or (n2 > 0 and w2[0] != '0');
+        S.cached = if (on) 1 else 0;
     }
     return S.cached == 1;
 }
@@ -131,6 +135,10 @@ pub const Script = struct {
     last_wall_ms: f64 = 0,
     last_max_ms: f64 = 0,
     last_scripts: u32 = 0,
+    /// T24-J1：三段预热判据（ns）。rt/shim 在 init 里定，page 每轮 runAll 定
+    init_t0: i64 = 0,
+    seg_rt_ns: i64 = 0,
+    seg_shim_ns: i64 = 0,
     /// 被闸门切断的次数（cutoff 计数，不只是 bool）
     cutoffs: u32 = 0,
     /// 最后一次异常的文本（ASCII 兜底，真错因以它为准）
@@ -141,6 +149,7 @@ pub const Script = struct {
         var self = Script{};
         const split = splitOn();
         const t0: i64 = if (split) nowNs() else 0;
+        self.init_t0 = t0;
         const rt = c.JS_NewRuntime() orelse return self;
         self.rt = rt;
         // 默认 1MB 栈只够 14 层递归（React 的 fiber 会更深），给到 4MB。
@@ -163,10 +172,8 @@ pub const Script = struct {
         self.ok = true;
         if (split) {
             const t2 = nowNs();
-            std.debug.print("[js] rt={d}us install={d}us\n", .{
-                @divTrunc(t1 - t0, 1000),
-                @divTrunc(t2 - t1, 1000),
-            });
+            self.seg_rt_ns = t1 - t0;
+            self.seg_shim_ns = t2 - t1;
         }
         return self;
     }
@@ -346,6 +353,18 @@ pub const Script = struct {
             @intFromBool(self.timed_out),
             self.last_max_ms,
         });
+        // T24-J1：三段预热判据。无脚本页不打噪声（三段本来就全是 0）
+        if (splitOn() and (ran > 0 or self.external > 0 or self.skipped > 0)) {
+            const t_end = nowNs();
+            std.debug.print("[js] rt={d} shim={d} page={d} total={d} scripts={d} bytes={d}\n", .{
+                @divTrunc(self.seg_rt_ns, 1000),
+                @divTrunc(self.seg_shim_ns, 1000),
+                @divTrunc(t_end - t_all0, 1000),
+                @divTrunc(t_end - self.init_t0, 1000),
+                ran,
+                html.len,
+            });
+        }
         return ran;
     }
 };

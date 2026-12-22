@@ -315,6 +315,16 @@ const fallback_families: [2][:0]const u16 = .{
 
 /// 这一帧真正进图集（含命中）的非空白字形数
 pub var g_glyphs_drawn: usize = 0;
+/// T24-V1：本次 paint 的字形盒子与裁剪区求交结果
+/// p_tot = 真的发出去的字形四边形数；p_vis = 与裁剪区相交；p_clipd = 被裁掉
+pub var p_vis: u64 = 0;
+pub var p_tot: u64 = 0;
+pub var p_clipd: u64 = 0;
+pub fn resetPaintVis() void {
+    p_vis = 0;
+    p_tot = 0;
+    p_clipd = 0;
+}
 /// 光栅账：distinct = 本进程首次光栅的码点；repeat = 同一码点第二次光栅；
 /// full = 图集装不下（AtlasFull）。判据：repeat+full > 20% 先修缓存策略，否则才谈降单字成本。
 pub var g_ras_n: usize = 0;
@@ -1055,6 +1065,19 @@ pub const TextSystem = struct {
             const c = self.cellFor(cp) catch continue;
             // 空白（空格/换行/字体里没有）：只推进笔位，不占图集
             if (c.g.rect) |r| {
+                // T24-V1：拿「真正要发的那个四边形」跟当前裁剪区求交，不按字符数×行数估
+                {
+                    const gx = @round(pen + c.g.bearing_x);
+                    const gy = @round(baseline - c.g.bearing_y);
+                    const box = drawlist.Rect{ .x = gx, .y = gy, .w = c.g.w, .h = c.g.h };
+                    const crc = list.clipRect();
+                    p_tot += 1;
+                    if (crc.isEmpty() or box.intersect(crc).isEmpty()) {
+                        p_clipd += 1;
+                    } else {
+                        p_vis += 1;
+                    }
+                }
                 try list.drawGlyphQuad(
                     pen + c.g.bearing_x,
                     baseline - c.g.bearing_y,
