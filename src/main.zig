@@ -415,6 +415,8 @@ const State = struct {
 
     /// `FUN_FRAME=1`：每帧打印 build / submit / present 分段耗时（交互延迟归因用）
     frame_trace: bool = false,
+    a3_flushed: bool = false,
+    a3_last_flush_ns: i64 = 0,
     /// 窗口上当前显示的是哪个滚动位置（-1 = 没有可信的内容帧）。
     shown_scroll: i32 = -1,
     /// 滚动上屏用的 CPU 侧环形像素带（2 屏高）。**窗口像素的唯一真值就是它**。
@@ -790,6 +792,15 @@ fn paintFull(s: *State) void {
     if (s.frame_trace) {
         text.printRasterStats();
         page.host_mod.printHostStats(); // [measure]/[host] 与 [glyph] 同一调用点
+    }
+    // A3：第一帧画出字形之后落盘一次，此后每 ≥2 s 空闲兜一次（契约 §6 R3：不许边栅格边写）
+    if (text.diskPuts() > 0) {
+        const now_ns = gfx.nowNs();
+        if (!s.a3_flushed or now_ns - s.a3_last_flush_ns >= 2 * std.time.ns_per_s) {
+            s.a3_flushed = true;
+            s.a3_last_flush_ns = now_ns;
+            _ = text.flushAllDisks();
+        }
     }
     paintChrome(s);
     syncAtlas(s);

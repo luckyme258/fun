@@ -15,6 +15,8 @@ const std = @import("std");
 const dx = @import("dx.zig");
 const dwrite = @import("dwrite.zig");
 const drawlist = @import("drawlist.zig");
+const glyphcache = @import("glyphcache.zig");
+const font_id = @import("font_id.zig");
 // 统一的纳秒时钟：QPC 返回的是 tick，必须除以频率才是 ns。
 // （上一轮把 tick 当 ns 报出去过，教训写在 docs/PERF-口径.md §4-J-8。）
 pub const clock = struct {
@@ -65,6 +67,210 @@ const GdiGlyphMetrics = extern struct {
 const Fixed = extern struct { fract: u16, value: i16 };
 const Mat2 = extern struct { m11: Fixed, m12: Fixed, m21: Fixed, m22: Fixed };
 
+
+// ---- A3：磁盘字形缓存（2 号 的 glyphcache.zig + font_id.zig，语义不改）----------
+//
+// 为什么值：paint 里 132 ms 子弹是「540 个 distinct 字形各走一次 GDI GGO_GRAY8」，
+// 一个字 245 μs。盘上有位图之后就只剩「读 8 MB 文件 + 逐字 atlas 上传」。
+// 契约：docs/glyphcache-接线契约.md（失败一律软回落，只打 [glyphcache] reject=<原因>）。
+const DISK_FACES: usize = 3; // 主字体 + 两条回退
+
+extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
+extern "c" fn fclose(f: *anyopaque) c_int;
+extern "c" fn fread(ptr: [*c]u8, size: usize, n: usize, f: *anyopaque) usize;
+extern "c" fn fseek(f: *anyopaque, off: c_long, whence: c_int) c_int;
+extern "c" fn ftell(f: *anyopaque) c_long;
+const SEEK_SET: c_int = 0;
+const SEEK_END: c_int = 2;
+fn cFopen(p: [*:0]const u8, m: []const u8) ?*anyopaque {
+    var mz: [8:0]u8 = undefined;
+    if (m.len >= mz.len) return null;
+    @memcpy(mz[0..m.len], m);
+    mz[m.len] = 0;
+    return fopen(p, mz[0..m.len :0]);
+}
+fn cFclose(f: *anyopaque) c_int {
+    return fclose(f);
+}
+fn cFread(ptr: [*c]u8, size: usize, n: usize, f: *anyopaque) usize {
+    return fread(ptr, size, n, f);
+}
+fn cFseek(f: *anyopaque, off: c_long, whence: c_int) c_int {
+    return fseek(f, off, whence);
+}
+fn cFtell(f: *anyopaque) c_long {
+    return ftell(f);
+}
+
+pub var g_disk_hits: u64 = 0;
+pub var g_disk_lookups: u64 = 0;
+pub var g_disk_puts: u64 = 0;
+pub var g_disk_flush_ok: u64 = 0;
+pub var g_disk_ns_open: u64 = 0; // A3 取证：open（含 8 MB blob + 整份 CRC + 建索引）净耗时
+pub var g_disk_ns_hit: u64 = 0; // A3 取证：lookup + atlas.addGray 净耗时
+pub var g_disk_flush_fail: u64 = 0;
+var g_disk_reg: [8]*glyphcache.Cache = undefined;
+var g_disk_reg_n: usize = 0;
+var g_disk_any: bool = false;
+
+var g_disk_dir: [512]u8 = undefined;
+var g_disk_dir_len: usize = 0;
+var g_disk_dir_done: bool = false;
+
+// ---- 字体指纹记忆化：字节哈希与字号无关，一个进程里同一族只算一次 ----
+// 键取「面名的 UTF-16 字节」；将来若引入 bold/italic，必须把 weight/style 拼进键。
+const FH_MAX = 8;
+var g_fh_bytes: [FH_MAX][96]u8 = undefined;
+var g_fh_len: [FH_MAX]usize = @splat(0);
+var g_fh_hash: [FH_MAX]u64 = @splat(0);
+var g_fh_n: usize = 0;
+pub var g_disk_ns_hash: u64 = 0; // A3 取证：GetFontData+Wyhash 的净耗时
+pub var g_disk_hash_calls: u64 = 0;
+
+fn baseHashCached(dc: HDC, font: HFONT, name: [:0]const u16) ?u64 {
+    const nb = std.mem.sliceAsBytes(name);
+    if (nb.len == 0 or nb.len > 96) return null;
+    var i: usize = 0;
+    while (i < g_fh_n) : (i += 1) {
+        if (g_fh_len[i] == nb.len and std.mem.eql(u8, g_fh_bytes[i][0..nb.len], nb)) return g_fh_hash[i];
+    }
+    const t0 = qpcNs();
+    const h = font_id.ofSystemFont(dc, font) catch return null;
+    g_disk_ns_hash += qpcNs() - t0;
+    g_disk_hash_calls += 1;
+    if (g_fh_n < FH_MAX) {
+        @memcpy(g_fh_bytes[g_fh_n][0..nb.len], nb);
+        g_fh_len[g_fh_n] = nb.len;
+        g_fh_hash[g_fh_n] = h;
+        g_fh_n += 1;
+    }
+    return h;
+}
+
+/// %LOCALAPPDATA%\fun\glyphcache（算一次；建目录用 UTF-16 走 CreateDirectoryW）
+fn diskDir() []const u8 {
+    if (g_disk_dir_done) return g_disk_dir[0..g_disk_dir_len];
+    g_disk_dir_done = true;
+    var wb: [500]u16 = undefined;
+    const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("LOCALAPPDATA"), &wb, wb.len);
+    if (n == 0 or n >= wb.len) {
+        std.debug.print("[glyphcache] reject=no-localappdata\n", .{});
+        return g_disk_dir[0..0];
+    }
+    const cnt = std.unicode.utf16LeToUtf8(g_disk_dir[0..], wb[0..n]) catch {
+        std.debug.print("[glyphcache] reject=dir-utf8\n", .{});
+        return g_disk_dir[0..0];
+    };
+    const tail = "\\fun\\glyphcache";
+    if (cnt + tail.len >= g_disk_dir.len) return g_disk_dir[0..0];
+    @memcpy(g_disk_dir[cnt..][0..tail.len], tail);
+    g_disk_dir_len = cnt + tail.len;
+    // 建目录：CreateDirectoryW(全路径) 两级都建（已存在返回 0 + ERROR_ALREADY_EXISTS，当成功）
+    var wpath: [520]u16 = undefined;
+    const wn = std.unicode.utf8ToUtf16Le(&wpath, g_disk_dir[0..g_disk_dir_len]) catch 0;
+    if (wn > 0) {
+        wpath[wn] = 0;
+        // 先建 <local>\fun
+        var cut: usize = 0;
+        var k: usize = 0;
+        while (k < wn) : (k += 1) {
+            if (wpath[k] == '\\') cut = k;
+        }
+        if (cut > 3) {
+            wpath[cut] = 0;
+            _ = CreateDirectoryW(@ptrCast(&wpath), null);
+            wpath[cut] = '\\';
+        }
+        _ = CreateDirectoryW(@ptrCast(&wpath), null);
+    }
+    return g_disk_dir[0..g_disk_dir_len];
+}
+
+/// 盘上那份文件为什么没被采用（open 期是整份校验：坏一条就整份作废）。
+/// 文件不存在 = 冷启动正常，返回 null（不打日志）。
+fn rejectReason(path: []const u8, size_out: *u64) ?[]const u8 {
+    size_out.* = 0;
+    var pz: [600:0]u8 = undefined;
+    if (path.len >= pz.len) return null;
+    @memcpy(pz[0..path.len], path);
+    pz[path.len] = 0;
+    const f = cFopen(pz[0..path.len :0], "rb") orelse return null;
+    defer _ = cFclose(f);
+    _ = cFseek(f, 0, SEEK_END);
+    const sz = cFtell(f);
+    if (sz < 0) return "stat";
+    size_out.* = @intCast(sz);
+    _ = cFseek(f, 0, SEEK_SET);
+    var h: [6]u8 = undefined;
+    const n = cFread(&h, 1, 6, f);
+    if (n < 6) return "short";
+    if (!std.mem.eql(u8, h[0..4], glyphcache.magic)) return "magic";
+    const want_lo: u8 = @intCast(glyphcache.version & 0xFF);
+    const want_hi: u8 = @intCast(glyphcache.version >> 8);
+    if (h[4] != want_lo or h[5] != want_hi) return "version";
+    return "crc-or-structure";
+}
+
+/// 这个 face 的缓存文件路径：<dir>\g<hash:016x>_f<n>_p<px>_s<ss>_w<weight>_y<gamma>.bin
+fn diskPath(buf: []u8, dir: []const u8, par: glyphcache.Params, face: u8) ?[]const u8 {
+    const p = std.fmt.bufPrint(buf, "{s}\\g{x:0>16}_f{d}_p{d}_s{d}_w{d}_y{d}.bin", .{
+        dir, par.font_hash, face, par.px, par.ss, par.weight, par.gamma,
+    }) catch return null;
+    return p;
+}
+
+/// 首帧后调一次：把所有已开的缓存落盘（失败只打一行，绝不抛）
+/// 刷一个缓存（含失败分级打印）。没协商过键 = 没数据 = 不算失败。
+fn flushOne(c: *glyphcache.Cache) bool {
+    if (!c.have_params) return true;
+    if (c.crc_rejects > 0) std.debug.print("[glyphcache] reject=crc n={d}\n", .{c.crc_rejects});
+    if (c.flush()) return true;
+    std.debug.print("[glyphcache] reject=write-fail\n", .{});
+    return false;
+}
+
+/// 从全局表里摘掉一个指针（**必须在 destroy 之前调**）。
+/// 这张表只放活着的 Cache；谁销毁谁摘链，否则下一次遍历就是 use-after-free。
+fn diskUnregister(c: *glyphcache.Cache) void {
+    var i: usize = 0;
+    while (i < g_disk_reg_n) : (i += 1) {
+        if (g_disk_reg[i] == c) {
+            g_disk_reg_n -= 1;
+            g_disk_reg[i] = g_disk_reg[g_disk_reg_n];
+            return;
+        }
+    }
+}
+
+pub fn flushAllDisks() bool {
+    if (g_disk_reg_n == 0) return true;
+    var ok = true;
+    var done: u64 = 0;
+    var skip: u64 = 0;
+    var i: usize = 0;
+    while (i < g_disk_reg_n) : (i += 1) {
+        const c = g_disk_reg[i];
+        if (!c.have_params) {
+            skip += 1;
+            continue;
+        }
+        if (flushOne(c)) {
+            g_disk_flush_ok += 1;
+            done += 1;
+        } else {
+            g_disk_flush_fail += 1;
+            ok = false;
+        }
+    }
+    std.debug.print("[glyphcache] flush ok={d} fail={d} skip={d} puts={d}\n", .{ done, g_disk_flush_fail, skip, g_disk_puts });
+    return ok;
+}
+
+/// main 侧判断"现在值不值得落盘"
+pub fn diskPuts() u64 {
+    return g_disk_puts;
+}
+
 const GGO_GRAY8_BITMAP: u32 = 6;
 const GDI_ERROR: u32 = 0xFFFF_FFFF;
 
@@ -94,6 +300,7 @@ extern "gdi32" fn DeleteObject(obj: HGDIOBJ) callconv(.winapi) i32;
 extern "gdi32" fn DeleteDC(hdc: HDC) callconv(.winapi) i32;
 const GdiSize = extern struct { cx: i32, cy: i32 };
 
+extern "kernel32" fn CreateDirectoryW(lpPathName: [*:0]const u16, lpSecurityAttributes: ?*anyopaque) callconv(.winapi) i32;
 extern "gdi32" fn GetTextExtentPoint32W(
     hdc: HDC,
     s: [*]const u16,
@@ -435,6 +642,8 @@ pub fn printRasterStats() void {
     std.debug.print("[glyph] drawn={d} rasterize={d} distinct={d} repeat={d} full={d} repeat+full={d:.1}% adv_hit={d} adv_miss={d} fb={d}\n", .{
         g_glyphs_drawn, g_ras_n, distinct, g_ras_repeat, g_ras_full, ratio, adv_hit, adv_miss, adv_fb,
     });
+    // A3：磁盘字形缓存的本轮账（hits/lookups 是累计，冷热对照看这两个的增长）
+    std.debug.print("[glyphcache] hits={d} lookups={d} puts={d} flush_ok={d} flush_fail={d} open_ns={d} hit_ns={d} hash_ns={d} hash_calls={d}\n", .{ g_disk_hits, g_disk_lookups, g_disk_puts, g_disk_flush_ok, g_disk_flush_fail, g_disk_ns_open, g_disk_ns_hit, g_disk_ns_hash, g_disk_hash_calls });
     if (statsOn()) {
         const per: u64 = if (g_nat_n == 0) 0 else (g_nat_ns / 1000) / g_nat_n;
         std.debug.print("[raster] native_n={d} per={d}us parse={d}us(q1={d} q2={d}) fill={d}us atlas={d}us total={d}us fb={d} outside={d}\n", .{
@@ -668,6 +877,16 @@ pub const TextSystem = struct {
     measuring: u32 = 0,
     rasterized: usize = 0,
     scr: NatScr = .{},
+    /// A3：每 face 一份磁盘缓存（null = 没开/开失败）
+    disks: [DISK_FACES]?*glyphcache.Cache = @splat(null),
+    disk_par: [DISK_FACES]glyphcache.Params = @splat(glyphcache.Params{}),
+    /// rasterize 把 box 平均之后的位图复制到这里，cellFor 拿去 put
+    disk_bmp: []u8 = &.{},
+    disk_bmp_cap: usize = 0,
+    /// 逻辑像素大小取整后的值（进 Params.px；与 rasterize 用的一致）
+    px_u16: u16 = 0,
+    /// 每个 face 的面名（0 = 主字体，k+1 = fallback_families[k]），给指纹记忆化做键
+    face_names: [DISK_FACES][:0]const u16 = @splat(&.{0}),
 
     pub fn init(alloc: std.mem.Allocator, atlas: *Atlas, family: [:0]const u16, px: f32) !TextSystem {
         var face = try dwrite.Face.init(family, px);
@@ -696,6 +915,14 @@ pub const TextSystem = struct {
             self.fb_count += 1;
         }
 
+        self.face_names[0] = family;
+        var nm: usize = 0;
+        while (nm < self.fb_count) : (nm += 1) self.face_names[nm + 1] = fallback_families[nm];
+
+        // A3：这里**不**预开磁盘缓存。每个缓存是一份 8 MB blob + 整份 CRC，
+        // 预开会让它全压进 parse 段（实测 [phase] parse 101 → 254 ms）。改成首次用到才开。
+        self.px_u16 = @intCast(@max(1, @as(i32, @intFromFloat(@round(px)))));
+
         return self;
     }
 
@@ -723,6 +950,21 @@ pub const TextSystem = struct {
     }
 
     pub fn deinit(self: *TextSystem) void {
+        // A3：先落盘再释放（契约 §6 R3）。**只刷自己这几个**，绝不遍历全局表，
+        // 否则会碰到别的 TextSystem 已经 destroy 掉的 Cache（2026-12-22 退出 AV 的根因）。
+        var dk: usize = 0;
+        while (dk < DISK_FACES) : (dk += 1) {
+            if (self.disks[dk]) |c| {
+                _ = flushOne(c);
+                diskUnregister(c); // 先摘链
+                c.deinit();
+                self.alloc.destroy(c); // 再销毁
+            }
+            self.disks[dk] = null;
+        }
+        if (self.disk_bmp.len > 0) self.alloc.free(self.disk_bmp);
+        self.disk_bmp = &.{};
+        self.disk_bmp_cap = 0;
         for (self.fbs[0..self.fb_count]) |fb| {
             _ = DeleteObject(fb.font);
             _ = DeleteDC(fb.dc);
@@ -817,6 +1059,8 @@ pub const TextSystem = struct {
             }
         }
 
+        // A3：先留一份位图给 cellFor 落盘（在 addGray 之前，尺寸与 out 完全一致）
+        self.diskCapture(out, dw, dh);
         const rect = self.atlas.addGray(dw, dh, out, dw) orelse {
             g_ras_full += 1; // T24-A1 取证：图集装不下 = 等于被挤掉
             return error.AtlasFull;
@@ -1336,6 +1580,144 @@ pub const TextSystem = struct {
         return w;
     }
 
+
+    // ---- A3：磁盘字形缓存 -------------------------------------------------
+    //
+    // 键 = (cp, px, ss, weight, gamma, font_hash) ；font_hash 高 8 位折 face_id。
+    // 一个 face 一份文件（Params 是文件级失效键，不共用）。
+    // 所有失败都软回落：open 不抛、查不到返回 null、写盘失败只让 flush 返 false。
+
+    fn diskOpen(self: *TextSystem, face: usize) void {
+        if (face >= DISK_FACES) return;
+        if (self.disks[face] != null) return;
+        const dir = diskDir();
+        if (dir.len == 0) return;
+        const dc: HDC = if (face == 0) (self.dc orelse return) else self.fbs[face - 1].dc;
+        const font: HFONT = if (face == 0) (self.font orelse return) else self.fbs[face - 1].font;
+        const base = baseHashCached(dc, font, self.face_names[face]) orelse {
+            std.debug.print("[glyphcache] reject=no-font-bytes face={d}\n", .{face});
+            return;
+        };
+        if (base == 0) {
+            std.debug.print("[glyphcache] reject=zero-hash face={d}\n", .{face});
+            return;
+        }
+        const par = glyphcache.Params{
+            .font_hash = font_id.packFontHash(base, @intCast(face)),
+            .px = self.px_u16,
+            .weight = 400,
+            .ss = @intCast(@min(self.ss, 255)),
+            .gamma = 0,
+        };
+        var pbuf: [600]u8 = undefined;
+        const path = diskPath(&pbuf, dir, par, @intCast(face)) orelse {
+            std.debug.print("[glyphcache] reject=path-too-long face={d}\n", .{face});
+            return;
+        };
+        const c = self.alloc.create(glyphcache.Cache) catch return;
+        c.* = glyphcache.Cache.open(self.alloc, path);
+        self.disks[face] = c;
+        self.disk_par[face] = par;
+        std.debug.print("[glyphcache] open face={d} px={d} hash={x:0>16} valid={} count={d} crc_rejects={d} path={s}\n", .{
+            face, par.px, par.font_hash, c.valid, c.count, c.crc_rejects, path,
+        });
+        if (!c.valid) {
+            var fsz: u64 = 0;
+            if (rejectReason(path, &fsz)) |why| {
+                std.debug.print("[glyphcache] reject={s} face={d} size={d}\n", .{ why, face, fsz });
+            }
+        }
+        if (!c.valid and c.crc_rejects > 0) {
+            std.debug.print("[glyphcache] reject=crc face={d} n={d}\n", .{ face, c.crc_rejects });
+        }
+        if (c.path_len != 0 and c.blob.len != 0) {
+            g_disk_any = true;
+            if (g_disk_reg_n < g_disk_reg.len) {
+                g_disk_reg[g_disk_reg_n] = c;
+                g_disk_reg_n += 1;
+            }
+        }
+    }
+
+    /// 首次用到这个 face 才 open（开成功/失败都记在 self.disks[face] 上，失败不重试）
+    fn diskFace(self: *TextSystem, face: usize) ?*glyphcache.Cache {
+        if (face >= DISK_FACES) return null;
+        if (self.disks[face]) |c| return c;
+        const t0 = qpcNs();
+        self.diskOpen(face);
+        g_disk_ns_open += qpcNs() - t0;
+        return self.disks[face];
+    }
+
+    /// 查盘：命中就 atlas 上传并返回（契约 §4：命中路径仍要 addGray）
+    fn diskTry(self: *TextSystem, cp: u32, face: usize) ?Cell {
+        const c = self.diskFace(face) orelse return null;
+        if (c.path_len == 0 or c.blob.len == 0) return null;
+        const par = self.disk_par[face];
+        g_disk_lookups += 1;
+        const t0 = qpcNs();
+        const cell = c.lookup(.{ .cp = cp, .params = par }) orelse {
+            g_disk_ns_hit += qpcNs() - t0;
+            return null;
+        };
+        const dw: u32 = cell.w;
+        const dh: u32 = cell.h;
+        const rect = self.atlas.addGray(dw, dh, cell.bitmap, dw) orelse {
+            std.debug.print("[glyphcache] reject=atlas-full cp={d}\n", .{cp});
+            return null;
+        };
+        g_disk_ns_hit += qpcNs() - t0;
+        g_disk_hits += 1;
+        return .{
+            .g = .{
+                .rect = rect,
+                .w = @floatFromInt(cell.w),
+                .h = @floatFromInt(cell.h),
+                .bearing_x = cell.bearing_x,
+                .bearing_y = cell.bearing_y,
+            },
+            .adv = cell.adv,
+        };
+    }
+
+    /// 落盘一条（w/h==0 的空白字形不入盘，契约 §4）
+    fn diskPut(self: *TextSystem, cp: u32, face: usize, cell: Cell) void {
+        const c = self.diskFace(face) orelse return;
+        if (c.path_len == 0 or c.blob.len == 0) return;
+        const dw = cell.g.w;
+        const dh = cell.g.h;
+        if (dw <= 0 or dh <= 0) return;
+        const w: u16 = @intFromFloat(@round(dw));
+        const h: u16 = @intFromFloat(@round(dh));
+        if (w == 0 or h == 0) return;
+        const need: usize = @as(usize, w) * @as(usize, h);
+        if (need > self.disk_bmp.len) return; // rasterize 没存下来（或尺寸对不上）
+        c.put(.{ .cp = cp, .params = self.disk_par[face] }, .{
+            .adv = cell.adv,
+            .w = w,
+            .h = h,
+            .bearing_x = cell.g.bearing_x,
+            .bearing_y = cell.g.bearing_y,
+            .bitmap = self.disk_bmp[0..need],
+        });
+        g_disk_puts += 1;
+    }
+
+    /// rasterize 的产物（box 平均后的 dw*dh R8）复制到 self.disk_bmp
+    fn diskCapture(self: *TextSystem, src: []const u8, dw: u32, dh: u32) void {
+        const need: usize = @as(usize, dw) * @as(usize, dh);
+        if (need == 0 or src.len < need) return;
+        if (need > self.disk_bmp_cap) {
+            if (need > self.disk_bmp_cap) {
+                const nb = self.alloc.alloc(u8, need) catch return;
+                if (self.disk_bmp.len > 0) self.alloc.free(self.disk_bmp);
+                self.disk_bmp = nb;
+                self.disk_bmp_cap = need;
+            }
+        }
+        @memcpy(self.disk_bmp[0..need], src[0..need]);
+    }
+
     fn cellFor(self: *TextSystem, cp: u32) !Cell {
         if (self.measuring > 0 and assertMeasureOn()) @panic("measure 触发了 rasterize");
         if (self.cache.get(cp)) |c| {
@@ -1348,6 +1730,14 @@ pub const TextSystem = struct {
         const one: [1]u32 = .{cp};
         self.face.glyphIndices(one[0..], ids[0..]) catch {};
 
+        // A3：主 face 先查盘 —— 命中就完全跳过 GDI 光栅（paint 的大头）
+        if (ids[0] != 0) {
+            if (self.diskTry(cp, 0)) |c| {
+                try self.cache.put(self.alloc, cp, c);
+                return c;
+            }
+        }
+
         var cell: Cell = .{
             .g = .{ .rect = null, .w = 0, .h = 0, .bearing_x = 0, .bearing_y = 0 },
             .adv = 0,
@@ -1359,13 +1749,22 @@ pub const TextSystem = struct {
             self.face.glyphMetrics(ids[0..1], mets[0..1]) catch {};
             cell.adv = @as(f32, @floatFromInt(mets[0].advance_width)) * self.face.scale();
             cell.g = self.rasterize(self.dc.?, cp) catch cell.g;
+            if (cell.g.rect != null) self.diskPut(cp, 0, cell);
         } else {
             // 主字体没有：沿回退链找第一个真能画出墨迹的
-            for (self.fbs[0..self.fb_count]) |fb| {
+            for (self.fbs[0..self.fb_count], 0..) |fb, fk| {
+                // A3：这条回退 face 的盘上有就直接用
+                if (self.diskTry(cp, fk + 1)) |c| {
+                    cell.g = c.g;
+                    cell.adv = c.adv;
+                    try self.cache.put(self.alloc, cp, cell);
+                    return cell;
+                }
                 const g = self.rasterize(fb.dc, cp) catch continue;
                 if (g.rect != null) {
                     cell.g = g;
                     cell.adv = self.extentAdv(fb.dc, cp);
+                    self.diskPut(cp, fk + 1, cell);
                     break;
                 }
             }

@@ -59,6 +59,22 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dmg_mod })).step);
 
+    // 字体指纹 font_id：GDI 真调用（GetFontData 取 TrueType 字节），所以要 libc + gdi32。
+    // **stdio = .inherit**：默认 addRunArtifact 会把成功时的输出吞掉，只剩「静默退出 0」，
+    // 那样这 10 条等于没进门——接线后谁改坏 font_id 都没人看得见。
+    // inherit 让 zig build test 里直接逐条打出「N/10 …OK」，也顺带把 GDI 实测那三行 hash 打出来。
+    const font_id_mod = b.createModule(.{
+        .root_source_file = b.path("src/gfx/font_id_test.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    font_id_mod.link_libc = true;
+    font_id_mod.linkSystemLibrary("gdi32", .{});
+    const font_id_tests = b.addTest(.{ .root_module = font_id_mod });
+    const run_font_id = b.addRunArtifact(font_id_tests);
+    run_font_id.stdio = .inherit;
+    test_step.dependOn(&run_font_id.step);
+
     // T3 探针：D3D11 离屏渲染 → 读回 → 像素对账 → 存 BMP。
     // 依赖系统 d3d11.dll / d3dcompiler_47.dll（Windows 自带），不打包、不需要 SDK。
     const smoke_mod = b.createModule(.{
