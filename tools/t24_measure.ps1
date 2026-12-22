@@ -13,6 +13,14 @@
 #   · 除自己这一只以外，机器上不许有第二只 fun（用户自己开的那只按 PID 报告、不碰）；
 #   · 日志一律按 UTF-8 读（Get-Content 默认按 ANSI 读，中文行会变成乱码、正则匹配不上）。
 $ErrorActionPreference = 'Stop'
+# ---- 竞争进程前置检查（2026-12-22 立）：非空直接 abort，别靠自觉 ----
+$busy = @(Get-Process zig, msbuild, node, cargo, fun -ErrorAction SilentlyContinue)
+if ($busy.Count -gt 0) {
+    $who = ($busy | ForEach-Object { "$($_.Name)#$($_.Id)@$($_.StartTime.ToString('HH:mm:ss'))" }) -join ' '
+    Write-Host "[abort] 有竞争进程在跑，本组数不出：$who"
+    Write-Host "[abort] 等它们退场后重跑（绝对毫秒只有在机器干净时才算数）"
+    exit 2
+}
 
 $log = "C:\Windows\TEMP\t24_$Tag.err"
 $bmp = "C:\Windows\TEMP\t24_$Tag.bmp"
