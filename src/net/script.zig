@@ -120,6 +120,7 @@ pub fn load(
     doc_url: []const u8,
     src: []const u8,
     base_in: []const u8,
+    cache: ?*@import("prefetch.zig").Cache,
 ) !?[]u8 {
     const base = if (base_in.len > 0) base_in else doc_url;
     if (base.len == 0) return skipWith(b, .no_base);
@@ -138,6 +139,24 @@ pub fn load(
 
     // 单次超时不能超过「预算还剩多少」：以前固定 5 秒，12 个脚本串行就能把主线程冻一分钟。
     // 现在最坏也就是把这点预算烧完，然后剩下的脚本一律跳过。
+    // T17-C：预扫抓过的脚本直接命中，不发请求、不占墙钟（额度照记，账要平）
+    if (cache) |c| {
+        if (c.dupBody(alloc, abs)) |f| {
+            defer {
+                alloc.free(f.body);
+                if (f.charset.len > 0) alloc.free(f.charset);
+            }
+            if (b.bytes + f.body.len > b.caps.max_total_bytes) return skipWith(b, .total_too_big);
+            const code_c = encoding.toUtf8(alloc, f.body, encoding.decide(f.body, f.charset)) catch
+                return skipWith(b, .decode_failed);
+            b.scripts += 1;
+            b.bytes += code_c.len;
+            b.fetch_ms_total += b.clock() - t0;
+            b.last_skip = .none;
+            return code_c;
+        }
+    }
+
     const used: u32 = @intCast(@max(0, t0 - b.started_ms));
     const left: u32 = b.caps.budget_ms -| used;
     const tmo: u32 = @min(b.caps.timeout_ms, @max(300, left));
@@ -185,17 +204,17 @@ test "外链脚本：相对地址按文档 URL 拼绝对" {
     var b = Budget{};
     b.reset();
     // 不联网：这里只验证「拼不出/非 http」这些闸门，真抓取交给集成测试
-    try std.testing.expect(null == (try load(std.testing.allocator, &b, "", "a.js", "")));
+    try std.testing.expect(null == (try load(std.testing.allocator, &b, "", "a.js", "", null)));
     try std.testing.expectEqual(Skip.no_base, b.last_skip);
 
-    try std.testing.expect(null == (try load(std.testing.allocator, &b, "https://a.test/p", "data:text/javascript,1", "")));
+    try std.testing.expect(null == (try load(std.testing.allocator, &b, "https://a.test/p", "data:text/javascript,1", "", null)));
     try std.testing.expectEqual(Skip.bad_scheme, b.last_skip);
 }
 
 test "外链脚本：数量上限先于网络" {
     var b = Budget{ .caps = .{ .max_scripts = 0 } };
     b.reset();
-    try std.testing.expect(null == (try load(std.testing.allocator, &b, "https://a.test/p", "a.js", "")));
+    try std.testing.expect(null == (try load(std.testing.allocator, &b, "https://a.test/p", "a.js", "", null)));
     try std.testing.expectEqual(Skip.too_many, b.last_skip);
 }
 
@@ -203,7 +222,7 @@ test "外链脚本：预算按毫秒闸门" {
     var b = Budget{ .caps = .{ .budget_ms = 1 } };
     b.reset();
     b.started_ms -= 10_000; // 假装已经过了 10 秒
-    try std.testing.expect(null == (try load(std.testing.allocator, &b, "https://a.test/p", "a.js", "")));
+    try std.testing.expect(null == (try load(std.testing.allocator, &b, "https://a.test/p", "a.js", "", null)));
     try std.testing.expectEqual(Skip.over_budget, b.last_skip);
 }
 

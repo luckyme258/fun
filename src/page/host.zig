@@ -178,6 +178,12 @@ pub const Host = struct {
     /// 外链 CSS 的预算账本（每页 reset）与抓取器（探针可换成假的）
     css_budget: net.css.Budget = .{},
     css_fetcher: net.css.Fetcher = .{},
+    /// T17-C：页内资源缓存（预扫 + 并发抓的结果）。每页开头 clear，跨页不共享
+    pf_cache: net.prefetch.Cache = .{},
+    /// 绑了缓存的抓取器上下文；**地址必须稳定**，所以在 bind() 里指向 &self.pf_cache
+    pf_ctx: net.prefetch.GrabCtx = undefined,
+    /// 后台预热批（脚本 + 图片）。换页与退出前必须 join，否则线程还在往 cache 里写
+    pf_jobs: std.ArrayListUnmanaged(*net.prefetch.Job) = .empty,
     /// iframe 子文档内容来源；null = 本页不挂子文档（T7-F-B 的开关）
     frame_source: ?FrameSourceFn = null,
     frame_ctx: ?*anyopaque = null,
@@ -207,6 +213,9 @@ pub const Host = struct {
     /// 把回调表绑到自己的地址上。`user` 指针 = Host 本身。
     pub fn bind(self: *Host) void {
         self.abi_storage = self.buildAbi();
+        // T17-C：解析期的 CSS 抓取先查页内缓存（预扫抓过的直接命中）
+        self.pf_ctx = .{ .cache = &self.pf_cache };
+        self.css_fetcher = .{ .ctx = &self.pf_ctx, .grab = &net.prefetch.grabCached };
     }
 
     pub fn abi(self: *Host) *zf.fun_host {
@@ -220,6 +229,18 @@ pub const Host = struct {
         }
         self.fonts.deinit(self.alloc);
         self.img_cache.deinit();
+        self.pfJoinAll();
+        self.pf_jobs.deinit(self.alloc);
+        if (self.pf_cache.hits + self.pf_cache.misses + self.pf_cache.stored > 0) {
+            std.debug.print("[pf] final stored={d} hits={d} misses={d} bytes={d}\n", .{ self.pf_cache.stored, self.pf_cache.hits, self.pf_cache.misses, self.pf_cache.bytes });
+        }
+        self.pf_cache.deinit();
+    }
+
+    /// 收掉所有后台预热线程（换页 / 退出前必调）。
+    fn pfJoinAll(self: *Host) void {
+        for (self.pf_jobs.items) |j| j.join();
+        self.pf_jobs.clearRetainingCapacity();
     }
 
     pub fn setViewport(self: *Host, w: i32, h: i32) void {
@@ -258,6 +279,53 @@ pub const Host = struct {
     /// 换页时清 CSS 预算（张数/字节/总时长都是从「这页第一次抓」重新算）。
     pub fn resetCssBudget(self: *Host) void {
         self.css_budget.reset();
+        // T17-C：上一页的后台预热线程必须先收干净，再动缓存
+        self.pfJoinAll();
+        if (self.pf_cache.hits + self.pf_cache.misses + self.pf_cache.stored > 0) {
+            std.debug.print("[pf] prev stored={d} hits={d} misses={d} keys={d}\n", .{ self.pf_cache.stored, self.pf_cache.hits, self.pf_cache.misses, self.pf_cache.count() });
+        }
+        // 页内资源缓存只活一页。跨页复用是 T17-D，不在这里偷做
+        self.pf_cache.clear();
+    }
+
+    /// T17-C：预扫 html 里的外链（link[rel~=stylesheet] / script[src] / img[src]），
+    /// 用最多 4 个线程并发抓进页内缓存。**阻塞**到抓完或失败为止：调用点在建文档之前，
+    /// 抓完再解析，所以文档顺序与脚本执行序都不变，变的只是等网络的墙钟。
+    /// `FUN_PREFETCH=0` 一键回退到老路（解析期逐张串行抓）。
+    pub fn prefetch(self: *Host, html: []const u8, url: []const u8) void {
+        if (!prefetchOn()) return;
+        const a = self.alloc;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer {
+            var it = seen.keyIterator();
+            while (it.next()) |k| a.free(k.*);
+            seen.deinit(a);
+        }
+        var sheets: std.ArrayListUnmanaged([]u8) = .empty;
+        var rest: std.ArrayListUnmanaged([]u8) = .empty;
+        defer {
+            for (sheets.items) |u| a.free(u);
+            for (rest.items) |u| a.free(u);
+            sheets.deinit(a);
+            rest.deinit(a);
+        }
+        net.prefetch.scan(a, html, url, &seen, &sheets, &rest);
+        const caps = self.css_budget.caps;
+
+        // ① 样式表在首屏关键路径上：同步抓完再建文档，解析期就只剩 memcpy
+        if (sheets.items.len > 0) {
+            const st = net.prefetch.warm(&self.pf_cache, sheets.items, caps.max_sheet_bytes, caps.timeout_ms, net.prefetch.max_workers);
+            std.debug.print("[pf] css urls={d} threads={d} ok={d} fail={d} {d} ms err={d}\n", .{ st.urls, st.threads, st.ok, st.fail, st.ms, st.first_err });
+        }
+
+        // ② 脚本与图片不在首屏关键路径上：丢后台，**不许挡首屏**
+        if (rest.items.len > 0) {
+            const script_cap: usize = (net.script.Caps{}).max_script_bytes;
+            if (net.prefetch.startBackground(&self.pf_cache, rest.items, script_cap, caps.timeout_ms, net.prefetch.max_workers)) |j| {
+                self.pf_jobs.append(self.alloc, j) catch j.join();
+                std.debug.print("[pf] bg urls={d} threads={d}\n", .{ rest.items.len, j.threads.len });
+            }
+        }
     }
 
     /// 换页时清图片预算 + 句柄表（句柄只在本文档内有意义，不跨文档复用）
@@ -920,6 +988,19 @@ fn cbTransform(user: ?*anyopaque, buf: [*c]u8, cap: i32, kind: i32) callconv(.c)
 /// 硬限额全在 `net.css` 里：张数、单张、总量、总预算。抓不到就返回 0 让它跳过，
 /// 绝不让一张慢表把整页解析卡死。
 extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, size: u32) callconv(.winapi) u32;
+
+/// `FUN_PREFETCH=0`：关掉 T17-C 的预扫 + 并发抓，回到解析期逐张串行（A/B 用）。
+fn prefetchOn() bool {
+    const S = struct {
+        var cached: i8 = -1;
+    };
+    if (S.cached < 0) {
+        var wbuf: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_PREFETCH"), &wbuf, wbuf.len);
+        S.cached = if (n > 0 and wbuf[0] == '0') 0 else 1;
+    }
+    return S.cached == 1;
+}
 
 /// 调试钩子（长期保留，默认关）：`FUN_DBG_IMG=1` 时每张图打一行。
 /// 用途：分清「litehtml 没来要这张图」和「来了但被闸门/解码挡下」。

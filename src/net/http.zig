@@ -167,7 +167,32 @@ fn charsetOf(ct: []const u8, out: []u8) []const u8 {
     return out[0..0];
 }
 
+/// 开一个可复用的会话（4 路并发的时候每个工作线程开一次，别再每次请求都开）。
+pub fn openSession(opts: Options) !?*anyopaque {
+    const agent = std.heap.page_allocator;
+    const agent_w = try std.unicode.utf8ToUtf16LeAllocZ(agent, opts.user_agent);
+    defer agent.free(agent_w);
+    const session = WinHttpOpen(agent_w.ptr, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, null, null, 0) orelse {
+        last_error = GetLastError();
+        return error.HttpOpenFailed;
+    };
+    const t: i32 = @intCast(opts.timeout_ms);
+    _ = WinHttpSetTimeouts(session, t, t, t, t);
+    return session;
+}
+
+pub fn closeSession(session: ?*anyopaque) void {
+    if (session) |s| _ = WinHttpCloseHandle(s);
+}
+
 pub fn fetch(alloc: std.mem.Allocator, url: []const u8, opts: Options) !Response {
+    const session = try openSession(opts);
+    defer closeSession(session);
+    return fetchOnSession(alloc, session, url, opts);
+}
+
+/// 在**既有会话**上抓一次（并发抓的主力路径）。会话的 timeout 在 openSession 里已设好。
+pub fn fetchOnSession(alloc: std.mem.Allocator, session_in: ?*anyopaque, url: []const u8, opts: Options) !Response {
     const u = try parseUrl(url);
 
     const agent = try std.unicode.utf8ToUtf16LeAllocZ(alloc, opts.user_agent);
@@ -177,14 +202,7 @@ pub fn fetch(alloc: std.mem.Allocator, url: []const u8, opts: Options) !Response
     const path_w = try std.unicode.utf8ToUtf16LeAllocZ(alloc, u.path);
     defer alloc.free(path_w);
 
-    const session = WinHttpOpen(agent.ptr, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, null, null, 0) orelse {
-        last_error = GetLastError();
-        return error.HttpOpenFailed;
-    };
-    defer _ = WinHttpCloseHandle(session);
-    const t: i32 = @intCast(opts.timeout_ms);
-    _ = WinHttpSetTimeouts(session, t, t, t, t);
-
+    const session = session_in;
     const conn = WinHttpConnect(session, host_w.ptr, u.port, 0) orelse {
         last_error = GetLastError();
         return error.HttpConnectFailed;

@@ -563,6 +563,14 @@ pub fn build(b: *std.Build) void {
     });
     net_mod.link_libc = true;
 
+    // 网络层单测（prefetch 扫描器/缓存、script 预算闸门、css 决策）：全程不联网、纯逻辑。
+    // T17-C 之前这些测试**从没进过 test step**（net_mod 只是被 page 引用的模块，没人 addTest），
+    // 所以「All 10 tests passed」里其实只有 font_id 那 10 条。现在补上，stdio=inherit 让逐条可见。
+    const net_tests = b.addTest(.{ .root_module = net_mod });
+    const run_net = b.addRunArtifact(net_tests);
+    run_net.stdio = .inherit;
+    test_step.dependOn(&run_net.step);
+
     const page_mod = b.createModule(.{
         .root_source_file = b.path("src/page/root.zig"),
         .target = target,

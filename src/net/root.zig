@@ -9,6 +9,7 @@ pub const encoding = @import("encoding.zig");
 pub const url_join = @import("url_join.zig");
 pub const css = @import("css.zig");
 pub const script = @import("script.zig");
+pub const prefetch = @import("prefetch.zig");
 
 test {
     _ = @import("http.zig");
@@ -16,4 +17,5 @@ test {
     _ = @import("url_join.zig");
     _ = @import("css.zig");
     _ = @import("script.zig");
+    _ = @import("prefetch.zig");
 }

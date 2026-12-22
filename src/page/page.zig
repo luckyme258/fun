@@ -125,6 +125,8 @@ pub const Page = struct {
         host.setDocUrl(url);
         host.resetCssBudget();
         host.resetImageBudget();
+        // T17-C：建文档之前先把外链抢下来（解析期就不会一张一张等网络）
+        host.prefetch(html, url);
         const t_canvas = gfx.nowNs();
         const canvas = zf.fun_canvas_create(host.abi()) orelse return error.CanvasCreateFailed;
         errdefer zf.fun_canvas_destroy(canvas);
@@ -212,6 +214,7 @@ pub const Page = struct {
             .alloc = alloc,
             .budget = &self.script_budget,
             .doc_url = self.url,
+            .cache = &self.host.pf_cache,
         };
         const js_split = Page.jsSplitOn();
         const t_run: i64 = if (js_split) gfx.nowNs() else 0;
@@ -467,11 +470,13 @@ const LoaderCtx = struct {
     alloc: std.mem.Allocator,
     budget: *net.script.Budget,
     doc_url: []const u8,
+    /// T17-C：预扫抓过的脚本直接从这里取
+    cache: ?*net.prefetch.Cache = null,
 };
 
 fn loadExternal(ctx: ?*anyopaque, src: []const u8) ?[]u8 {
     const l: *LoaderCtx = @ptrCast(@alignCast(ctx.?));
-    return (net.script.load(l.alloc, l.budget, l.doc_url, src, "") catch null) orelse null;
+    return (net.script.load(l.alloc, l.budget, l.doc_url, src, "", l.cache) catch null) orelse null;
 }
 
 fn freeExternal(ctx: ?*anyopaque, code: []u8) void {

@@ -219,7 +219,7 @@ fn decodeCss(alloc: std.mem.Allocator, body: []const u8, header_label: []const u
 }
 
 /// 产品路径的抓取器：WinHTTP 同步 GET + 字符集标签透传。
-fn grabWinHttp(
+pub fn grabWinHttp(
     ctx: ?*anyopaque,
     alloc: std.mem.Allocator,
     url: []const u8,
@@ -227,7 +227,20 @@ fn grabWinHttp(
     timeout_ms: u32,
 ) anyerror!Fetched {
     _ = ctx;
-    var resp = try http.fetch(alloc, url, .{ .timeout_ms = timeout_ms, .max_bytes = max_bytes });
+    const session = try http.openSession(.{ .timeout_ms = timeout_ms, .max_bytes = max_bytes });
+    defer http.closeSession(session);
+    return grabSession(session, alloc, url, max_bytes, timeout_ms);
+}
+
+/// 在**既有会话**上抓一张样式表（T17-C 的 4 路并发走这里：每线程一个会话，整批复用）。
+pub fn grabSession(
+    session: ?*anyopaque,
+    alloc: std.mem.Allocator,
+    url: []const u8,
+    max_bytes: usize,
+    timeout_ms: u32,
+) anyerror!Fetched {
+    var resp = try http.fetchOnSession(alloc, session, url, .{ .timeout_ms = timeout_ms, .max_bytes = max_bytes });
     errdefer resp.deinit();
     if (resp.status < 200 or resp.status > 299) return error.HttpStatus;
     // 只带走 body 与 charset，content_type 当场释放
