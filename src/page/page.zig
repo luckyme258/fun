@@ -13,6 +13,12 @@ const std = @import("std");
 const gfx = @import("gfx");
 const zf = @import("fun_canvas");
 const host_mod = @import("host.zig");
+
+/// 开关绘制拆分埋点（FUN_PAINT_SPLIT=1）。不直接 `pub const host = host_mod` ——
+/// page.zig 里 `open(host: ...)`/`openTimed(host: ...)` 有形参同名，导出 `host` 会报 shadow。
+pub fn setPaintSplit(on: bool) void {
+    host_mod.trace_split = on;
+}
 const frames_mod = @import("frames.zig");
 const script_mod = @import("script");
 const net = @import("net");
@@ -312,13 +318,48 @@ pub const Page = struct {
             .h = @floatFromInt(clip.h),
         });
         defer self.host.setPageClip(null);
+        if (host_mod.trace_split) host_mod.traceReset();
+        const gl0 = self.host.stats.glyphs;
+        const run0 = self.host.stats.text_runs;
+        const t_doc = gfx.nowNs();
         zf.fun_doc_draw(self.doc, 0, self.content_top - self.scroll_y, &clip);
+        if (host_mod.trace_split) {
+            tracePaintDoc(
+                gfx.nowNs() - t_doc,
+                self.host.list.shapeCount() - before,
+                self.host.stats.glyphs - gl0,
+                self.host.stats.text_runs - run0,
+            );
+        }
         // T7-F-B：子文档在父文档之后画（不参与父页面层叠上下文，见 frames.zig 第 3 条决定）。
         // frames 会自己切宿主裁剪（盒子 ∩ 内容区），画完复位。
         _ = self.frames.draw(self.doc, self.content_top, self.scroll_y, clip);
         return self.host.list.shapeCount() - before;
     }
 };
+
+fn nsToMs(ns: i64) f64 {
+    return @as(f64, @floatFromInt(ns)) / 1_000_000.0;
+}
+
+/// `FUN_PAINT_SPLIT=1`：一次文档绘制拆成「宿主回调合计」与「lh = 剩下的遍历开销」。
+/// 判读纪律：`lh` 是 litehtml 走树 + 位置/裁剪判断 + 未计时的小回调（marker 等），
+/// **不是 layout** —— `document::draw` 里没有 `ensure_layout()`，滚动帧一行都不重排。
+fn tracePaintDoc(d_doc: i64, shapes: usize, glyphs: u32, runs: u32) void {
+    const cb = host_mod.trace_cb_ns;
+    var sum: i64 = 0;
+    for (cb) |v| sum += v;
+    const lh = d_doc - sum;
+    const per_ns: f64 = if (shapes == 0) 0 else @as(f64, @floatFromInt(d_doc)) / @as(f64, @floatFromInt(shapes));
+    std.debug.print(
+        "[paint] doc={d:.2} cb=text {d:.2}|fill {d:.2}|bord {d:.2}|img {d:.2}|oth {d:.2} lh={d:.2} shapes={d} runs={d} glyphs={d} per={d:.2}us\n",
+        .{
+            nsToMs(d_doc), nsToMs(cb[0]), nsToMs(cb[1]), nsToMs(cb[2]),
+            nsToMs(cb[3]), nsToMs(cb[4]), nsToMs(lh),    shapes,
+            runs,          glyphs,        per_ns / 1000.0,
+        },
+    );
+}
 
 /// 把 frames 的整数裁剪矩形转成宿主 scissor（drawlist.Rect 是 f32）。
 fn hostClipSink(ctx: ?*anyopaque, clip: ?zf.fun_rect) void {

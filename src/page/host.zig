@@ -22,6 +22,46 @@ const std = @import("std");
 const gfx = @import("gfx");
 const zf = @import("fun_canvas");
 const net = @import("net");
+
+// ---------------------------------------------------------------------------
+// 诊断：把「一次文档绘制」拆成宿主回调 vs litehtml 遍历（FUN_PAINT_SPLIT=1）
+//
+// 为什么要有：刻录帧一直只看到一个 `paint=7.86 ms` 的总数，它到底是「litehtml 走树」还是
+// 「我们的回调」，从来没量过。总数不能用来推结构 —— 结构只能靠分段量出来。
+//
+// 非重入：回调里还会调 pushClip 之类的子过程，如果不设深度守卫会被重复计入，
+// 合计数就可能超过 doc 总数，lh 变负、整段结论作废。
+// ---------------------------------------------------------------------------
+pub var trace_split: bool = false;
+/// 0 text / 1 fill / 2 border / 3 image / 4 other(marker+gradient)
+pub var trace_cb_ns = [_]i64{ 0, 0, 0, 0, 0 };
+var trace_depth: u32 = 0;
+
+pub const TraceSlot = struct {
+    pub const text: usize = 0;
+    pub const fill: usize = 1;
+    pub const border: usize = 2;
+    pub const image: usize = 3;
+    pub const other: usize = 4;
+};
+
+pub fn traceReset() void {
+    trace_cb_ns = [_]i64{ 0, 0, 0, 0, 0 };
+    trace_depth = 0;
+}
+
+inline fn traceEnter() i64 {
+    if (!trace_split) return 0;
+    if (trace_depth != 0) return 0; // 已在某个被计时回调内部，不重复计
+    trace_depth += 1;
+    return gfx.nowNs();
+}
+
+inline fn traceExit(slot: usize, t0: i64) void {
+    if (t0 == 0) return;
+    trace_depth -= 1;
+    trace_cb_ns[slot] += gfx.nowNs() - t0;
+}
 const images = @import("images.zig");
 
 const drawlist = gfx.drawlist;
@@ -504,6 +544,8 @@ fn cbTextWidth(user: ?*anyopaque, t: [*c]const u8, font: usize) callconv(.c) f32
 
 fn cbDrawText(user: ?*anyopaque, t: [*c]const u8, font: usize, color: zf.fun_color, pos: zf.fun_rect, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
+    const t_tr = traceEnter();
+    defer traceExit(TraceSlot.text, t_tr);
     self.stats.text_runs += 1;
     if (t == null or font == 0) {
         self.stats.text_failures += 1;
@@ -532,6 +574,8 @@ fn cbDrawText(user: ?*anyopaque, t: [*c]const u8, font: usize, color: zf.fun_col
 
 fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, color: zf.fun_color, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
+    const t_tr = traceEnter();
+    defer traceExit(TraceSlot.fill, t_tr);
     self.stats.solid_fills += 1;
     if (layer == null) return;
     const r = Host.rectOf(layer[0].border_box);
@@ -543,6 +587,8 @@ fn cbSolidFill(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, color: zf.fu
 
 fn cbBorders(user: ?*anyopaque, b: [*c]const zf.fun_borders, draw_pos: zf.fun_rect, is_root: i32, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
+    const t_tr = traceEnter();
+    defer traceExit(TraceSlot.border, t_tr);
     self.stats.borders += 1;
     if (b == null) return;
     _ = is_root;
@@ -672,6 +718,8 @@ fn cbImageSize(user: ?*anyopaque, id: usize, out_w: [*c]i32, out_h: [*c]i32) cal
 
 fn cbDrawImage(user: ?*anyopaque, layer: [*c]const zf.fun_bg_layer, id: usize, clip: [*c]const zf.fun_clip) callconv(.c) void {
     const self = cast(user);
+    const t_tr = traceEnter();
+    defer traceExit(TraceSlot.image, t_tr);
     self.stats.images_drawn += 1;
     if (layer == null) return;
     const e = self.entryOf(id) orelse {

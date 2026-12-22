@@ -1544,6 +1544,8 @@ pub fn main() !void {
     {
         var eb: [16]u8 = undefined;
         const fv = envStr("FUN_FRAME", &eb);
+        // FUN_PAINT_SPLIT=1：拆「宿主回调 vs litehtml 遍历」，见 page.tracePaintDoc
+        page.page_mod.setPaintSplit(envStr("FUN_PAINT_SPLIT", &eb).len > 0);
         st.frame_trace = fv.len > 0 and !std.mem.eql(u8, fv, "0");
         gfx.trace_rb = st.frame_trace;
     }
