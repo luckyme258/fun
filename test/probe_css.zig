@@ -216,7 +216,9 @@ pub fn main() !void {
         const got = try openPage(&host, doc_url, html, before);
         var b: [160]u8 = undefined;
         const s = std.fmt.bufPrint(&b, "抓 {d} 张 / 挡 {d} 次（{s}）", .{ got.sheets, got.skipped, got.last_skip.label() }) catch "?";
-        ok("第 9 张起被张数闸挡下", got.sheets == 8 and got.skipped == 2 and got.last_skip == .too_many, s);
+        // T19-B（2026-12-22）：张数上限从 8 提到 128（只做防呆，真闸在字节/时间上）。
+        // 原来这里断言的是「第 9 张起被张数闸挡下」，现在 10 张必须全收。
+        ok("10 张外链表全收（张数闸不再按 8 张截断）", got.sheets == 10 and got.skipped == 0, s);
 
         // 单张超限：一张 600 KB 的表
         const big_css = try alloc.alloc(u8, 600 * 1024);
@@ -254,6 +256,45 @@ pub fn main() !void {
         }) catch "?";
         ok("抓不到表页面照样打开", got4.height > 0 and got4.sheets == 0, s4);
         host.css_budget.caps = .{};
+    }
+
+    // ---- A6：T19-B 一页 40 张外链表，一张都不许丢，而且顺序要生效（最后一张说了算） ----
+    {
+        std.debug.print("[A6] 一页 40 张外链表（T19-B：张数闸 8 → 128 防呆）\n", .{});
+        var entries: [40]Entry = undefined;
+        var urls: [40][64]u8 = undefined;
+        var cssbuf: [40][96]u8 = undefined;
+        for (0..40) |i| {
+            const u = std.fmt.bufPrint(&urls[i], "https://a.test/sub/s{d}.css", .{i + 1}) catch unreachable;
+            const c = std.fmt.bufPrint(&cssbuf[i], ".blk{{display:block;height:{d}px}}", .{100 + i}) catch unreachable;
+            entries[i] = .{ .url = u, .css = c };
+        }
+        srv = .{ .entries = &entries };
+        host.css_fetcher = srv.fetcher();
+
+        var html: [4096]u8 = undefined;
+        const head = "<html><head><title>t</title>";
+        @memcpy(html[0..head.len], head);
+        var w: usize = head.len;
+        for (0..40) |i| {
+            const tag = std.fmt.bufPrint(html[w..], "<link rel=stylesheet href=s{d}.css>", .{i + 1}) catch unreachable;
+            w += tag.len;
+        }
+        const tail = "</head><body><div class=blk>hi</div></body></html>";
+        @memcpy(html[w..][0..tail.len], tail);
+        w += tail.len;
+
+        const before6 = host.stats;
+        const got6 = try openPage(&host, doc_url, html[0..w], before6);
+        var b6: [192]u8 = undefined;
+        const s6 = std.fmt.bufPrint(&b6, "抓 {d} 张 / 挡 {d} 次 / 页高 {d}px（第 40 张给 139px）", .{
+            got6.sheets, got6.skipped, got6.height,
+        }) catch "?";
+        ok(
+            "40 张表全收且顺序生效（第 40 张的高度赢）",
+            got6.sheets == 40 and got6.skipped == 0 and got6.height >= 130,
+            s6,
+        );
     }
 
     // ---- B：可选，联网打真站 ----

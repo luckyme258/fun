@@ -23,6 +23,7 @@ const encoding = @import("encoding.zig");
 const url_join = @import("url_join.zig");
 
 extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+extern "kernel32" fn GetEnvironmentVariableA(name: [*:0]const u8, b: [*]u8, n: u32) callconv(.winapi) u32;
 
 /// 单调毫秒（开机起算）。用它而不是墙上时间：预算不该被校时跳变影响。
 pub fn nowMs() i64 {
@@ -30,12 +31,38 @@ pub fn nowMs() i64 {
 }
 
 pub const Caps = struct {
-    max_sheets: u32 = 8,
+    /// 单页最多收下几张表。这是**防呆硬顶**（挡住 `@import` 递归、垃圾页的上千条 <link>），
+    /// 真正约束内存的是 `max_total_bytes`、约束时间的是 `budget_ms`。
+    ///
+    /// T19-B（2026-12-22）：8 → 128。原来那 8 是拍脑袋当"内存闸门"用的，结果
+    /// 必应这种「一页 94 张样式表」的站只收前 8 张、静默丢 86 张 —— 不是慢，是**排版直接不对**。
+    /// 现在张数只是防呆：真闸在字节（4 MB）与时间（12 s）上，94 张各 20 KB 的站能整页吃下。
+    max_sheets: u32 = 128,
     max_sheet_bytes: usize = 480 << 10,
-    max_total_bytes: usize = 1536 << 10,
+    /// T19-B：1.5 MB → 4 MB。文本进来后 litehtml 还要建规则对象，实测放大 3~4 倍，
+    /// 4 MB 文本对应 ~15 MB 峰值，仍在 T10-C 的账里（见 docs/PERF-资源.md）。
+    max_total_bytes: usize = 4 << 20,
     timeout_ms: u32 = 4_000,
     budget_ms: u32 = 12_000,
 };
+
+/// `FUN_CSS_CAP="<张数>,<总KB>"`：不改代码就能 A/B 限额（产品路径不设就用上面的默认）。
+/// 只认两个十进制数；写错、越界一律**保留默认**，绝不因为环境变量打错就把闸门关掉。
+pub fn capsFromEnv() Caps {
+    var c = Caps{};
+    var buf: [64]u8 = undefined;
+    const n = GetEnvironmentVariableA("FUN_CSS_CAP", &buf, buf.len);
+    if (n == 0 or n >= buf.len) return c;
+    const s = std.mem.trim(u8, buf[0..n], " \t");
+    const comma = std.mem.indexOfScalar(u8, s, ',') orelse return c;
+    if (std.fmt.parseInt(u32, std.mem.trim(u8, s[0..comma], " \t"), 10)) |v| {
+        if (v >= 1) c.max_sheets = v;
+    } else |_| {}
+    if (std.fmt.parseInt(usize, std.mem.trim(u8, s[comma + 1 ..], " \t"), 10)) |kb| {
+        if (kb >= 64) c.max_total_bytes = kb << 10;
+    } else |_| {}
+    return c;
+}
 
 pub const Fetched = struct {
     body: []u8,
@@ -374,6 +401,53 @@ test "闸门：张数 / 单张 / 总量 / 非 http" {
     // 没有文档 URL：相对路径无从下手
     try std.testing.expect(null == try load(alloc, &b4, f, "", "a.css", ""));
     try std.testing.expectEqual(Skip.no_base, b4.last_skip);
+}
+
+test "T19-B 回归：默认限额要能收下一页 40 张表，不许再按 8 张截断" {
+    const alloc = std.testing.allocator;
+    var entries: [40]Entry = undefined;
+    var urls: [40][40]u8 = undefined;
+    for (0..40) |i| {
+        const u = try std.fmt.bufPrint(&urls[i], "https://a.test/s{d}.css", .{i});
+        entries[i] = .{ .url = u, .css = ".x{height:1px}" };
+    }
+    var srv = FakeServer{ .alloc = alloc, .entries = &entries };
+    var b = Budget{ .clock = &fakeNow };
+    fake_now_value = 0;
+    b.reset();
+
+    // 默认值就是 T19-B 的口径：128 防呆（原来是 8），真闸在字节上
+    try std.testing.expectEqual(@as(u32, 128), b.caps.max_sheets);
+    try std.testing.expectEqual(@as(usize, 4 << 20), b.caps.max_total_bytes);
+
+    for (0..40) |i| {
+        var ub: [40]u8 = undefined;
+        const href = try std.fmt.bufPrint(&ub, "s{d}.css", .{i});
+        if (try load(alloc, &b, srv.fetcher(), "https://a.test/p", href, "")) |got| {
+            var o = got;
+            o.deinit();
+        } else {
+            try std.testing.expectEqual(Skip.too_many, b.last_skip);
+        }
+    }
+    // 40 张全进（原来只进 8），一张都不许丢
+    try std.testing.expectEqual(@as(u32, 40), b.sheets);
+    try std.testing.expectEqual(@as(u32, 0), b.skipped);
+
+    // 真闸还在：把张数压到 5，第 6 张就该被挡（证明防呆没被拆掉）
+    var b5 = Budget{ .clock = &fakeNow, .caps = .{ .max_sheets = 5 } };
+    fake_now_value = 0;
+    b5.reset();
+    for (0..6) |i| {
+        var ub: [40]u8 = undefined;
+        const href = try std.fmt.bufPrint(&ub, "s{d}.css", .{i});
+        if (try load(alloc, &b5, srv.fetcher(), "https://a.test/p", href, "")) |got| {
+            var o = got;
+            o.deinit();
+        } else {}
+    }
+    try std.testing.expectEqual(@as(u32, 5), b5.sheets);
+    try std.testing.expectEqual(Skip.too_many, b5.last_skip);
 }
 
 test "闸门：总预算耗尽后一张都不再抓" {

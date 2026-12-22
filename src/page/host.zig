@@ -213,6 +213,8 @@ pub const Host = struct {
     /// 把回调表绑到自己的地址上。`user` 指针 = Host 本身。
     pub fn bind(self: *Host) void {
         self.abi_storage = self.buildAbi();
+        // T19-B：CSS 限额支持 `FUN_CSS_CAP` 覆盖（不改代码就能真站 A/B），不设就是默认
+        self.css_budget.caps = net.css.capsFromEnv();
         // T17-C：解析期的 CSS 抓取先查页内缓存（预扫抓过的直接命中）
         self.pf_ctx = .{ .cache = &self.pf_cache };
         self.css_fetcher = .{ .ctx = &self.pf_ctx, .grab = &net.prefetch.grabCached };

@@ -26,8 +26,10 @@ const css = @import("css.zig");
 const http = @import("http.zig");
 const url_join = @import("url_join.zig");
 
-/// 一页最多预扫多少个地址（再多就是垃圾站，按出现顺序取前 32 个）
-pub const max_urls: usize = 32;
+/// 一页最多预扫多少个地址（再多就是垃圾站，按出现顺序取前 N 个）。
+/// T19-B（2026-12-22）：32 → 64。样式表与脚本/图片共用这一个额度，32 太窄：
+/// 一页 40 张表时后 8 张没被预热，解析期只能同步抓，白等 RTT。真闸仍是缓存字节上限。
+pub const max_urls: usize = 64;
 /// 并发路数：这台机器 2 核，4 路已经是"等网络"的上限，再多只增上下文切换
 pub const max_workers: usize = 4;
 /// 预扫占用内存上限：超了就不再往缓存里塞（已塞的仍然可用）
