@@ -673,6 +673,10 @@ extern "kernel32" fn GetEnvironmentVariableW(lpName: [*:0]const u16, lpBuffer: [
 // ---- T24-P0-A2：bulk advance 预热 ----
 extern "gdi32" fn GetTextExtentExPointW(dc: HDC, s: [*]const u16, n: i32, max_extent: i32, fit: ?*i32, dx: ?[*]i32, sz: *GdiSize) i32;
 var g_pre_src: ?[]const u8 = null;
+/// T18：setPrewarmSource 的入参是**借用**的（调用方 `defer alloc.free(p.html)`），
+/// 直接存裸切片会留下悬空指针 —— 下一次 measure 的 prewarm 扫它 = 读已释放页（0xC0000005）。
+/// 所以这里自己留一份拷贝，生命周期归本模块。
+var g_pre_buf: std.ArrayListUnmanaged(u8) = .empty;
 var g_pre_gen: u32 = 0;
 pub var m_ns_prewarm: u64 = 0;
 /// measure() 自己的外层窗口（所有分段都是它的子项），以及调用次数
@@ -687,7 +691,14 @@ var g_prew_n: usize = 0;
 
 /// 每次开页前把 html 交给这里：下一个 measure 会用同一次源做一次全量预热
 pub fn setPrewarmSource(src: []const u8) void {
-    g_pre_src = src;
+    const a = std.heap.page_allocator;
+    g_pre_buf.clearRetainingCapacity();
+    g_pre_buf.appendSlice(a, src) catch {
+        g_pre_src = null; // 拷不下来就别预热，绝不拿着借用指针往下走
+        g_pre_gen +%= 1;
+        return;
+    };
+    g_pre_src = g_pre_buf.items;
     g_pre_gen +%= 1;
 }
 
@@ -1828,9 +1839,10 @@ pub const TextSystem = struct {
         if (advGdi()) return; // 回退开关：完全不预热 = 老的逐字路径
         const alloc = self.alloc;
         const _t0 = qpcNs();
-        var _t1: u64 = 0;
-        var _t2: u64 = 0;
-        var _t3: u64 = 0;
+        // 提前 return 时这几个还没赋值；从 _t0 起步，日志才不会是"开机至今"的假数
+        var _t1: u64 = _t0;
+        var _t2: u64 = _t0;
+        var _t3: u64 = _t0;
         defer {
             std.debug.print("[adv] prewarm collect={d}us dwidx={d}us dwmet={d}us gdi={d}us n={d}\n", .{
                 (@divTrunc(_t1 - _t0, 1000)), (@divTrunc(_t2 - _t1, 1000)), (@divTrunc(_t3 - _t2, 1000)), (@divTrunc(qpcNs() - _t3, 1000)), g_prew_n,
