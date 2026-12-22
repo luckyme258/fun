@@ -161,9 +161,9 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 | T24 | **JS 能力上限抬升**（这台 2 核机器的上限 + 硬预算 + 站点级策略） | 🚧 立单 2026-12-22 `4ded2eb`：A 光栅离开关键路径 / B `class` 类脱离全文档 / C JS 时间控制 / D 能力阶梯 D1–D6。`docs/T24-JS能力上限抬升-2026-12-22.md` |
 | T24-0 | **静置自持重绘环**（静置 17.8% CPU 的真因）取证 + 修复 | ✅ 2026-12-22 `2aebce0`：`scripts_done` 恒 false → 走 `script_pending`，但主循环 chrome 分支永远抢先 + `tickProgress` 在 `loading` 时每轮无条件置脏 → `loadFinished()` 永不执行 → `loading` 永真。修后三场景静置 **CPU 0.00% / 0 帧**（修前 tiny 230 fps / 6.5%、长页 265 fps / 9.1%），`[perf] 脚本` 行首次出现。`docs/PERF-口径.md` §4-K |
 | T24-E | **度量不许复用光栅化**（`measure` 慢路径曾调 `cellFor`→`rasterize` 只为拿一个宽度） | ✅ `a07bf84`：改走 `advOf`（DWrite 设计单位 × scale，退路 GDI `GetTextExtentPoint32W`）+ `cp→宽度` 表，并加 `FUN_ASSERT_MEASURE=1` 让违规直接 panic。中文 **48131 → 2759 ns/B**、`fun_doc_create` **1589 → 141/212 ms**、`ttfp` **2156 → 359 ms**、`[atlas] miss` 4716 → 554、`diffpx=0`、`t2` 11/11。**验收未达线**（create ≤80 / ttfp ≤150），差额已拆账：建树 ~50 ms + paint 冷光栅 135 ms → 交 T24-A。`docs/PERF-口径.md` §4-J |
-| T24-A | 光栅离开关键路径（A1 视口优先 / A3 磁盘字形缓存） | 🚧 进行中，**先量 `visible / glyphs_total` 再动手**：<30% 值得做（paint ≤40 ms、ttfp ≤250 ms）、≥60% 停手改「降单字光栅成本」、中间地带 paint ≤70 ms |
+| T24-A | 光栅离开关键路径（A1 视口优先 / A3 磁盘字形缓存） | 🔽 **A1 视口优先已证否**（2026-12-22 `f8a2620`）：`[paint] visible=754 total=754 **ratio=100.0%** clip=0.0%` —— litehtml 在 `document::draw` 里**已经按 clip 只遍历可见行**，一页没有被裁掉的字，「视口优先」那 40% 可省空间不存在，判据 ≥60% → 停手。paint 132 ms 只能从「降单字光栅成本」（`GGO_NATIVE` 扫描线，单字 ≤15 μs）里拿。**A3 磁盘字形缓存仍在推进**：契约已定（`E:\fun_wt\docs\glyphcache-接线契约.md` 8,612 B），`diffpx=0` 四条必要条件已钉死 |
 | T25 | **站点级 JS 策略**（`full` / `read` / `off` 三档 + 自动判别） | 🔽 **已降级为备选**（2026-12-22，用户重新定方向：「JS 我们肯定避不了的」）。判别器本体已做完并冻结：混淆矩阵 **`full→off = 0`、`off→full = 0`**，17 站一致率 **16/17**（唯一 miss 是 GitHub——前 200 KB 只装下全页 9% 文本、`p=0` 无结构，属能力边界不是逻辑错，代价只是多跑一次 JS，白屏为 0）。资产全部保留在 `C:\Windows\TEMP\t25_profile\`：`vectors.csv` 17×15、`vectors.md`、`discriminator.py` 314 行、`T25-判别器规格.md` 20,003 B。**两条可复用的方法论**：① `maxdiv` 在截断页会虚高（分母被切小），故截断页判 `off` 必须 `p ≥ 15`；② 兜底判据用「inline ≥3 KB 或 refs ≥3」布尔，不用字节阈值（36氪 内联 21.8 KB 会被 50 KB 阈值错杀）。`docs/T25-站点级JS策略-2026-12-22.md` |
-| **T26** | **JS 预热 / 预编译（新主线）**：每页 255 KB prelude 重编 35 ms 能不能省掉 | 🚧 **进行中**，2026-12-22 立单。**四问已钉死行号**：① 一次文档加载 = 一个 Runtime + 一个 Context，**进程级零复用**（`script.zig:144`/`:150`，创建点 `page.zig:209`，`:175-176` 销毁）；② 源码直喂 `JS_Eval`，**bytecode 从未产生过**（`script.zig:109`/`:114`，无 `COMPILE_ONLY`、无 `JS_WriteObject`）；③ `bridge.install`（`bridge.zig:6414`）= 22 个 `__zf_*` C 函数 + `__fun_url` + **`JS_Eval(Prelude)`**；Prelude 在 `bridge.zig:37..6048`，实测 **6,003 行 / 255.0 KB / 229 个函数定义**，**这就是 35–120 ms 的靶心，不是站点脚本**；④ **一个缓存都没有**（`net/script.zig:117` 每次走网络、源码 `defer free`）。**能力已核**：quickjs-ng `0.18.0`（`quickjs.h:1511-1514`）、`BC_VERSION 30`（`quickjs.c:38987`），bytecode **可跨进程**（`bc_put_atom` 写索引、标识符按 `BC_TAG_STRING` 序列化，**盘上无指针**）。**两条致命约束**：C 函数不可序列化（22 个 `__zf_*` 仍须现注册，µs 级）；`quickjs.h:1333` 明写 **bytecode 是可信输入，缓存被改一字节 = 任意代码执行**。**当前欠的是 `[js] compile_us` / `[js] shim_us` 埋点**——`script.zig:166` 把 `JS_NewContext` 和 `JS_Eval(prelude)` 算在同一段，没埋点就分不开编译与执行，「省了多少 ms」只能是猜的。产物：`C:\Windows\TEMP\t26_jswarm\` 下 `T26-JS预热-规格.md` 372 行、`T26-module与RCE-附页.md` 9,965 B、`jswarm_sites.csv` 17×23、`ext_scripts.csv` 181 URL |
+| **T26** | **JS 预热 / 预编译（新主线）**：每页 255 KB prelude 重编 `shim_c` 30–38 ms 能不能省掉 | 🚧 **进行中**，2026-12-22 立单。**四问已钉死行号**：① 一次文档加载 = 一个 Runtime + 一个 Context，**进程级零复用**（`script.zig:144`/`:150`，创建点 `page.zig:209`，`:175-176` 销毁）；② 源码直喂 `JS_Eval`，**bytecode 从未产生过**（`script.zig:109`/`:114`，无 `COMPILE_ONLY`、无 `JS_WriteObject`）；③ `bridge.install`（`bridge.zig:6414`）= 22 个 `__zf_*` C 函数 + `__fun_url` + **`JS_Eval(Prelude)`**；Prelude 在 `bridge.zig:37..6048`，实测 **6,003 行 / 255.0 KB / 229 个函数定义**，**这就是 35–120 ms 的靶心，不是站点脚本**；④ **一个缓存都没有**（`net/script.zig:117` 每次走网络、源码 `defer free`）。**能力已核**：quickjs-ng `0.18.0`（`quickjs.h:1511-1514`）、`BC_VERSION 30`（`quickjs.c:38987`），bytecode **可跨进程**（`bc_put_atom` 写索引、标识符按 `BC_TAG_STRING` 序列化，**盘上无指针**）。**两条致命约束**：C 函数不可序列化（22 个 `__zf_*` 仍须现注册，µs 级）；`quickjs.h:1333` 明写 **bytecode 是可信输入，缓存被改一字节 = 任意代码执行**。**当前欠的是 `[js] compile_us` / `[js] shim_us` 埋点**——`script.zig:166` 把 `JS_NewContext` 和 `JS_Eval(prelude)` 算在同一段，没埋点就分不开编译与执行，「省了多少 ms」只能是猜的。产物：`C:\Windows\TEMP\t26_jswarm\` 下 `T26-JS预热-规格.md` 372 行、`T26-module与RCE-附页.md` 9,965 B、`jswarm_sites.csv` 17×23、`ext_scripts.csv` 181 URL |
 | T26-A | **`type="module"` 被当成 classic 脚本跑**（GitHub 现在不是慢，是根本跑不起来） | **P0 正确性** | `script.zig:395-400` 的 `isNonJsType()` 把 `"module"` 算进 JS 白名单 → 模块脚本被 `JS_Eval(..., JS_EVAL_TYPE_GLOBAL)` 当经典全局脚本执行，遇 `import`/`export` 必抛 SyntaxError。**实测 GitHub 6 个脚本全是 module、内联 0 字节**，所以那一页的 JS 从来没跑起来过。修则须 `JS_ResolveModule`（`quickjs.h:1340-1342`）+ `JS_SetModuleLoaderFunc`（`quickjs.h:1270-1282`），不是 classic 路径。**这条不修，给 GitHub 预热等于给一堆必然抛错的码预热** |
 | T26-B | **ESM 闭包边界**（GitHub 这类站能不能吃到 bytecode） | P1 | 已量化，结论是「**只缓存一个文件不可行**」：`core-31ac`（461,355 B）静态 import **6 条**，三个相对依赖全是 **d1 叶节点**（同目录扁平，`96683`=469,085 B、`app-runtime`=113,744 B、`react-core`=300,397 B），静态闭包 **1,344,581 B**。但两个裸说明符走 **import map**（`07_GitHub.html` 里 9 条键：`react`、`react-dom`、`@github/wp-runtime`…），而 `third_party/quickjs` 全目录 grep `importmap` **0 命中**——引擎没有这台机器，默认 normalizer 对不以 `.` 开头的说明符原样返回（`quickjs.c:30921-30923`），`"react"` 会被当文件名交给 loader。**另有一条裸名 `react-router/dom` 连 map 都没有**，即便实现了 import map 这条链仍会在 `JS_ResolveModule` 断掉。还有一处计算型 `await import(e.module)`（react-router lazy route），运行期才知道名字 → 该路径无法预编译。**缺任何一条，`JS_ResolveModule` 整块失败、收益为 0** |
 | T26-C | **bytecode 缓存的安全边界**（`JS_ReadObject` 吃可信输入） | **P0 安全** | 威胁模型先钉死：**单进程无沙箱，JS 与渲染器同地址空间**。三条处置按成本排：**a. 缓存目录只读**（别放 TEMP）—— 成本最低、**17/17 全站覆盖**、对准真实攻击面（多用户/共享机/被投毒的共享目录），挡不住同 SID 进程；**b. sha256 白名单** —— 覆盖极低，实测跨站内容去重只省 **1.0%**，白名单化等于把 99% 可缓存字节挡在门外，只能当功能裁剪开关、当不了安全措施；**c. HMAC 签名** —— 成本最高（key 管理+轮换），key 编进 exe 则逆向即 dump 等同没有，只在「跨机器分发缓存」时才值。**必须记住的负结论：无沙箱前提下，只要缓存目录可被攻击者写，三条都拦不住 RCE** —— a 只缩小「谁可写」，c 只缩小「写了能不能用」，b 只缩小「什么能进缓存」，没有一条能替代「缓存目录与 exe 同信任域」这个前提 |
@@ -209,19 +209,24 @@ paint   132.0  = 540 次冷光栅 × 245 μs          ← 占整链 37%
 
 $$359 - 140.6\ (\text{parse}) - 27.7\ (\text{layout}) - 132\ (\text{paint}) = 58.7\ \text{ms}$$
 
-`measure` 已经拆到段级（`[m]` 五段，`sum == total`、`gap=0.00%`）：
+`measure` 已经拆到段级（`[m]`）。**2026-12-22 晚把外层窗口从 `cbTextWidth` 搬进 `measure()` 自己**，`all` 与 `host` 并列对账：
 
 ```
-decode=0.79  adv_hit=0.79  adv_miss=6.34  of_which_extent=6.00  other=0   (ms)
+decode=0.76 adv_hit=0.67 adv_miss=6.94 of_which_extent=6.66 prewarm=18.01 other=1.85
+sum=all=28.23  host=22.76  gap=0.00%  calls=10678/10673   (ms)
 ```
+
+`host` 比 `all` 少 **5.47 ms（19%）**——那 5 次不经 `cbTextWidth` 的 measure 现在**被量出来了，不再藏进 `gap`**；`other=1.85 ms`（6.5%）是窗口内未埋点残差，含 `qpcNs` 自身开销。**`gap=0.00%` 仍按构造（`other = all − seg`），真正有信息量的是上表这两个差值。**
 
 **曾经 `extent = 92.09 ms / 10678 次 = 8.6 μs/次，占 measure 的 96%。** 根因只有一句：`GetTextExtentPoint32W` **一次只能量一个字**。这不是算法慢，是调用次数多。
 
-**已经拿到的 15 倍**：`cp → 宽度` 表命中后，`extent` **92.09 → 6.00 ms**。剩下那 6 ms 是 15 个 distinct 码点的必然成本（每字约 400 μs，是 GDI 真价），**省不掉**——要再降只能换 API，不能靠缓存。
+**已经拿到的 14 倍**：`cp → 宽度` 表命中后，`extent` **92.09 → 6.66 ms**，`measure` 整体 **86.4 → 22.8 ms**（`[host] n=10673 bytes=31799 → 716 ns/B`）。剩下那 6.66 ms 是 15 个 distinct 码点的必然成本（每字约 400 μs，是 GDI 真价），**省不掉**——要再降只能换 API，不能靠缓存。**再往下的份数**：三个 `TextSystem`（14px/16px/`small`）各有独立 `advs` 表与独立 px，**三份本来就不能共用**，所以 `prewarm` 是**每实例** 5.5–5.7 ms、不是累计。
 
 **一次失败要记住**：`GetTextExtentExPointW` 一次传整串（10678 次 → 1 次）方向对，但第一版把 10678 次调用里的**全部 cp（含重复，共 31,701 个字符）**都拼进了串，`prewarm` 花了 **3191.6 ms**，`measure` 直接烂到 **3197.4 ms（35 倍恶化）**，首屏 5266 ms。**修法只有一条：先 distinct 再去测**——那 31,701 个字符里只有 15 个不同。判据已收紧成硬性一条：**`[adv] bulk n == distinct_cp`**，不相等就是没去重。
 
 **下一道墙**：建树 ~50 ms + paint 冷光栅 132 ms（`GGO_NATIVE` 扫描线填充，`ss=1` 且单位矩阵，**现在根本没有超采样**，所以 4× 是加法不是减法）。
+
+**而「视口优先」这条路 2026-12-22 已实测关死**：`[paint] visible=754 total=754 **ratio=100.0%** clip=0.0%`（埋点放在 `appendRun` 里真正要发出去的字形四边形，`@round` 之后与 `clipRect()` 求交，不是按字符数估）。而 litehtml 在 `document::draw` 里**已经按 clip 只遍历可见行**（与 `§4-J-5` 的 `[raster] ratio=100%` 同源），一页没有被裁掉的字，**那 40% 可省空间不存在**。所以 paint 132 ms 只能从「降单字光栅成本」（`GGO_NATIVE` 扫描线，目标单字 ≤15 μs）里拿，不能从「少画点」里拿。
 
 | 口径 | 优化前（T22） | 现在（T23-d） |
 |---|---|---|
@@ -282,24 +287,37 @@ RT 降级成只负责刻录、刻完立刻读回、内容一律不信任。滚�
 | 项 | 实测 |
 |---|---|
 | `bridge.install` 每建一次 context 就重跑一次 | `bridge.zig:6414` |
-| 其中 prelude | **6,003 行 / 255.0 KB / 229 个函数定义**（`bridge.zig:37..6048`） |
-| 成本 | **35.0–35.6 ms/页，占 `script` 段 97%** |
+| 其中 prelude | **6,010 行 / 255.0 KB / 692 个函数对象**（**229 个命名 `function name(` + 463 个匿名 `function(`**，箭头 0；`bridge.zig:37..6048`） |
+| 成本 | **35.0–35.6 ms/页，占 `script` 段 97%**。2026-12-22 晚再拆（`ba67d66`）：`shim_c`(compile) **29.9–38.5** / `shim_e`(exec) **1.7–4.0** ms —— **要省的就是 `shim_c`** |
 | 建引擎本身 | 0.36–0.95 ms |
 | 页面自己的脚本 | 2.5 ms |
 | 进程级复用 | **零**（`script.zig:144`/`:150`，一页一 Runtime 一 Context，`:175-176` 销毁） |
 
-**所以预热的对象是那 255 KB shim，不是站点脚本。** 后者内联部分虽 97% 可预编译，但只占脚本字节的 **0.6%–9.8%**（DeepSeek 0.6%、界面 0.8%、澎湃 2.0%、腾讯 2.1%），在那上面省 compile 是几十 µs，对着 35–120 ms 是噪声。
+**所以预热的对象是那 255 KB shim，不是站点脚本。** 后者内联部分虽 97% 可预编译，但只占脚本字节的 **0.6%–9.8%**（DeepSeek 0.6%、界面 0.8%、澎湃 2.0%、腾讯 2.1%），在那上面省 compile 是几十 µs，对着 `shim` 的 **31.6–42.5 ms** 是噪声。
 
 **能力已核，结论是「能，跨进程，有条件」**：quickjs-ng `0.18.0`、`BC_VERSION 30`，`JS_Eval(COMPILE_ONLY)` → `JS_WriteObject` → `JS_ReadObject` → `JS_EvalFunction` 全链路齐备；`bc_put_atom` 写索引、标识符按 `BC_TAG_STRING` 序列化，**盘上没有指针**；版本不匹配抛 `invalid version`，**不静默**。
 
-**两个必须记住的坑**：
+**三个必须记住的坑**：
 
 1. **`BC_VERSION` 不随补丁版本变** —— `0.18.0 → 0.18.1` 的语义漂移不报错 → **缓存键必须自己带 `QJS_VERSION`**（外加内容哈希 / compile flags / 编译配置，共五项，任一项变整条作废）。
 2. **bytecode 是可信输入**（`quickjs.h:1333`）→ 见上表 T26-C。无沙箱前提下，缓存目录可写 = RCE 门槛降到「有文件写权限」。
+3. **`COMPILE_ONLY` 对 module 会整图 resolve**（`quickjs.c:38724-38728`，注释原文 *"Could add a flag to avoid resolution if necessary"*）—— 所以「只缓存 core.js」在机制上就不成立，module 侧只能整图缓存；而 `react-router/dom` 这类缺 import map 键的裸说明符会让 `JS_ResolveModule` **整块失败**（`quickjs.c:38840-38848`，不是逐条失败），GitHub 整行不能计入 T26 收益。
 
 **一个反直觉的实测数据**：我原以为「不同站共用同一份公共库」会是 bytecode 缓存的主要收益，**实测不成立** —— 171 个有效脚本里唯一内容只有 157 份，**去重只省 1.0%**（14 个重复组里 12 组是 Bing 与必应中国，等于同一家；唯一真跨站是 Notion 与澎湃共用同一份 Next.js `polyfills` 112,594 B，jQuery/React/埋点各家都自己打包、内容全不同）。**所以跨站复用按 1.0% 估，不能按「公共库大量重复」估**；单脚本哈希的真正价值在「同站跨页 / 跨次启动」和 prelude 本身。
 
-**当前欠的是埋点，不是方案**：`script.zig:166` 把 `JS_NewContext` 和 `JS_Eval(prelude)` 算在同一段里，**没有 `[js] compile_us` / `[js] shim_us` 就分不开编译与执行**，「省了多少 ms」只能是猜的。而且要说清：**bytecode 只省 parse，exec 不省** —— 229 个函数定义、class 构建照样跑。
+**埋点已补齐，结论是硬数（2026-12-22 晚，`ba67d66`）**：`bridge.install` 里的 prelude eval 已拆成 `JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY` 拿函数对象 → `JS_EvalFunction` 两步。`domstress.html`（500 B 内联脚本）两轮同一二进制：
+
+| 段 | run1 | run2 | 占 `shim` |
+|---|---:|---:|---:|
+| `rt` | 1.66 ms | 1.02 ms | — |
+| **`shim_c`（compile）** | **38.46 ms** | **29.90 ms** | **91% / 95%** |
+| `shim_e`（exec） | 3.96 ms | 1.71 ms | 9% / 5% |
+| `shim` = c + e | 42.52 ms | 31.64 ms | — |
+| `page`（页面脚本） | 159.72 ms | 155.29 ms | — |
+
+**所以 T26 的天花板就是 `shim_c` ≈ 30–38 ms/页，`shim_e` 只有 1.7–4.0 ms、打不掉。**
+
+这与静态分析严丝合缝：prelude 正文 **261,118 B / 6,010 行、整段是一个 IIFE**、**反 bytecode 构造 0 处**（`eval(` / `new Function(` / 裸 `Function(` / `with(` / `import(` 五个模式全 0 命中）、字节 **100% 可 parse**（纯 JS 逻辑 94.6% / 声明性 5.4% / 动态构造 0%）。闭包**不是障碍**——`JS_WriteFunctionTag`（`quickjs.c:39254`）的 `closure_var` 表只写名字与槽位元数据（`:39304-39316`），**一个捕获值都不写**，捕获关系在运行期建闭包时重绑。`__zf_*` 在 prelude 里**全是全局查名**（32 次 / 20 个名、28 次裸调用、**0 处赋给局部**），反序列化后照样按名查，µs 级。**但 `JS_EvalFunction` 仍要建 692 个函数对象 + 69 张表 —— bytecode 省 parse+codegen，exec 一分不省。**
 
 规格与数据暂存 `C:\Windows\TEMP\t26_jswarm\`（`T26-JS预热-规格.md` 372 行、`T26-module与RCE-附页.md` 9,965 B、`jswarm_sites.csv` 17×23、`ext_scripts.csv` 181 URL），**待迁入 `docs/`**。
 
@@ -315,7 +333,7 @@ RT 降级成只负责刻录、刻完立刻读回、内容一律不信任。滚�
 
 6. **性能与真实体验**（进行中）：滚动已经压到亚毫秒（T23，见上节）。剩下按收益排：
    - ① **首屏 2,156 → 359 ms，还差一截**（预算 ≤150–250 ms）。这项被拆过**四次**：`§4-H` 的「首帧 95% 是字形光栅化」**已被 `§4-I` 推翻**（真因是图集整页重传，T23-f 已修）；`T24-E` 把剩下的钱分成三份 —— 中文宽度度量曾 48 μs/字节、占 `create` 的 96%（**已修到 2.7**）、建树 ~50 ms、paint 冷光栅 135 ms（未修，T24-A1 的靶子）；**第四次拆账（2026-12-22 晚）把 `measure` 的 91.1 ms 拆到段级：`extent` 92.09 → 6.00 ms 已拿到 15 倍，剩 6 ms 是 15 个 distinct 码点的 GDI 真价**。`GetTextExtentExPointW` 一次传串的第一版因为**没去重**，把 31,701 个字符（实际只有 15 个不同）全测了一遍，赔进 3 秒，已打回重做。
-   - ② **T26 JS 预热** —— prelude 每页重编 35 ms，比 paint 更早能动的一刀（见上节）。
+   - ② **T26 JS 预热** —— **天花板已量出：`shim_c` 30–38 ms/页（占 `shim` 的 91–95%），`shim_e` 只有 1.7–4.0 ms**。bytecode 要省的就是这个 `shim_c`；`shim_e` 属于 exec，省不掉（见上节）。
    - ③ **T19-B 样式表被丢 86/94** 是正确性缺陷，不修则排版必然失真。
    - ④ **T17-C 跨域资源并发**（**2026-12-22 晚升级为 P0**：跨域资源是**串行阻塞解析**的，必应页 6 个跨域样式表吃掉 840 ms 且全挡在首屏前 —— **真正的主线提速点在这里，不在 CPU**）、T17-D 外链脚本跨页缓存、T17-E 页面没变就不重排。
 
