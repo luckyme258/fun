@@ -1464,6 +1464,8 @@ T16 目前**没有**选 WIC：不是为了省 CPU，而是它只覆盖 JPEG 一�
 
 **2026-12-22 调整**：X（`x.com`）与 Facebook（`facebook.com`）按用户判定删除（非高频站点），`tools/sites_23.txt` 变 **21 站**（在测 15 + 停测 6），`docs/网站兼容清单.md` §五 删 EN-7 / EN-8 两行并留空号；跑测范围同步收窄，3 号画像按 21 站统计，不再按 23 站。
 
+**2026-12-22 第二批**：InternetArchive / RedditOld / Google / Gmail 退出跑测（用户判定），`tools/sites_23.txt` 变 **17 站**（在测 15 + 停测 2：APNews 403、CNN 7MB）；`docs/网站兼容清单.md` 上述四条状态列改 `不测`、行保留，网络层不通 5 → 1。3 号画像按 **17 站** 统计。
+
 ---
 
 ## T7-W-HANG　全量跑测挂死在 `ParentNode-querySelector-All.html`（未定位）
