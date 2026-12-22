@@ -157,6 +157,12 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 | T21-A | `script` 段三段拆解（`rt` / `install` / `run`） | ✅ 完成 2026-12-22：建引擎 **0.36–0.95 ms**、装 prelude **35.0–35.6 ms（97%）**、页面自己脚本 2.5 ms；`Page.hasAnyScript()` 让无脚本页整段归零（`l` 页 120.3 → **0**）。剩余底价交 T21-C（qjsc 预编译，5–10 ms，已延后）。`docs/PERF-口径.md` §4-B |
 | T22 | **交互帧口径**（bench 六段之外的第二种仪器） | ✅ 完成 2026-12-22：`FUN_FRAME=1` 打 `[frame] full\|chrome\|content build/submit/present/total`；真页首帧 **44.59 ms**（build 35.31 主要是 layout）、稳态滚动 **7.8–10.1 ms**，并且量出 present 里 **96% 是 GPU→CPU 回读**而非 BitBlt。`docs/PERF-口径.md` §4-C |
 | T23 | **把滚动从 GPU 路径里整个搬出去** | ✅ 完成 2026-12-22（三小步，每步都做像素等价验收 `diffpx=0 maxdiff=0`）：**T23-b** 条带绘制 + 一帧一次 DC（`967518e`）；**T23-c** 环形像素带 + RT 只当刻录机，滚动帧零 GPU（`b88761e`）；**T23-d** 主循环轮询改事件驱动阻塞等待（`aee4659`）。典型滚动帧 **9.9–12.1 → 0.19–0.25 ms**、事件→像素 **0.25–0.26 ms**。`docs/PERF-口径.md` §4-D/§4-E/§4-F/§4-G |
+| T23-f | 图集脏行上传（`dirty: bool` → `dirty_y0/y1` + `D3D11_BOX`，只传脏行带） | ✅ 2026-12-22 `39dd84f`：原来每个文字 run 都把 1 MB 图集整页重传；改后冷绘制中位 **27.7 → 10.8 ms**、`text` 26.4 → 10.1、`full` 首帧 **44.59 → 中位 21.3 ms**，像素 `diffpx=0`、`t2` 11/11。`docs/PERF-口径.md` §4-I |
+| T24 | **JS 能力上限抬升**（这台 2 核机器的上限 + 硬预算 + 站点级策略） | 🚧 立单 2026-12-22 `4ded2eb`：A 光栅离开关键路径 / B `class` 类脱离全文档 / C JS 时间控制 / D 能力阶梯 D1–D6。`docs/T24-JS能力上限抬升-2026-12-22.md` |
+| T24-0 | **静置自持重绘环**（静置 17.8% CPU 的真因）取证 + 修复 | ✅ 2026-12-22 `2aebce0`：`scripts_done` 恒 false → 走 `script_pending`，但主循环 chrome 分支永远抢先 + `tickProgress` 在 `loading` 时每轮无条件置脏 → `loadFinished()` 永不执行 → `loading` 永真。修后三场景静置 **CPU 0.00% / 0 帧**（修前 tiny 230 fps / 6.5%、长页 265 fps / 9.1%），`[perf] 脚本` 行首次出现。`docs/PERF-口径.md` §4-K |
+| T24-E | **度量不许复用光栅化**（`measure` 慢路径曾调 `cellFor`→`rasterize` 只为拿一个宽度） | ✅ `a07bf84`：改走 `advOf`（DWrite 设计单位 × scale，退路 GDI `GetTextExtentPoint32W`）+ `cp→宽度` 表，并加 `FUN_ASSERT_MEASURE=1` 让违规直接 panic。中文 **48131 → 2759 ns/B**、`fun_doc_create` **1589 → 141/212 ms**、`ttfp` **2156 → 359 ms**、`[atlas] miss` 4716 → 554、`diffpx=0`、`t2` 11/11。**验收未达线**（create ≤80 / ttfp ≤150），差额已拆账：建树 ~50 ms + paint 冷光栅 135 ms → 交 T24-A。`docs/PERF-口径.md` §4-J |
+| T24-A | 光栅离开关键路径（A1 视口优先 / A3 磁盘字形缓存） | 🚧 进行中，**先量 `visible / glyphs_total` 再动手**：<30% 值得做（paint ≤40 ms、ttfp ≤250 ms）、≥60% 停手改「降单字光栅成本」、中间地带 paint ≤70 ms |
+| T25 | **站点级 JS 策略**（`full` / `read` / `off` 三档 + 自动判别） | 🚧 立单 `0c57106`，排 **T24-C 之后**（两者都改 `src/js/script.zig`）。依据：GitHub 静态 HTML 就有 20,390 正文字符、脚本 1 MB —— 不跑 JS 也能读；fun 开该页 CPU 19–20%（Chrome 同页 100%）。`docs/T25-站点级JS策略-2026-12-22.md` |
 
 跑法：`zig build check`（一把梭，**16 个 step**：外壳层单测 10/10 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK` + `net` 单测 + `url` 单测 + T7-D 可变树 34/34 + `css` + `images` + `t7e-rect` + `t7e-script` + `t7e-iframe` + `frames`；**不含脏矩形单测**——那条只在 `zig build test` 里；本机实测：热缓存 15.8 s、冷缓存十几分钟（2026-12-20 23:07 实测，16 个 step 全绿 exit=0）。
 单跑清单（分六类，**完整 34 个 step 与 14 个自建选项以 `zig build --help` 为准**，列表见 `docs/项目梳理-2026-12-19.md` §3）：
@@ -168,9 +174,9 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 - **仪表**：`bench -Dfast -Dbench-runs=20`（时间，六段分档 + `zig-out\bench.json`，口径 `docs/PERF-口径.md`）；`bench-res -Dfast -Dalloc-perf=true -Dbench-runs=10`（资源，rss/分配/存活/CPU/体积 + `zig-out\bench_res.json`，口径 `docs/PERF-资源.md`；不给 `-Dalloc-perf` 也能跑，但分配与存活两列恒 0）。`-Dfast` = 全局 ReleaseFast，`-Drelease` 是 ReleaseSmall 体积档，两者别混。
 - **其他**：`parse-split`（解析分段）、`t7b`（真窗口联调）。
 
-待办与工单统一记在 **`docs/TODO.md`**（顶部状态总览是唯一权威）。**一句话现状：能上网，滚动已经是亚毫秒，慢的部分只剩「页面变了要重建」这一条路。** T1–T7（含 T7-F A+B）、T10、T13、T15、T16、T17、T20–T23 已完成；T7-E 进行中 **90.04%**；T7-W 进行中；**P0 还挂两个真问题：T18（发布档崩溃，只挡出货不挡 `-Dfast` 计时）、T19-B（`max_sheets=8`，必应一页 94 张样式表被丢 86 张，排版必失真）**；T10-C（资源四条线全部超线）与 **T7-S2（23 站真站体检）** 长期挂着 —— 现在所有性能数字都来自一个 1300 图元的自制长页，真站表现仍未知。实施记录见 `docs/TODO-归档.md`，整体盘点见 `docs/项目梳理-2026-12-19.md`（已复核到 12-22）。
+待办与工单统一记在 **`docs/TODO.md`**（顶部状态总览是唯一权威）。**一句话现状：能上网，滚动已经是亚毫秒，慢的部分只剩「页面变了要重建」这一条路。** T1–T7（含 T7-F A+B）、T10、T13、T15、T16、T17、T20–T23、T23-f、T24-0、T24-E 已完成；T7-E 进行中 **90.04%**；T7-W、T24-A 进行中；**P0 还挂两个真问题：T18（发布档崩溃，只挡出货不挡 `-Dfast` 计时）、T19-B（`max_sheets=8`，必应一页 94 张样式表被丢 86 张，排版必失真）**；T10-C（资源四条线全部超线）与 **T7-S2（真站体检，2026-12-22 从 23 站收窄到 17 站 = 在测 15 + 停测 2）** 长期挂着 —— 桌面侧数字仍主要来自 1,224 元素的自制长页，真站侧目前只有 17 站的**静态画像**（正文字数 / 脚本体积 / lazy 图），fun 在真站上的逐站成绩还欠。实施记录见 `docs/TODO-归档.md`，整体盘点见 `docs/项目梳理-2026-12-19.md`（已复核到 12-22）。
 
-## 性能现状（2026-12-22，滚动这条线）
+## 性能现状（2026-12-22，滚动 / 首屏 / 静置三条线）
 
 本机口径：AMD A4-5300（1 核 2 逻辑）+ HD 7480D，`CreateSwapChain` 恒返 `0x887A0022`（远程会话典型），
 所以**全程 GDI 1:1 上屏**，没有 GPU 可借；桌面帧在 `-Dfast`（ReleaseFast）档量，页面为自制 40 KB / 80 段长页。
@@ -192,6 +198,20 @@ RT 降级成只负责刻录、刻完立刻读回、内容一律不信任。滚�
 **已经判死、别再翻的三条路**（都有实测证据）：`Map` + `D3D11_MAP_FLAG_DO_NOT_WAIT` 异步回读（本机
 `hr=0x80070057`，老 AMD 驱动不认该标志）、空闲时预刻下一屏（造出 31.91 ms 异常帧）、
 把环形带从 2 屏加到 8 屏（总栅格量不变，CPU 收益为零）。
+
+### 静置不烧 CPU 了（T24-0，2026-12-22）
+
+实测「滚动和停着都一样 17–20%，最小化约 5%」。三组对照（`FUN_FRAME=1` + `--log`）：空白 **0% / 1 帧**、
+`tiny.html` **6.5% / 7 s 内 1,602 帧（≈230 fps，1599 帧全落在外壳）**、40 KB 长页 **9.1% / 3,179 帧**。
+
+根因是三个各自都对的判断串成了环：`page.zig:55` 的 `scripts_done=false` 只有 `runScripts()` 会置 true →
+`main.zig:1140` 在没跑过脚本时给 `script_pending=true` → 主循环 `full→content→chrome` 里 **chrome 分支永远抢先**，
+而 `tickProgress`（`main.zig:1031`）在 `loading` 时每轮无条件 `chrome_dirty=true` → `loadFinished()` 永不执行 → `loading` 永真。
+铁证是 12 秒日志里**没有任何一条 `[perf] 脚本` 行**（那行就在 `script_pending` 分支内）。
+
+顺带推翻一条项目里流传的说法：「空闲已改 `waitMsg(INFINITE)` 阻塞、不空转」——代码是对的，但**从来没走到那一行**。
+
+修后（ReleaseFast，三场景各静置 6 s）：空白 / tiny / 长页 **CPU 全 0.00%、帧数全 0**，`[perf] 脚本` 行正常出现。详见 §4-K。
 
 **刻录帧已经拆开了（`FUN_PAINT_SPLIT=1`，§4-H），结论和预期相反**：
 
@@ -223,7 +243,7 @@ RT 降级成只负责刻录、刻完立刻读回、内容一律不信任。滚�
 
 **1–5 全部已完成**（2026-12-22 复核）：骨架、文本、解析布局、脚本、导航都跑通了，真窗口里能打开必应 / 百度 / CSDN / GitHub。
 
-6. **性能与真实体验**（进行中）：滚动已经压到亚毫秒（T23，见上节）。剩下三块，按收益排：①**首帧 44.6 ms 里 95% 是字形光栅化**（§4-H 已拆开，layout 为 0），按块缓存已栅格像素或减少字形发射是唯一杠杆；②**T19-B 样式表被丢 86/94** 是正确性缺陷，不修则排版必然失真；③外链脚本并发与缓存（T17-C/D）、页面没变就不重排（T17-E）。T18（发布档崩溃）只挡出货，不挡计时。
+6. **性能与真实体验**（进行中）：滚动已经压到亚毫秒（T23，见上节）。剩下三块，按收益排：①**首屏 2,156 → 359 ms，但还差一截**（预算 ≤150–250 ms）。这一项被拆过三次：`§4-H` 的「首帧 95% 是字形光栅化」**已被 `§4-I` 推翻**（真因是图集整页重传，T23-f 已修）；`T24-E` 又把剩下的钱分成三份 —— **中文宽度度量曾 48 μs/字节、占 `create` 的 96%（已修到 2.7）**、建树 ~50 ms、**paint 冷光栅 135 ms（未修，T24-A1 的靶子）**；②**T19-B 样式表被丢 86/94** 是正确性缺陷，不修则排版必然失真；③外链脚本并发与缓存（T17-C/D）、页面没变就不重排（T17-E）。T18（发布档崩溃）只挡出货，不挡计时。
 
 ## 外壳层（`src/shell/`）来源
 
@@ -263,12 +283,12 @@ fun/                           # 仓库根（原 zigfly）
 │  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
 │  ├─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
 │  ├─ net/                     # T13/T15：http.zig（WinHTTP 主文档抓取）/ encoding.zig（字符集）/ url_join.zig / css.zig（外链 CSS 抓取 + @import 递归）
-│  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，3,446 行）+ script.zig（页面脚本宿主：内联 script + 微任务抽干）
+│  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，**6,467 行**）+ script.zig（页面脚本宿主：内联 script + 微任务抽干，436 行）
 │  ├─ page/                    # page.zig（文档 + 容器 + 滚动 + draw + 子文档挂载）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）/ frames.zig（T7-F-B 子文档上屏）/ images.zig（图片 LRU 纹理槽）/ url.zig / address.zig
 │  └─ main.zig                 # 桌面出口：窗口 + 消息循环（事件驱动阻塞）+ 三种帧 full/chrome/content + 环形像素带 + 上屏
-├─ test/                       # 32 个文件（27 .zig + 4 .c + wpt_harness.js）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
-├─ tools/                      # wpt_run.zig（WPT 跑测器）+ check_text.py（文本编码自检：全项目 UTF-8 无 BOM）
-└─ docs/                       # 一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22 / PERF-网络混入parse-2026-12-22（更正 T19 归因）/ T18-发布档崩溃-2026-12-22**、网站兼容清单、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单）+ TODO-归档
+├─ test/                       # 35 个文件（27 .zig + 4 .c + 2 .cpp + wpt_harness.js + wpt_skip.txt）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
+├─ tools/                      # 25 个文件：wpt_run.zig（WPT 跑测器）+ check_text.py（编码自检：全项目 UTF-8 无 BOM）+ site_probe.ps1 / js_api_scan.py / sel_probe.js（真站与选择器探针）+ gen_t24_*.py（切片页生成）+ t24_*.ps1（度量脚本）+ `sites_23.txt`（站点清单，**现 17 站，以文件头为准**）+ 16 个 `patch_*.py`（历史补丁脚本，**待归档，别当工具引用**）
+└─ docs/                       # 一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22（核心结论已被下一条推翻）/ PERF-网络混入parse-2026-12-22（更正 T19 归因）/ PERF-parse单位元素成本-2026-12-22 / T18-发布档崩溃-2026-12-22 / T24-JS能力上限抬升-2026-12-22 / T25-站点级JS策略-2026-12-22**、网站兼容清单（17 站）、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单）+ TODO-归档
 ```
 
 ## 许可证
