@@ -906,7 +906,7 @@ fn runOne(canvas: ?*anyopaque, harness_src: []const u8, path: []const u8, stat: 
         if (g_selstat != 0) {
             var pb: [768]u8 = undefined;
             const ps = evalString(ctx,
-                "(function(){var S=__sel; if(!S) return '0|0|0|0|0|0|0|0|0|-';var o=[S.c,S.t,S.n,S.m,S.p,S.pt,S.q,S.qt,S.sn,S.tt,S.at].join('|'); return o+'|'+JSON.stringify(S.pc);})()",
+                "(function(){var S=__sel; if(!S) return '0|0|0|0|0|0|0|0|0|-';var o=[S.c,S.t,S.n,S.m,S.p,S.pt,S.q,S.qt,S.sn,S.tt,S.at,S.ain,S.ak].join('|'); return o+'|'+JSON.stringify(S.pc);})()",
                 &pb);
             std.debug.print("P {s} sel={s}\n", .{ baseName(path), ps });
         }

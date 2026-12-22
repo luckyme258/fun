@@ -43,7 +43,7 @@ pub const Prelude =
     \\  if (!g.__stats) g.__stats = { replace: 0, replaced: 0, maxNodes: 0, maxTag: '', syncUp: 0 };
     \\  // T7-W-SLOW：querySelectorAll 的调用数/耗时/扫描节点/匹配尝试数。默认关（g.__selprof=1 才计数），
     \\  // 因为这是热路径上的两次分支，不能白付给产品。
-    \\  if (!g.__sel) g.__sel = { on: (g.__selprof ? 1 : 0), c: 0, t: 0, n: 0, m: 0, p: 0, pt: 0, q: 0, qt: 0, sn: 0, pc: {}, tt: 0, at: 0 };
+    \\  if (!g.__sel) g.__sel = { on: (g.__selprof ? 1 : 0), c: 0, t: 0, n: 0, m: 0, p: 0, pt: 0, q: 0, qt: 0, sn: 0, pc: {}, tt: 0, at: 0, ain: 0, ak: 0 };
     \\  function esc(s){
     \\    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     \\  }
@@ -3210,7 +3210,9 @@ pub const Prelude =
     \\    var ens = el.namespaceURI;
     \\    if (ens !== 'http://www.w3.org/1999/xhtml') return undefined;
     \\    var want = asciiLower(String(name));
+    \\    if (g.__sel && g.__sel.on) g.__sel.ain++;
     \\    for (var k in A) {
+    \\      if (g.__sel && g.__sel.on) g.__sel.ak++;
     \\      var an = el._attrNodes && el._attrNodes[k] && el._attrNodes[k].name;
     \\      var nm;
     \\      if (an) nm = String(an);
