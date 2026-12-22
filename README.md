@@ -60,7 +60,7 @@ NetSurf 全家桶（均为 C + MIT，可按需取用，镜像见 [netsurf-browse
 
 ## 需要自己写的部分（仅剩这些）
 
-1. **胶水层（自研部分里最大的大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（3,446 行）+ `src/js/script.zig`（页面脚本宿主：内联 `<script>` + 微任务抽干），进度见下表 T7-E。
+1. **胶水层（自研部分里最大的大头）**：把 litehtml 的元素树接到 QuickJS 上（`document`、`element`、事件回调、WebIDL 风格绑定）。代码在 `src/js/bridge.zig`（**5,962 行**）+ `src/js/script.zig`（**389 行**，页面脚本宿主：内联 `<script>` + 微任务抽干），进度见下表 T7-E。
 2. **浏览器逻辑**：导航、历史、标签页、窗口壳、页面加载流程。
 3. **渲染对接**：实现 litehtml 的 draw 回调 → 翻译成 D3D11 绘制调用。
 4. **事件循环整合**：Win32 消息循环 ↔ QuickJS `JS_ExecutePendingJob` ↔ 定时器。
@@ -162,7 +162,11 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 | T24-0 | **静置自持重绘环**（静置 17.8% CPU 的真因）取证 + 修复 | ✅ 2026-12-22 `2aebce0`：`scripts_done` 恒 false → 走 `script_pending`，但主循环 chrome 分支永远抢先 + `tickProgress` 在 `loading` 时每轮无条件置脏 → `loadFinished()` 永不执行 → `loading` 永真。修后三场景静置 **CPU 0.00% / 0 帧**（修前 tiny 230 fps / 6.5%、长页 265 fps / 9.1%），`[perf] 脚本` 行首次出现。`docs/PERF-口径.md` §4-K |
 | T24-E | **度量不许复用光栅化**（`measure` 慢路径曾调 `cellFor`→`rasterize` 只为拿一个宽度） | ✅ `a07bf84`：改走 `advOf`（DWrite 设计单位 × scale，退路 GDI `GetTextExtentPoint32W`）+ `cp→宽度` 表，并加 `FUN_ASSERT_MEASURE=1` 让违规直接 panic。中文 **48131 → 2759 ns/B**、`fun_doc_create` **1589 → 141/212 ms**、`ttfp` **2156 → 359 ms**、`[atlas] miss` 4716 → 554、`diffpx=0`、`t2` 11/11。**验收未达线**（create ≤80 / ttfp ≤150），差额已拆账：建树 ~50 ms + paint 冷光栅 135 ms → 交 T24-A。`docs/PERF-口径.md` §4-J |
 | T24-A | 光栅离开关键路径（A1 视口优先 / A3 磁盘字形缓存） | 🚧 进行中，**先量 `visible / glyphs_total` 再动手**：<30% 值得做（paint ≤40 ms、ttfp ≤250 ms）、≥60% 停手改「降单字光栅成本」、中间地带 paint ≤70 ms |
-| T25 | **站点级 JS 策略**（`full` / `read` / `off` 三档 + 自动判别） | 🚧 立单 `0c57106`，排 **T24-C 之后**（两者都改 `src/js/script.zig`）。依据：GitHub 静态 HTML 就有 20,390 正文字符、脚本 1 MB —— 不跑 JS 也能读；fun 开该页 CPU 19–20%（Chrome 同页 100%）。`docs/T25-站点级JS策略-2026-12-22.md` |
+| T25 | **站点级 JS 策略**（`full` / `read` / `off` 三档 + 自动判别） | 🔽 **已降级为备选**（2026-12-22，用户重新定方向：「JS 我们肯定避不了的」）。判别器本体已做完并冻结：混淆矩阵 **`full→off = 0`、`off→full = 0`**，17 站一致率 **16/17**（唯一 miss 是 GitHub——前 200 KB 只装下全页 9% 文本、`p=0` 无结构，属能力边界不是逻辑错，代价只是多跑一次 JS，白屏为 0）。资产全部保留在 `C:\Windows\TEMP\t25_profile\`：`vectors.csv` 17×15、`vectors.md`、`discriminator.py` 314 行、`T25-判别器规格.md` 20,003 B。**两条可复用的方法论**：① `maxdiv` 在截断页会虚高（分母被切小），故截断页判 `off` 必须 `p ≥ 15`；② 兜底判据用「inline ≥3 KB 或 refs ≥3」布尔，不用字节阈值（36氪 内联 21.8 KB 会被 50 KB 阈值错杀）。`docs/T25-站点级JS策略-2026-12-22.md` |
+| **T26** | **JS 预热 / 预编译（新主线）**：每页 255 KB prelude 重编 35 ms 能不能省掉 | 🚧 **进行中**，2026-12-22 立单。**四问已钉死行号**：① 一次文档加载 = 一个 Runtime + 一个 Context，**进程级零复用**（`script.zig:144`/`:150`，创建点 `page.zig:209`，`:175-176` 销毁）；② 源码直喂 `JS_Eval`，**bytecode 从未产生过**（`script.zig:109`/`:114`，无 `COMPILE_ONLY`、无 `JS_WriteObject`）；③ `bridge.install`（`bridge.zig:6414`）= 22 个 `__zf_*` C 函数 + `__fun_url` + **`JS_Eval(Prelude)`**；Prelude 在 `bridge.zig:37..6048`，实测 **6,003 行 / 255.0 KB / 229 个函数定义**，**这就是 35–120 ms 的靶心，不是站点脚本**；④ **一个缓存都没有**（`net/script.zig:117` 每次走网络、源码 `defer free`）。**能力已核**：quickjs-ng `0.18.0`（`quickjs.h:1511-1514`）、`BC_VERSION 30`（`quickjs.c:38987`），bytecode **可跨进程**（`bc_put_atom` 写索引、标识符按 `BC_TAG_STRING` 序列化，**盘上无指针**）。**两条致命约束**：C 函数不可序列化（22 个 `__zf_*` 仍须现注册，µs 级）；`quickjs.h:1333` 明写 **bytecode 是可信输入，缓存被改一字节 = 任意代码执行**。**当前欠的是 `[js] compile_us` / `[js] shim_us` 埋点**——`script.zig:166` 把 `JS_NewContext` 和 `JS_Eval(prelude)` 算在同一段，没埋点就分不开编译与执行，「省了多少 ms」只能是猜的。产物：`C:\Windows\TEMP\t26_jswarm\` 下 `T26-JS预热-规格.md` 372 行、`T26-module与RCE-附页.md` 9,965 B、`jswarm_sites.csv` 17×23、`ext_scripts.csv` 181 URL |
+| T26-A | **`type="module"` 被当成 classic 脚本跑**（GitHub 现在不是慢，是根本跑不起来） | **P0 正确性** | `script.zig:395-400` 的 `isNonJsType()` 把 `"module"` 算进 JS 白名单 → 模块脚本被 `JS_Eval(..., JS_EVAL_TYPE_GLOBAL)` 当经典全局脚本执行，遇 `import`/`export` 必抛 SyntaxError。**实测 GitHub 6 个脚本全是 module、内联 0 字节**，所以那一页的 JS 从来没跑起来过。修则须 `JS_ResolveModule`（`quickjs.h:1340-1342`）+ `JS_SetModuleLoaderFunc`（`quickjs.h:1270-1282`），不是 classic 路径。**这条不修，给 GitHub 预热等于给一堆必然抛错的码预热** |
+| T26-B | **ESM 闭包边界**（GitHub 这类站能不能吃到 bytecode） | P1 | 已量化，结论是「**只缓存一个文件不可行**」：`core-31ac`（461,355 B）静态 import **6 条**，三个相对依赖全是 **d1 叶节点**（同目录扁平，`96683`=469,085 B、`app-runtime`=113,744 B、`react-core`=300,397 B），静态闭包 **1,344,581 B**。但两个裸说明符走 **import map**（`07_GitHub.html` 里 9 条键：`react`、`react-dom`、`@github/wp-runtime`…），而 `third_party/quickjs` 全目录 grep `importmap` **0 命中**——引擎没有这台机器，默认 normalizer 对不以 `.` 开头的说明符原样返回（`quickjs.c:30921-30923`），`"react"` 会被当文件名交给 loader。**另有一条裸名 `react-router/dom` 连 map 都没有**，即便实现了 import map 这条链仍会在 `JS_ResolveModule` 断掉。还有一处计算型 `await import(e.module)`（react-router lazy route），运行期才知道名字 → 该路径无法预编译。**缺任何一条，`JS_ResolveModule` 整块失败、收益为 0** |
+| T26-C | **bytecode 缓存的安全边界**（`JS_ReadObject` 吃可信输入） | **P0 安全** | 威胁模型先钉死：**单进程无沙箱，JS 与渲染器同地址空间**。三条处置按成本排：**a. 缓存目录只读**（别放 TEMP）—— 成本最低、**17/17 全站覆盖**、对准真实攻击面（多用户/共享机/被投毒的共享目录），挡不住同 SID 进程；**b. sha256 白名单** —— 覆盖极低，实测跨站内容去重只省 **1.0%**，白名单化等于把 99% 可缓存字节挡在门外，只能当功能裁剪开关、当不了安全措施；**c. HMAC 签名** —— 成本最高（key 管理+轮换），key 编进 exe 则逆向即 dump 等同没有，只在「跨机器分发缓存」时才值。**必须记住的负结论：无沙箱前提下，只要缓存目录可被攻击者写，三条都拦不住 RCE** —— a 只缩小「谁可写」，c 只缩小「写了能不能用」，b 只缩小「什么能进缓存」，没有一条能替代「缓存目录与 exe 同信任域」这个前提 |
 
 跑法：`zig build check`（一把梭，**16 个 step**：外壳层单测 10/10 + T3 离屏 6/6 + T4 DrawList 19/19 + T2 字体 11/11 + T5 图片 17/17 + T6 增量 16/16 + T7-A 适配层 `RESULT: OK` + `net` 单测 + `url` 单测 + T7-D 可变树 34/34 + `css` + `images` + `t7e-rect` + `t7e-script` + `t7e-iframe` + `frames`；**不含脏矩形单测**——那条只在 `zig build test` 里；本机实测：热缓存 15.8 s、冷缓存十几分钟（2026-12-20 23:07 实测，16 个 step 全绿 exit=0）。
 单跑清单（分六类，**完整 34 个 step 与 14 个自建选项以 `zig build --help` 为准**，列表见 `docs/项目梳理-2026-12-19.md` §3）：
@@ -174,12 +178,50 @@ D3D11 绘制层不自己造轮子，绘制后端与文字排版的做法参考�
 - **仪表**：`bench -Dfast -Dbench-runs=20`（时间，六段分档 + `zig-out\bench.json`，口径 `docs/PERF-口径.md`）；`bench-res -Dfast -Dalloc-perf=true -Dbench-runs=10`（资源，rss/分配/存活/CPU/体积 + `zig-out\bench_res.json`，口径 `docs/PERF-资源.md`；不给 `-Dalloc-perf` 也能跑，但分配与存活两列恒 0）。`-Dfast` = 全局 ReleaseFast，`-Drelease` 是 ReleaseSmall 体积档，两者别混。
 - **其他**：`parse-split`（解析分段）、`t7b`（真窗口联调）。
 
-待办与工单统一记在 **`docs/TODO.md`**（顶部状态总览是唯一权威）。**一句话现状：能上网，滚动已经是亚毫秒，慢的部分只剩「页面变了要重建」这一条路。** T1–T7（含 T7-F A+B）、T10、T13、T15、T16、T17、T20–T23、T23-f、T24-0、T24-E 已完成；T7-E 进行中 **90.04%**；T7-W、T24-A 进行中；**P0 还挂两个真问题：T18（发布档崩溃，只挡出货不挡 `-Dfast` 计时）、T19-B（`max_sheets=8`，必应一页 94 张样式表被丢 86 张，排版必失真）**；T10-C（资源四条线全部超线）与 **T7-S2（真站体检，2026-12-22 从 23 站收窄到 17 站 = 在测 15 + 停测 2）** 长期挂着 —— 桌面侧数字仍主要来自 1,224 元素的自制长页，真站侧目前只有 17 站的**静态画像**（正文字数 / 脚本体积 / lazy 图），fun 在真站上的逐站成绩还欠。实施记录见 `docs/TODO-归档.md`，整体盘点见 `docs/项目梳理-2026-12-19.md`（已复核到 12-22）。
+待办与工单统一记在 **`docs/TODO.md`**（顶部状态总览是唯一权威）。**一句话现状：能上网，滚动已经是亚毫秒，慢的部分只剩「页面变了要重建」这一条；JS 方向已从「跑不跑」改成「跑得快」（T26）。**
+
+已完成：T1–T7（含 T7-F A+B）、T10、T13、T15、T16、T17、T20–T23、T23-f、T24-0、T24-E；**T25 已降级为备选**（判别器冻结，主线让位 T26）。进行中：T7-E **90.04%**、T7-W、T24-A、**T26（新主线）**。
+
+**四个 P0 真问题，都不挡 `-Dfast` 计时、只挡正确性或出货**：
+- **T18** 发布档崩溃（`0xC0000005`，WER 偏移 `0x69b42`；`bench -Dfast` 5 页×10 轮零崩溃已证伪「O3 必崩」，收窄为「只在桌面路径触发」）
+- **T19-B** `max_sheets=8`，必应一页 94 张样式表被丢 86 张 → 排版必失真
+- **T26-A** `type="module"` 被当 classic 脚本跑（`script.zig:395-400`），GitHub 的 JS 从来没跑起来过
+- **T26-C** bytecode 缓存的 RCE 边界（`JS_ReadObject` 吃可信输入）
+
+长期挂着：T10-C（资源四条线全部超线，且已算出**「内存减半」不是无条件可达**——$S(1-1/d)\ge 50\%$，实测 $S=43\%$ 时完美去重只到 $-43\%$）、T7-S2（真站体检，23 站收窄到 17 站 = 在测 15 + 停测 2）。
+
+桌面侧数字仍主要来自 1,224 元素的自制长页，真站侧目前只有 17 站的**静态画像**（正文字数 / 脚本体积 / lazy 图），fun 在真站上的逐站成绩还欠。实施记录见 `docs/TODO-归档.md`，整体盘点见 `docs/项目梳理-2026-12-19.md`（已复核到 12-22）。
 
 ## 性能现状（2026-12-22，滚动 / 首屏 / 静置三条线）
 
 本机口径：AMD A4-5300（1 核 2 逻辑）+ HD 7480D，`CreateSwapChain` 恒返 `0x887A0022`（远程会话典型），
 所以**全程 GDI 1:1 上屏**，没有 GPU 可借；桌面帧在 `-Dfast`（ReleaseFast）档量，页面为自制 40 KB / 80 段长页。
+
+### 首屏 359 ms 的账（T24-E 之后，三段 → 五段）
+
+```
+create  135.7  = gumbo 1.9 + measure 84.9 + 建树 49
+paint   132.0  = 540 次冷光栅 × 245 μs          ← 占整链 37%
+其他     91.3  = 黑箱
+```
+
+`[phase]` 又把黑箱切开两道：`parse=140.6` + `layout=27.7`，于是一整条链只剩 **58.7 ms 查不出来**：
+
+$$359 - 140.6\ (\text{parse}) - 27.7\ (\text{layout}) - 132\ (\text{paint}) = 58.7\ \text{ms}$$
+
+`measure` 已经拆到段级（`[m]` 五段，`sum == total`、`gap=0.00%`）：
+
+```
+decode=0.79  adv_hit=0.79  adv_miss=6.34  of_which_extent=6.00  other=0   (ms)
+```
+
+**曾经 `extent = 92.09 ms / 10678 次 = 8.6 μs/次，占 measure 的 96%。** 根因只有一句：`GetTextExtentPoint32W` **一次只能量一个字**。这不是算法慢，是调用次数多。
+
+**已经拿到的 15 倍**：`cp → 宽度` 表命中后，`extent` **92.09 → 6.00 ms**。剩下那 6 ms 是 15 个 distinct 码点的必然成本（每字约 400 μs，是 GDI 真价），**省不掉**——要再降只能换 API，不能靠缓存。
+
+**一次失败要记住**：`GetTextExtentExPointW` 一次传整串（10678 次 → 1 次）方向对，但第一版把 10678 次调用里的**全部 cp（含重复，共 31,701 个字符）**都拼进了串，`prewarm` 花了 **3191.6 ms**，`measure` 直接烂到 **3197.4 ms（35 倍恶化）**，首屏 5266 ms。**修法只有一条：先 distinct 再去测**——那 31,701 个字符里只有 15 个不同。判据已收紧成硬性一条：**`[adv] bulk n == distinct_cp`**，不相等就是没去重。
+
+**下一道墙**：建树 ~50 ms + paint 冷光栅 132 ms（`GGO_NATIVE` 扫描线填充，`ss=1` 且单位矩阵，**现在根本没有超采样**，所以 4× 是加法不是减法）。
 
 | 口径 | 优化前（T22） | 现在（T23-d） |
 |---|---|---|
@@ -233,6 +275,34 @@ RT 降级成只负责刻录、刻完立刻读回、内容一律不信任。滚�
 详见 [`docs/PERF-口径.md`](docs/PERF-口径.md)（§4-C 交互帧仪表、§4-D 回读三段、§4-E 滚动三不变量、
 §4-F 环形带、§4-G 轮询改阻塞）。
 
+## JS 预热（T26）：靶心是 255 KB prelude，不是站点脚本
+
+用户把方向从「跑不跑 JS」改成「跑 JS 怎么跑得快」，T25 的站点级判别器因此降级为备选。真正的固定成本在这里：
+
+| 项 | 实测 |
+|---|---|
+| `bridge.install` 每建一次 context 就重跑一次 | `bridge.zig:6414` |
+| 其中 prelude | **6,003 行 / 255.0 KB / 229 个函数定义**（`bridge.zig:37..6048`） |
+| 成本 | **35.0–35.6 ms/页，占 `script` 段 97%** |
+| 建引擎本身 | 0.36–0.95 ms |
+| 页面自己的脚本 | 2.5 ms |
+| 进程级复用 | **零**（`script.zig:144`/`:150`，一页一 Runtime 一 Context，`:175-176` 销毁） |
+
+**所以预热的对象是那 255 KB shim，不是站点脚本。** 后者内联部分虽 97% 可预编译，但只占脚本字节的 **0.6%–9.8%**（DeepSeek 0.6%、界面 0.8%、澎湃 2.0%、腾讯 2.1%），在那上面省 compile 是几十 µs，对着 35–120 ms 是噪声。
+
+**能力已核，结论是「能，跨进程，有条件」**：quickjs-ng `0.18.0`、`BC_VERSION 30`，`JS_Eval(COMPILE_ONLY)` → `JS_WriteObject` → `JS_ReadObject` → `JS_EvalFunction` 全链路齐备；`bc_put_atom` 写索引、标识符按 `BC_TAG_STRING` 序列化，**盘上没有指针**；版本不匹配抛 `invalid version`，**不静默**。
+
+**两个必须记住的坑**：
+
+1. **`BC_VERSION` 不随补丁版本变** —— `0.18.0 → 0.18.1` 的语义漂移不报错 → **缓存键必须自己带 `QJS_VERSION`**（外加内容哈希 / compile flags / 编译配置，共五项，任一项变整条作废）。
+2. **bytecode 是可信输入**（`quickjs.h:1333`）→ 见上表 T26-C。无沙箱前提下，缓存目录可写 = RCE 门槛降到「有文件写权限」。
+
+**一个反直觉的实测数据**：我原以为「不同站共用同一份公共库」会是 bytecode 缓存的主要收益，**实测不成立** —— 171 个有效脚本里唯一内容只有 157 份，**去重只省 1.0%**（14 个重复组里 12 组是 Bing 与必应中国，等于同一家；唯一真跨站是 Notion 与澎湃共用同一份 Next.js `polyfills` 112,594 B，jQuery/React/埋点各家都自己打包、内容全不同）。**所以跨站复用按 1.0% 估，不能按「公共库大量重复」估**；单脚本哈希的真正价值在「同站跨页 / 跨次启动」和 prelude 本身。
+
+**当前欠的是埋点，不是方案**：`script.zig:166` 把 `JS_NewContext` 和 `JS_Eval(prelude)` 算在同一段里，**没有 `[js] compile_us` / `[js] shim_us` 就分不开编译与执行**，「省了多少 ms」只能是猜的。而且要说清：**bytecode 只省 parse，exec 不省** —— 229 个函数定义、class 构建照样跑。
+
+规格与数据暂存 `C:\Windows\TEMP\t26_jswarm\`（`T26-JS预热-规格.md` 372 行、`T26-module与RCE-附页.md` 9,965 B、`jswarm_sites.csv` 17×23、`ext_scripts.csv` 181 URL），**待迁入 `docs/`**。
+
 ## 里程碑
 
 1. **骨架**：`build.zig` + Win32 窗口 + D3D11 清屏渲染，跑通 Zig 调 D3D11。
@@ -243,7 +313,13 @@ RT 降级成只负责刻录、刻完立刻读回、内容一律不信任。滚�
 
 **1–5 全部已完成**（2026-12-22 复核）：骨架、文本、解析布局、脚本、导航都跑通了，真窗口里能打开必应 / 百度 / CSDN / GitHub。
 
-6. **性能与真实体验**（进行中）：滚动已经压到亚毫秒（T23，见上节）。剩下三块，按收益排：①**首屏 2,156 → 359 ms，但还差一截**（预算 ≤150–250 ms）。这一项被拆过三次：`§4-H` 的「首帧 95% 是字形光栅化」**已被 `§4-I` 推翻**（真因是图集整页重传，T23-f 已修）；`T24-E` 又把剩下的钱分成三份 —— **中文宽度度量曾 48 μs/字节、占 `create` 的 96%（已修到 2.7）**、建树 ~50 ms、**paint 冷光栅 135 ms（未修，T24-A1 的靶子）**；②**T19-B 样式表被丢 86/94** 是正确性缺陷，不修则排版必然失真；③外链脚本并发与缓存（T17-C/D）、页面没变就不重排（T17-E）。T18（发布档崩溃）只挡出货，不挡计时。
+6. **性能与真实体验**（进行中）：滚动已经压到亚毫秒（T23，见上节）。剩下按收益排：
+   - ① **首屏 2,156 → 359 ms，还差一截**（预算 ≤150–250 ms）。这项被拆过**四次**：`§4-H` 的「首帧 95% 是字形光栅化」**已被 `§4-I` 推翻**（真因是图集整页重传，T23-f 已修）；`T24-E` 把剩下的钱分成三份 —— 中文宽度度量曾 48 μs/字节、占 `create` 的 96%（**已修到 2.7**）、建树 ~50 ms、paint 冷光栅 135 ms（未修，T24-A1 的靶子）；**第四次拆账（2026-12-22 晚）把 `measure` 的 91.1 ms 拆到段级：`extent` 92.09 → 6.00 ms 已拿到 15 倍，剩 6 ms 是 15 个 distinct 码点的 GDI 真价**。`GetTextExtentExPointW` 一次传串的第一版因为**没去重**，把 31,701 个字符（实际只有 15 个不同）全测了一遍，赔进 3 秒，已打回重做。
+   - ② **T26 JS 预热** —— prelude 每页重编 35 ms，比 paint 更早能动的一刀（见上节）。
+   - ③ **T19-B 样式表被丢 86/94** 是正确性缺陷，不修则排版必然失真。
+   - ④ **T17-C 跨域资源并发**（**2026-12-22 晚升级为 P0**：跨域资源是**串行阻塞解析**的，必应页 6 个跨域样式表吃掉 840 ms 且全挡在首屏前 —— **真正的主线提速点在这里，不在 CPU**）、T17-D 外链脚本跨页缓存、T17-E 页面没变就不重排。
+
+   T18（发布档崩溃）只挡出货，不挡计时。
 
 ## 外壳层（`src/shell/`）来源
 
@@ -283,12 +359,12 @@ fun/                           # 仓库根（原 zigfly）
 │  ├─ gfx/                     # T3/T4/T2/T5/T6：手写 D3D11 COM 绑定（dx.zig）+ 离屏渲染器（offscreen.zig，含区域提交）+ DrawList（drawlist.zig）+ 脏矩形（damage.zig）+ DirectWrite 度量（dwrite.zig）+ 字形/图集（text.zig）+ WIC 解图（wic.zig / image.zig，含路径去重缓存）
 │  ├─ shell/                   # 外壳层：api / history / bookmarks / downloads / scripts
 │  ├─ net/                     # T13/T15：http.zig（WinHTTP 主文档抓取）/ encoding.zig（字符集）/ url_join.zig / css.zig（外链 CSS 抓取 + @import 递归）
-│  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，**6,467 行**）+ script.zig（页面脚本宿主：内联 script + 微任务抽干，436 行）
+│  ├─ js/                      # T7-E：bridge.zig（DOM/JS 绑定，**5,962 行**）+ script.zig（页面脚本宿主：内联 script + 微任务抽干，**389 行**）
 │  ├─ page/                    # page.zig（文档 + 容器 + 滚动 + draw + 子文档挂载）/ host.zig（fun_host 的 Zig 实现）/ nav.zig（历史 + 地址栏）/ frames.zig（T7-F-B 子文档上屏）/ images.zig（图片 LRU 纹理槽）/ url.zig / address.zig
 │  └─ main.zig                 # 桌面出口：窗口 + 消息循环（事件驱动阻塞）+ 三种帧 full/chrome/content + 环形像素带 + 上屏
 ├─ test/                       # 35 个文件（27 .zig + 4 .c + 2 .cpp + wpt_harness.js + wpt_skip.txt）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
-├─ tools/                      # 25 个文件：wpt_run.zig（WPT 跑测器）+ check_text.py（编码自检：全项目 UTF-8 无 BOM）+ site_probe.ps1 / js_api_scan.py / sel_probe.js（真站与选择器探针）+ gen_t24_*.py（切片页生成）+ t24_*.ps1（度量脚本）+ `sites_23.txt`（站点清单，**现 17 站，以文件头为准**）+ 16 个 `patch_*.py`（历史补丁脚本，**待归档，别当工具引用**）
-└─ docs/                       # 一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22（核心结论已被下一条推翻）/ PERF-网络混入parse-2026-12-22（更正 T19 归因）/ PERF-parse单位元素成本-2026-12-22 / T18-发布档崩溃-2026-12-22 / T24-JS能力上限抬升-2026-12-22 / T25-站点级JS策略-2026-12-22**、网站兼容清单（17 站）、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单）+ TODO-归档
+├─ tools/                      # **56 个文件，其中 45 个是 `patch_*.py` 历史补丁脚本（已过期，别当工具引用；建议归档到 `tools/patches/`）**。真正在用的：`wpt_run.zig`（WPT 跑测器）+ `check_text.py`（编码自检：全项目 UTF-8 无 BOM）+ `fix_crlf_text.py` + `js_api_scan.py`（JS API 扫描）+ `gen_t24_pages.py` / `gen_t24_zh_slices.py`（切片页生成）+ `t24_*.ps1` × 3（度量脚本）+ `sites_23.txt`（站点清单，**现 17 站，以文件头为准**）
+└─ docs/                       # **32 份 .md，约 0.6 MB（体积主要在 WPT 基线 186 KB 与 TODO 155 KB）**。一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22（核心结论已被下一条推翻）/ PERF-网络混入parse-2026-12-22（更正 T19 归因：parse 里 86%+ 是网络等待）/ PERF-parse单位元素成本-2026-12-22 / P1-样式拆解实测 / T18-发布档崩溃-2026-12-22 / T24-JS能力上限抬升-2026-12-22 / T24-measure批量取宽-施工单-2026-12-22 / T25-站点级JS策略-2026-12-22（已降级为备选）/ T7-W-C-帧源接线设计 / JS-API-实测**、网站兼容清单（17 站）、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单，顶部总览唯一权威）+ TODO-归档
 ```
 
 ## 许可证
@@ -298,7 +374,7 @@ fun/                           # 仓库根（原 zigfly）
 - **GPL 不禁收费**，只要求随分发提供源码。只自己编译自己用，没有任何义务；一旦把 `fun.exe` 发给别人，就要同时给源码。
 - **没有商业授权渠道**：不接受商业定制、不接商业支持、不卖例外许可（例外条款本身会被 GPL 第 7 条限制，写进协议只会让自己处于灰色地带）。商业公司想用就只有一条路——遵守 GPLv3，随分发给源码、改动继续开源。将来若真要做闭源变体，前提是先取得所有贡献者对该版本的同意（见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §1），不是维护者单方面能决定的事。
 - 第三方组件、版本、许可证与版权人见 [`THIRD-PARTY.md`](THIRD-PARTY.md)；各库 LICENSE 在 `third_party/` 下原样保留，未裁剪。
-- 我方源文件统一带 SPDX 头：`SPDX-License-Identifier: GPL-3.0-or-later`。实测覆盖 **67/67**（`src`/`tools`/`test` 下 67 个 .zig/.js/.c/.h，不含 `third_party`、`ref`，2026-12-21 核）。
+- 我方源文件统一带 SPDX 头：`SPDX-License-Identifier: GPL-3.0-or-later`。实测覆盖 **70/70**（`src`/`tools`/`test` 下 70 个 .zig/.js/.c/.h/.cpp，不含 `third_party`、`ref`，2026-12-22 核）。
 - **「fun」名称与图标不随代码许可授予**：可以 fork，但不能顶着这个名字/图标发版（见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §2）。
 - **贡献授权**：提交即同意以 GPL-3.0-or-later 分发，并授权维护者另授许可（GPL 不可逆，这一句保住将来双许可的余地）。细则见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §1。
 - `ref/` 下的 lexbor / litehtml / quickjs 参考副本已 gitignore，不入库、不参与构建、不随产物分发。
