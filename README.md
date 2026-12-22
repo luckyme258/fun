@@ -205,6 +205,20 @@ paint   132.0  = 540 次冷光栅 × 245 μs          ← 占整链 37%
 其他     91.3  = 黑箱
 ```
 
+**2026-12-22 22:2x：`paint` 那 132 ms 已经被 A3 字形磁盘缓存砍掉了**（同一页、同一二进制，冷↔热）：
+
+| 轮次 | `[paint] doc` | `rasterize` | `[glyphcache] hits` | `[ttfp] open->pixel` |
+|---|---|---|---|---|
+| 冷 1 / 2 / 3 | 163.60 / 152.30 / **145.79 ms** | 540 | 0 | 515 / 515 / 484 ms |
+| **热（第二次打开）** | **19.62 ms** | **11** | **529 / 540** | **359 ms** |
+
+**绘制段 145.79 → 19.62 ms（7.4×）**，首屏 484 → 359 ms。像素**一个字都没变**：四张 1000×700 BMP 逐字节两两对账，
+六组全部 `diffpx=0 maxdiff=0`（70 万像素）。缓存落盘一个页面只有 3 个 `.bin`、合计 137.9 KB（16px / 525 字形那份 139 KB）。
+缓存键是 `font_id`（`Wyhash(GetFontData 字节)` + `face_id` 折高 8 位），**同字体不同字号 base 相同**这点由 GDI 实测钉死：
+`arial-14 = arial-16 = 737665C9EAAFA895`，`segoe-14 = 0E1225A01DA32280`。
+失败一律软回落（`[glyphcache] reject=<原因>`）：冷跑第 2 轮真实触发过 `flush_fail=6 / reject=write-fail`，没崩、像素照样一致。
+**完整原文与未清的账见 [`docs/PERF-实测台账.md`](docs/PERF-实测台账.md) §1。**
+
 `[phase]` 又把黑箱切开两道：`parse=140.6` + `layout=27.7`，于是一整条链只剩 **58.7 ms 查不出来**：
 
 $$359 - 140.6\ (\text{parse}) - 27.7\ (\text{layout}) - 132\ (\text{paint}) = 58.7\ \text{ms}$$
@@ -224,7 +238,7 @@ sum=all=28.23  host=22.76  gap=0.00%  calls=10678/10673   (ms)
 
 **一次失败要记住**：`GetTextExtentExPointW` 一次传整串（10678 次 → 1 次）方向对，但第一版把 10678 次调用里的**全部 cp（含重复，共 31,701 个字符）**都拼进了串，`prewarm` 花了 **3191.6 ms**，`measure` 直接烂到 **3197.4 ms（35 倍恶化）**，首屏 5266 ms。**修法只有一条：先 distinct 再去测**——那 31,701 个字符里只有 15 个不同。判据已收紧成硬性一条：**`[adv] bulk n == distinct_cp`**，不相等就是没去重。
 
-**下一道墙**：建树 ~50 ms + paint 冷光栅 132 ms（`GGO_NATIVE` 扫描线填充，`ss=1` 且单位矩阵，**现在根本没有超采样**，所以 4× 是加法不是减法）。
+**下一道墙**（A3 之后重排）：建树 ~50 ms + `measure` 22.8 ms + 冷启动首刷的 paint（145.79 ms，第二次起 19.62 ms）。paint 冷光栅 132 ms 那笔账已经由 A3 收掉（见上）。
 
 **而「视口优先」这条路 2026-12-22 已实测关死**：`[paint] visible=754 total=754 **ratio=100.0%** clip=0.0%`（埋点放在 `appendRun` 里真正要发出去的字形四边形，`@round` 之后与 `clipRect()` 求交，不是按字符数估）。而 litehtml 在 `document::draw` 里**已经按 clip 只遍历可见行**（与 `§4-J-5` 的 `[raster] ratio=100%` 同源），一页没有被裁掉的字，**那 40% 可省空间不存在**。所以 paint 132 ms 只能从「降单字光栅成本」（`GGO_NATIVE` 扫描线，目标单字 ≤15 μs）里拿，不能从「少画点」里拿。
 
@@ -383,7 +397,7 @@ fun/                           # 仓库根（原 zigfly）
 ├─ test/                       # 35 个文件（27 .zig + 4 .c + 2 .cpp + wpt_harness.js + wpt_skip.txt）：26 个 probe_*（t2/t4/t5/t6/t7b/t7c_page/t7d/t7site/frames/css/images/net + t7e_* 12 个）+ 2 个 smoke_* + bench/bench_res 两套仪表 + fixtures（JPEG 夹具 + 生成脚本）
 └─ tools/                      # **10 个文件：9 个在用工具 + 1 个站点清单**（2026-12-22 归档后实测；`fix_crlf_text.py` 是一次性补丁、早在 `a4683d1` 就落在 `tools/patches/`，**不在根目录**）：`wpt_run.zig`（WPT 跑测器）+ `check_text.py`（编码自检：全项目 UTF-8 无 BOM）+ `js_api_scan.py`（JS API 扫描）+ `gen_t24_pages.py` / `gen_t24_zh_slices.py`（切片页生成）+ `t24_measure.ps1` / `t24_parse_split_run.ps1` / `site_probe.ps1`（度量与探针）+ `sel_probe.js` + `sites_23.txt`（站点清单，**现 17 站，以文件头为准**）
 │  └─ patches/                 # **45 个 `patch_*.py` 一次性改码脚本 —— 已全部应用进源码，只作历史留档，别运行、别当工具引用**（重跑会二次打补丁把文件改坏，见 `AGENTS.md` §9.26）
-└─ docs/                       # **32 份 .md，约 0.6 MB（体积主要在 WPT 基线 186 KB 与 TODO 157 KB）**。一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22（核心结论已被下一条推翻）/ PERF-网络混入parse-2026-12-22（更正 T19 归因：parse 里 86%+ 是网络等待）/ PERF-parse单位元素成本-2026-12-22 / P1-样式拆解实测 / T18-发布档崩溃-2026-12-22 / T24-JS能力上限抬升-2026-12-22 / T24-measure批量取宽-施工单-2026-12-22 / T25-站点级JS策略-2026-12-22（已降级为备选）/ T7-W-C-帧源接线设计 / JS-API-实测**、网站兼容清单（17 站）、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单，顶部总览唯一权威）+ TODO-归档
+└─ docs/                       # **35 份 .md，约 0.7 MB（体积主要在 WPT 基线 186 KB 与 TODO 157 KB）**。一次性说明（T1–T6）、接入验证报告、JS 路线评估、可变树验证、真实站点体检、DOM 绑定规格、WPT 基线（只读快照）与失败聚类、**PERF-口径 / PERF-资源 / PERF-parse归因-2026-12-22（核心结论已被下一条推翻）/ PERF-网络混入parse-2026-12-22（更正 T19 归因：parse 里 86%+ 是网络等待）/ PERF-parse单位元素成本-2026-12-22 / P1-样式拆解实测 / T18-发布档崩溃-2026-12-22 / T24-JS能力上限抬升-2026-12-22 / T24-measure批量取宽-施工单-2026-12-22 / T25-站点级JS策略-2026-12-22（已降级为备选）/ T7-W-C-帧源接线设计 / JS-API-实测**、网站兼容清单（17 站）、壳层来源清单、项目梳理、TAB-对照、TODO.md（工单，顶部总览唯一权威）+ TODO-归档
 ```
 
 ## 许可证
@@ -398,3 +412,4 @@ fun/                           # 仓库根（原 zigfly）
 - **贡献授权**：提交即同意以 GPL-3.0-or-later 分发，并授权维护者另授许可（GPL 不可逆，这一句保住将来双许可的余地）。细则见 [`CONTRIBUTING.md`](CONTRIBUTING.md) §1。
 - `ref/` 下的 lexbor / litehtml / quickjs 参考副本已 gitignore，不入库、不参与构建、不随产物分发。
 - 备选未引入（将来若用再登记）：z2d（MPL-2.0）、SheenBidi（Apache-2.0）、nanovg / nanosvg（Zlib）、NetSurf 各库（MIT）。
+

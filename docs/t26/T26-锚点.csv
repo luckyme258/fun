@@ -1,0 +1,59 @@
+﻿file,label,line,note,head
+src\js\bridge.zig,Prelude 声明,37,,55bb16f 2026-12-22
+src\js\bridge.zig,prelude 里的 __zf_append_child 调用,387,,55bb16f 2026-12-22
+src\js\bridge.zig,prelude 里的 g.__fun_click_at 定义,5782,,55bb16f 2026-12-22
+src\js\bridge.zig,install 函数,6429,,55bb16f 2026-12-22
+src\js\bridge.zig,__zf_append 注册(死),6435,,55bb16f 2026-12-22
+src\js\bridge.zig,__zf_append_child 注册(活),6437,,55bb16f 2026-12-22
+src\js\bridge.zig,__zf_now 注册(探针用),6454,,55bb16f 2026-12-22
+src\js\bridge.zig,__zf_nav 注册(最后一条),6456,,55bb16f 2026-12-22
+src\js\bridge.zig,旧式整段 eval(prelude),6469,,55bb16f 2026-12-22
+src\js\bridge.zig,COMPILE_ONLY 编译段,6487,,55bb16f 2026-12-22
+src\js\bridge.zig,qpcNsJ2 定义,6416,,55bb16f 2026-12-22
+src\js\script.zig,nowNs 定义,32,,55bb16f 2026-12-22
+src\js\script.zig,QueryPerformanceCounter 声明,24,,55bb16f 2026-12-22
+src\js\script.zig,splitOn/FUN_JS_SPLIT,58,,55bb16f 2026-12-22
+src\js\script.zig,exec_budget_ms,69,,55bb16f 2026-12-22
+src\js\script.zig,g_deadline,91,,55bb16f 2026-12-22
+src\js\script.zig,onInterrupt,93,,55bb16f 2026-12-22
+src\js\script.zig,evalNul 定义,106,,55bb16f 2026-12-22
+src\js\script.zig,JS_Eval GLOBAL 调用(栈路径),113,,55bb16f 2026-12-22
+src\js\script.zig,JS_Eval GLOBAL 调用(堆路径),118,,55bb16f 2026-12-22
+src\js\script.zig,JS_NewRuntime,156,,55bb16f 2026-12-22
+src\js\script.zig,JS_SetMaxStackSize,159,,55bb16f 2026-12-22
+src\js\script.zig,JS_SetInterruptHandler,161,,55bb16f 2026-12-22
+src\js\script.zig,JS_NewContext,162,,55bb16f 2026-12-22
+src\js\script.zig,bridge.install 调用点,169,,55bb16f 2026-12-22
+src\js\script.zig,[js] rt=/install= 打印,,未命中,55bb16f 2026-12-22
+src\js\script.zig,Script.deinit,186,,55bb16f 2026-12-22
+src\js\script.zig,drainJobs,216,,55bb16f 2026-12-22
+src\js\script.zig,JS_ExecutePendingJob,220,,55bb16f 2026-12-22
+src\js\script.zig,evalAs,234,,55bb16f 2026-12-22
+src\js\script.zig,ran += 1,248,,55bb16f 2026-12-22
+src\js\script.zig,isNonJsType,421,,55bb16f 2026-12-22
+src\js\script.zig,isNonJsType 里 module 白名单,432,,55bb16f 2026-12-22
+src\page\page.zig,hasAnyScript 早退,199,,55bb16f 2026-12-22
+src\page\page.zig,t_script 起算,206,,55bb16f 2026-12-22
+src\page\page.zig,t_run 起算,217,,55bb16f 2026-12-22
+src\page\page.zig,runAll 调用,218,,55bb16f 2026-12-22
+src\page\page.zig,[js] run= 打印,226,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.h,QJS_VERSION_MAJOR,1511,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.h,JS_EVAL_FLAG_COMPILE_ONLY,459,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.h,JS_WriteObject 声明,1325,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.h,JS_ReadObject 声明,1334,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.h,JS_EvalFunction 声明,1339,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.h,JS_ResolveModule 声明,1342,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.h,JS_WRITE_OBJ_BYTECODE,1319,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.h,JS_READ_OBJ_BYTECODE,1329,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,BC_VERSION,38987,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,写侧 BC_VERSION + csum 占位,39724,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,bc_csum 定义,39137,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,读侧 invalid version,41016,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,读侧 checksum error,41025,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,JS_WriteFunctionTag,39266,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,closure_var 序列化循环,7301,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,cpool 递归写,39336,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,unsupported object class,39677,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,eval 内 js_resolve_module,32211,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,could not load module,31126,,55bb16f 2026-12-22
+third_party\quickjs\quickjs.c,JS_ResolveModule 实现,38840,,55bb16f 2026-12-22

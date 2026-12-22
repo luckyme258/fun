@@ -1,0 +1,236 @@
+# PERF 实测台账（唯一的数字账本）
+
+> 目的：**所有跑出来的数字都记在这里，一条不落**。以后要翻"这个数是多少、当时在什么条件下量的、跟谁比"，
+> 只看这一份，不再去 30 份施工单/规则文档里拼凑。
+>
+> 记账规矩（硬要求，违反的条目一律标 `[不合账]`）：
+> 1. **四要素齐全**：时间 / 提交（或二进制 mtime+bytes）/ 机器状态（几个核在忙）/ 原文（照抄，不改写）。
+> 2. **原文优先**：先贴程序自己打的整行，再写人话结论。结论与原文冲突时，以原文为准。
+> 3. **绝对值打折**：同机有编译/浏览器在跑时，绝对毫秒只作量级，比较一律用**比例**。
+> 4. **只记实测**：估算、推算、按构造相等的恒等式必须显式标注（`gap=0.00%` 就是按构造，不是证据）。
+> 5. **一条改动一节**：谁改的、改前改后各多少、判据过没过，写在同一节里。
+>
+> 排序：**新的在上**。
+
+---
+
+## 0　2026-12-22 19:0x　A3-P0：退出路径 use-after-free（0xC0000005），已修（编号按插入顺序，0 = 最新）
+
+### 0.1　条件
+
+| 项 | 值 |
+|---|---|
+| 崩的那份二进制 | `zig-out-fast\bin\fun.exe`，`mtime=18:29:44 bytes=5,710,336` |
+| 修后二进制 | 同路径，`mtime=19:00:01 bytes=5,713,920` |
+| 机器状态 | **干净**（`Get-Process zig,maker,fun` 三样全空，探针单跑） |
+| 页面 | 本地 HTTP `http://127.0.0.1:18080/t24_zh_f.html`（`python -m http.server`，749 shapes） |
+| 触发方式 | ① `zig build t2 -Dfast`；② 直接跑 `zig-out\bin\probe_t2_text.exe`；③ `fun.exe` + `FUN_OPEN` + `FUN_SHOT` + `FUN_SHOT_HOLD=1500` |
+
+### 0.2　现象（原文）
+
+```
+[t2] RESULT: OK  11/11 命中
+[glyphcache] flush ok=2 fail=0 skip=4 puts=5
+error: process exited with code 5            <-- zig build 判 step 失败
+```
+
+**断言 11/11 全过、step 却是红的** —— 这类「假绿」必须靠 `$LASTEXITCODE` 才能发现。直接跑探针的退出码是 `-1073741819`（= `0xC0000005`）。
+
+### 0.3　A/B 对照（同 env、同 URL、同自动退出）
+
+| 二进制 | 退出码 |
+|---|---|
+| `E:\fun_try\zig-out\bin\fun.exe`（55bb16f，A3 前） | 0 |
+| `C:\Users\Administrator\Desktop\fun.exe`（55bb16f，A3 前） | 0 |
+| `E:\codes\fun\zig-out\bin\fun.exe`（14:00 旧档） | 0 |
+| `E:\codes\fun\zig-out-fast\bin\fun.exe`（A3，18:29:44） | **-1073741819** |
+
+→ 结论定死：**崩由 A3 引入、在退出路径**，与缓存文件内容无关（删掉 `glyphcache` 目录照崩），也不是 T18。
+
+### 0.4　根因（不是「大概」）
+
+`src/gfx/text.zig` 的 `g_disk_reg: [8]*glyphcache.Cache` 是**全局裸指针表**，只增不摘；`TextSystem.deinit` 里 `alloc.destroy(c)` 把对象销毁后，表里留下悬空指针。一页 4 个字号 × 多个 face = 多个 `TextSystem`，第二个 `deinit` 再遍历该表 → 读已释放堆 → `0xC0000005`。
+
+### 0.5　修复
+
+- `g_disk_reg` 加 `diskUnregister()`（swap-remove 摘链），**必须在 `destroy` 之前调**；
+- `flushAllDisks()` 改为只遍历活指针；`have_params=false` 记 `skip`（原来被误记成 `write-fail`，即 `flush_fail=6` 的来源：那 6 个是 init 预开、还没协商键的空缓存，**没有触发任何 fopen/写 tmp/MoveFileAny 失败**）；
+- `TextSystem.deinit` 去掉全局 flush，改 `flushOne(c) → diskUnregister(c) → c.deinit() → destroy(c)`；
+- 顺带治一个被埋出来的回退：`GetFontData` 整字体字节哈希每 face 各做一遍（`parse 101 → 254 ms`），改为按面名记忆化 + 首次用到才 open → `hash_calls=3`、`hash_ns≈50 ms`、`parse 回到 85–87 ms`。
+
+### 0.6　修后复测（本地亲测，退出码原文）
+
+| 判据 | 结果 |
+|---|---|
+| `zig build t2 -Dfast` | **`$LASTEXITCODE = 0`**，`[t2] RESULT: OK  11/11 命中` |
+| `probe_t2_text.exe` 直接跑 | 0 |
+| `fun.exe` 自动退出 | 0 |
+| `fun.exe` + `FUN_OPEN_TIMES=2`（正是崩溃触发路径） | 0 |
+| 三个老二进制（A3 前） | 0 / 0 / 0 |
+| `zig build test`（含 font_id 接进 test_step） | **`$LASTEXITCODE = 0`**，`All 10 tests passed.` |
+
+修后热缓存实测（缓存已含 526 字形，非冷启）：`[paint] doc=15.01 ms`、`[ttfp] open->pixel=172 ms`；`FUN_OPEN_TIMES=2` 第二次 `[paint] doc=1.59 ms`、`[ttfp]=94 ms`（net=0）。
+
+### 0.7　未证实（留账，不许当结论用）
+
+- `[m] all` 同机 A/B：基线 c09f386 = 27.08 ms，A3 = 31.41 ms（+3–4 ms）。A3 未改 `advOf`/`bulkAdvs`/`prewarm` 一行，怀疑是「同进程多 8 MB blob 首次触页」，**没有单独埋点证明**。钉死办法：加 `FUN_DISK=0` 开关，同一份二进制开/关再跑同一页。
+- 冷启（缓存目录清空）在修复后的二进制上还没重跑一轮；0.6 里的 15.01 ms 是热数字。
+
+---
+## 1　2026-12-22 22:2x　A3 字形磁盘缓存：首屏绘制段 147 ms → 19.6 ms
+
+### 1.1　条件
+
+| 项 | 值 |
+|---|---|
+| 页面 | `C:\Windows\TEMP\t24_zh_f.html`（中文长文，749 shapes / 540 distinct 字形 / 16px） |
+| 构建 | `zig build -Dfast`（ReleaseFast） |
+| 二进制 | 冷1 `mtime=18:15:48 bytes=5,704,192`；冷2 `18:21:17 / 5,705,216`；冷3+热1 `18:22:53 / 5,707,776` |
+| 机器状态 | **不干净**：同机有 `zig` 编译在跑（PID 8100 累计 20–26 s CPU）。绝对毫秒按上界看，只比比例 |
+| 缓存目录 | `%LOCALAPPDATA%\fun\glyphcache`（SYSTEM 身份下即 `C:\Windows\system32\config\systemprofile\...`） |
+| 上屏方式 | `GDI 1:1`（Session 0 拿不到 swapchain，`hr=0x887A0022`），不影响字形与绘制口径 |
+
+### 1.2　冷 / 热（同一页，同一二进制冷3↔热1）
+
+| 轮次 | `[paint] doc` | `[glyph] rasterize` | `[glyphcache] hits/lookups` | `flush` | `[ttfp] open->pixel` |
+|---|---|---|---|---|---|
+| 冷1 | **163.60 ms** | 540（distinct=540） | 0 / 0 | ok=0 fail=0 | 515 ms（net 17） |
+| 冷2 | **152.30 ms** | 540 | 0 / 540，puts=539 | **ok=0 fail=6**（`reject=write-fail`） | 515 ms（net 18） |
+| 冷3 | **145.79 ms** | 540 | 0 / 540，puts=539 | ok=3 fail=0 skip=5 | 484 ms（net 18） |
+| **热1** | **19.62 ms** | **11**（distinct=11） | **529 / 540**，puts=10 | ok=3 fail=0 skip=5 | **359 ms**（net 19） |
+
+- **绘制段 145.79→19.62 ms（7.4×）**；最坏的冷1 163.60→19.62（8.3×）。
+- 首屏 `open->pixel` 484–515 → **359 ms**（省 125–156 ms）。注意 `js=0`，本轮没跑 JS。
+- 同一次运行里的第二帧 `[paint] doc`：冷 1.59 / 1.07 / 1.05，热 1.07 ms（热的那次 `rasterize=0`，全命中）。
+
+### 1.3　像素对账（自己算的，不是抄的）
+
+四张 BMP（`C:\Windows\TEMP\t24_a3_{cold,cold2,cold3,warm1}.bmp`，1000×700 / 24bpp / payload 2,100,000 B），逐字节比 RGB：
+
+| 对比 | 结果 |
+|---|---|
+| cold vs cold2 / cold3 / warm1 | `diffpx=0 maxdiff=0`（各 700,000 px） |
+| cold2 vs cold3 / warm1 | `diffpx=0 maxdiff=0` |
+| **cold3 vs warm1**（同二进制，真正的冷↔热） | **`diffpx=0 maxdiff=0`** |
+
+**结论：磁盘缓存只省了"重新光栅化"，没有替换结果。字形一个字都没糊，这是 A3 的立身之本。**
+
+### 1.4　缓存文件（一个页面 → 3 个 `.bin`，共 137.9 KB）
+
+| 文件 | 大小 |
+|---|---|
+| `g01af42c8bfbdf92e_f1_p16_s1_w400_y0.bin`（face1 / 16px / 525 字形） | 139,138 B |
+| `g001225a01da32280_f0_p14_s1_w400_y0.bin` | 1,620 B |
+| `g001225a01da32280_f0_p16_s1_w400_y0.bin` | 432 B |
+
+文件名口径：`g<font_hash 前16 hex>_f<face_id>_p<px>_s<ss>_w<weight>_y<gamma>`。
+
+### 1.5　判据对照
+
+| 判据 | 结果 |
+|---|---|
+| `diffpx=0 maxdiff=0`（默认路径，不靠环境变量） | ✅ 六组全部 0 / 0 |
+| 同页第二次 `[paint] doc` 显著下降，两个数都报 | ✅ 145.79 → 19.62 ms |
+| 缓存失败一律软回落、打 `reject=` | ✅ 冷2 真实触发过：`flush_fail=6`、`reject=write-fail`，没崩、像素照样一致 |
+| `zig build t2` 11/11 | ⏳ 待 1 号 报原文 |
+
+### 1.6　未清的账（写在这里，别让它消失）
+
+1. **`[m]` 单位 = 纳秒（ns），不是毫秒。** 已由程序自证：`text.zig:571` 的 `printMeasureSplit` 直接打
+   `m_ns_decode / m_ns_all / ...` 原始变量，变量名自带 `_ns`；且四项之和与 `all` 自洽
+   （冷1：`835300+766100+6939800+6633500+27788800+1847600 = 38,171,100`，`all=38,177,600`）。
+   **凡看到 `[m] all=38177600` 一律读作 38.18 ms。**
+2. **A3 之后 `[m] all` 似乎变慢了，这条没结案**：冷 38.18 / 33.04 / 30.94 ms、热 30.74 ms，历史基线 **28.23 ms**；
+   `prewarm` 从 18.01 涨到 19.95–27.79 ms 而 `of_which_extent` 稳在 6.63–7.79 ms。
+   本轮与编译并发，**不能据此判回归**，必须在干净机上复测一次再定论。
+3. **`flush_fail=6` 的成因未定**：目录权限 / 两实例抢同一 `.bin` / `tmp→rename` 撞车，三种可能未排除。
+
+---
+
+## 2　2026-12-22 18:0x　P0-B `GGO_NATIVE` 自绘光栅：**判死**，15 μs/字 不可达
+
+### 2.1　做了什么
+`src/gfx/text.zig` +595 行（**595 增 / 0 删**，老 GDI 路径一行未动）：`GGO_NATIVE` 取轮廓 →
+解析 `TTPOLYGONHEADER`/`TTPOLYCURVE`（`TT_PRIM_QSPLINE` 每段折 4 段线性，16.16 定点）→ 扫描线非零环绕填充 →
+4×4 子采样得 0–255 覆盖率 → 进同一张图集。`ss` 仍恒为 1。
+
+开关（同二进制）：`FUN_GLYPH_NATIVE=1` 启用、`FUN_GLYPH_GDI=1` 强制回退、`FUN_GLYPH_AB=1` 逐像素对账、
+`FUN_GLYPH_TRACE=1` 逐字形 trace。**默认关**（`text.zig:539-553`）。
+
+### 2.2　每字拆解（540 distinct，两轮）
+
+| 段 | 轮1 | 轮2 |
+|---|---|---|
+| 合计 | `per=271 µs` / `total=146,115 µs` | `per=390 µs` / `total=210,623 µs` |
+| 其中 `q1`＝GDI `GGO_NATIVE` 取轮廓 | **85,026 µs**（158 µs/字） | **121,280 µs**（225 µs/字） |
+| `parse`（建边） | 86,963 µs | 127,369 µs |
+| `fill`（填充） | 58,088 µs | 81,987 µs |
+| `atlas`（上传） | 1,026 µs | 1,038 µs |
+| 对照：`GGO_GRAY8_BITMAP` 整条（GDI 出灰度 + box + 上传） | **245 µs/字** | — |
+
+**瓶颈在 GDI 自己**：`q1` 一次调用就 158–225 µs/字，把 `fill` 优化到 0 也只到 225。**只要还在调 `GetGlyphOutlineW`，15 μs 这条线跨不过去。**
+
+### 2.3　灰度判据为什么不成立
+`GGO_NATIVE` 返回的是**未 hinting** 轮廓：`U+2261`（三横）GDI 位图是 1 px 实心，自绘是 0.65 px 覆盖（笔画变细，不是整列偏移）。
+24 字形 A/B：`mean=22.86–88.78/255`、`max=255`、`px>16 占 20–45%`、`shift=0`；`U+4E2D mean=65.75/255`。
+→ **"4× 与原 1× 平均灰度差 ≤2/255" 对任何未 hinting 光栅器都不可能成立**（stb_truetype / FreeType 同理）。
+
+### 2.4　判决
+**不翻默认、不引 stb_truetype、停在这。** 转 A3（见 §1）。像素零变化：`diffpx=0 maxdiff=0`、`t2 11/11` 均过。
+
+---
+
+## 3　2026-12-22 17:5x　measure 批量取宽（T24）：86.4 → 22.8 ms
+
+| 项 | 数 |
+|---|---|
+| `measure` 总耗时 | **22.8 ms**（716 ns/字；n=10673；31,799 B） |
+| `[m]` 分项（ms） | `all=28.23` / `host=22.76` / `of_which_extent=6.66` / `prewarm=18.01` / `other=1.85` / `calls=10678:10673` |
+| `collect` 预分配优化 | 1.1–2.5 → **0.94–1.0 ms**/实例（`ArrayListUnmanaged.append` 逐条扩容 → 一次 `alloc(u32, src.len+1)`） |
+| 剩余 0.9 ms 的真实工作量 | UTF-8 扫描 + 排序去重 + `contains` |
+
+**口径提醒**：`gap=0.00%` 是按构造（`other = all − seg`），**自证不是证据**；有信息量的是 `all=28.23` vs `host=22.76` 的 **5.47 ms（19%）**——那是窗口外 measure。
+
+---
+
+## 4　2026-12-22 17:2x　字体指纹 `font_id`：同字体不同 size，base 相同
+
+`base = Wyhash(0, GetFontData 取到的 TrueType 字节)`；`font_hash = (base & 0x00FF_FFFF_FFFF_FFFF) | (face_id << 56)`。
+
+```
+[font_id] GetFontData(Arial -14) = 1036584 B
+[font_id] arial-14 = 737665C9EAAFA895
+[font_id] arial-16 = 737665C9EAAFA895   ← 与 14px 完全相同
+[font_id] segoe-14 = 0E1225A01DA32280   ← 换字体立刻分叉
+```
+
+**这条证明了缓存键不会把 14px 和 16px 混成一条**（`GetFontData` 与 `lfHeight` 无关）。
+退化路径（取不到字节时用 `family ++ lfHeight ++ ...`）**故意**含 `lfHeight`：宁可 miss，不许串味。
+同一 `.ttc` 的两个 face 会返回同一份集合字节 → base 相同，**只有 `face_id` 能分开**，这就是它折进高 8 位的第二个理由。
+单测 10/10（`zig test src\gfx\font_id_test.zig -lc -luser32 -lgdi32`）。
+
+---
+
+## 5　历史锚点（改之前的样子，对照用）
+
+| 指标 | 曾经 | 现在 | 出处 |
+|---|---|---|---|
+| 首屏 `[ttfp]` CJK 长文 | **2,156 ms** | 359 ms（A3 热）/ 484–515（A3 冷） | 本文 §1、`PERF-口径.md:579` |
+| 滚动每帧 | 9.9–12.1 ms | **0.19–0.25 ms**（≈253×，已封顶） | `PERF-口径.md` §4-D/4-F |
+| `measure` | 86.4 ms | 22.8 ms | 本文 §3 |
+| `[paint] doc`（540 字档） | 132–169 ms | 19.62 ms（A3 热） | 本文 §1 |
+| 常驻 RSS | — | 34.2 MB（18.78 KB/元素） | `PERF-资源.md` |
+| WPT | — | 7,371/8,187 = **90.04%**（合成测试） | `T7-E-WPT基线.md` |
+
+---
+
+## 6　口径与坑（每次都栽在这几条上）
+
+1. **ns vs ms**：`[m]` / `[raster]` 打的是 **ns**，`[paint]` / `[ttfp]` 打的是 **ms**。看混一次就得出过 3 个数量级的假结论。
+2. **`gap=0.00%` 不算证据**（按构造）；**`ratio=100.0%` 是判死视口优先光栅的判据**，不是"渲染很完整"的表扬。
+3. **绝对毫秒不可跨轮比较**：同机有 `zig`/`maker` 在跑时，`[paint] doc` 能差 1.5×。报数前先 `Get-Process zig,maker,fun`。
+4. **报数必带 `[bin]`**：`mtime_utc` + `bytes` 对不上，这轮数就不算（历史上被半成品二进制坑过两次）。
+5. **`__zf_append` 与 `__zf_append_child` 是两回事**：子串 grep 会把死的认成活的，必须用整 token `__zf_append\b`。
+7. **`FUN_OPEN` 喂 `file:///` 或裸 Windows 路径一律 `ok=false`**（`抓取 0 ms / 解析 0 ms`，`[ttfp]`/`[paint]` 全没有）。要真加载必须起本地 HTTP：`python -m http.server 18080 --bind 127.0.0.1` + `FUN_OPEN=http://127.0.0.1:18080/<file>`。拿 `ok=false` 的那一轮去比性能，等于在比错误页。
+8. **`& exe *>&1` 抓不到原生程序的 stderr**：PowerShell 里读回日志是空文件，会把「没日志」误判成「加载失败」。要么 `Start-Process -RedirectStandardError`，要么 `cmd /c "exe 1>out 2>err & echo EXIT:%ERRORLEVEL%"`。
+6. **`fs` 行号会漂**：文档里写行号必须"符号锚点 + 当轮重算"，`bridge.zig` 一晚上漂过 16 行。

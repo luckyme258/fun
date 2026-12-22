@@ -1,0 +1,4 @@
+﻿depth,file,status,bytes,ms,imports_out_n,imports_out,dyn_import_n,err
+1,96683-4e0d0bbb3a2d927d.js,200,469085,27918.8,0,,0,
+1,app-runtime-ee38caf2f6946ca2.js,200,113744,17168.8,0,,0,
+1,react-core-01137c761d65cafb.js,200,300397,36121.7,1,react-router/dom,0,

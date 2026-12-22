@@ -56,7 +56,7 @@
 | T24 | **JS 能力上限抬升**（这台 2 核机器上的上限 + 硬预算） | P1 | 立单 2026-12-22 `4ded2eb`：A 光栅离开关键路径 / B `class` 类脱离全文档 / C JS 时间控制 / D 能力阶梯 D1–D6。`docs/T24-JS能力上限抬升-2026-12-22.md` | T23 |
 | T24-0 | **静置自持重绘环**（静置 17.8% CPU 的真因）取证 + 修复 | P0 | 已完成 2026-12-22 `2aebce0`：`scripts_done` 恒 false → `script_pending`，但主循环 chrome 分支永远抢先 + `tickProgress` 在 `loading` 时每轮无条件置脏 → `loadFinished()` 永不执行 → `loading` 永真。修后三场景静置 **0.00% / 0 帧**（修前 tiny 230 fps / 6.5%、长页 265 fps / 9.1%），另加六个埋点与 measure 计数器。`docs/PERF-口径.md` §4-K | T24 |
 | T24-E | **度量不许复用光栅化**（`measure` 慢路径曾调 `cellFor`→`rasterize`） | P0 | 已完成 `a07bf84`：宽度改走 `advOf`（DWrite 设计单位 + GDI `GetTextExtentPoint32W` 退路）+ `cp→宽度` 表，`FUN_ASSERT_MEASURE=1` 让违规 panic。中文 48131 → 2759/4703 ns/B、`create` 1589 → 141/212 ms、`ttfp` 2156 → 359 ms、`[atlas] miss` 4716 → 554。**验收未达线**（create ≤80 / ttfp ≤150），差额拆账：建树 ~50 + paint 冷光栅 135 ms → 交 T24-A。`docs/PERF-口径.md` §4-J | T24-0 |
-| T24-A | 光栅离开关键路径（A1 视口优先 / A3 磁盘字形缓存） | P0 | **A1 已证否（2026-12-22 `f8a2620`）**：`[paint] visible=754 total=754 ratio=100.0% clip=0.0%` —— litehtml 在 `document::draw` 里已按 clip 只遍历可见行，「视口优先」没有那 40% 可省，判据 ≥60% → 停手。**A3 进行中**：契约已定（`E:\fun_wt\docs\glyphcache-接线契约.md` 8,612 B），`diffpx=0` 四条必要条件已钉死；实测 `ss` 恒为 1、真键是 `round(px)`、`bulkAdvs` 已落地 | T24-E |
+| T24-A | 光栅离开关键路径（A1 视口优先 / A3 磁盘字形缓存） | P0 | **A1 已证否（2026-12-22 `f8a2620`）**：`[paint] visible=754 total=754 ratio=100.0% clip=0.0%` —— litehtml 在 `document::draw` 里已按 clip 只遍历可见行，「视口优先」没有那 40% 可省，判据 ≥60% → 停手。**A3 进行中**：契约已定（`E:\fun_wt\docs\glyphcache-接线契约.md` 8,612 B），`diffpx=0` 四条必要条件已钉死；实测 `ss` 恒为 1、真键是 `round(px)`、`bulkAdvs` 已落地 | T24-E | **A3 已落地（2026-12-22 深夜）**：同页第二次打开 `[paint] doc` 145.79 → **19.62 ms**、`rasterize` 540 → 11、像素 `diffpx=0`（六组）；**P0-B（`GGO_NATIVE` 自绘）判死**——`GetGlyphOutlineW` 一次就 158–225 µs/字，15 µs 不可达。 |
 | T25 | **站点级 JS 策略**（`full` / `read` / `off` 三档 + 自动判别） | P2 | **已降级为备选（2026-12-22）**。用户重新定方向「JS 我们肯定避不了的」，主线转 T26。判别器本体已做完并冻结：混淆矩阵 `full→off=0` / `off→full=0`，17 站一致率 **16/17**（唯一 miss 是 GitHub：前 200 KB 只装下全页 9% 文本、`p=0` 无结构 → 能力边界，代价只是多跑一次 JS，白屏 0）。资产保留 `C:\Windows\TEMP\t25_profile\`：`vectors.csv` 17×15、`vectors.md`、`discriminator.py` 314 行、`T25-判别器规格.md` 20,003 B。可复用方法论：①截断页判 `off` 必须 `p ≥ 15`（`maxdiv` 在截断页虚高）；②兜底用「inline ≥3 KB 或 refs ≥3」布尔，不用字节阈值 | — |
 | **T26** | **JS 预热 / 预编译（新主线）**：每页 255 KB prelude 重编 `shim_c` 30–38 ms 能否省掉 | **P0** | 进行中，2026-12-22 立单。**四问已钉死行号**：①一页一 Runtime+Context，进程级**零复用**（`script.zig:144`/`:150`，创建 `page.zig:209`，销毁 `:175-176`）；②源码直喂 `JS_Eval`，bytecode **从未产生**（`script.zig:109`/`:114`）；③`bridge.install`（`bridge.zig:6429`）= 22 个 `__zf_*` 注册（`:6435-6456`） + **`JS_Eval(Prelude)`，prelude 实测 **6,010 行 / 255.0 KB / 692 个函数对象**（229 命名 + 463 匿名、箭头 0）/ `shim_c` 30–38 ms + `shim_e` 1.7–4.0 ms**——**靶心是这块，不是站点脚本**（内联可预编译 97% 但只占脚本字节 0.6–9.8%）；④**一个缓存都没有**（`net/script.zig:117`）。**能力已核**：quickjs-ng 0.18.0 / `BC_VERSION 30`，`COMPILE_ONLY`→`WriteObject`→`ReadObject`→`EvalFunction` 齐备，**可跨进程**（`bc_put_atom` 写索引、`BC_TAG_STRING`，盘上无指针），版本不匹配抛错不静默；**坑**：`BC_VERSION` 不随补丁版变 → 缓存键必须自带 `QJS_VERSION`（共五项键）。**实测反直觉**：跨站内容去重只省 **1.0%**（171 脚本 / 157 唯一 / 14 组，12 组是 Bing↔必应中国，唯一真跨站是 Notion↔澎湃 `polyfills` 112,594 B），**不能按「公共库大量重复」估收益**。**埋点已补齐（`ba67d66`）**：prelude eval 已拆 `COMPILE_ONLY` + `JS_EvalFunction`，两轮 `shim_c`=38.46/29.90、`shim_e`=3.96/1.71 ms → **上限就是 `shim_c` 30–38 ms**，bytecode 只省 parse+codegen，**exec 一分不省**。产物暂存 `C:\Windows\TEMP\t26_jswarm\`（规格 372 行 + 附页 9,965 B + `jswarm_sites.csv` 17×23 + `ext_scripts.csv` 181 URL），待迁入 `docs/` | — |
 | T26-A | **`type="module"` 被当 classic 脚本跑**（GitHub 的 JS 从来没跑起来过） | **P0 正确性** | 待开工。`script.zig:395-400` 的 `isNonJsType()` 把 `"module"` 算进 JS 白名单 → 模块脚本被 `JS_Eval(..., JS_EVAL_TYPE_GLOBAL)` 执行，遇 `import`/`export` 必抛 SyntaxError。实测 GitHub 6 个脚本**全是 module**。修则须 `JS_ResolveModule`（`quickjs.h:1340-1342`）+ `JS_SetModuleLoaderFunc`（`quickjs.h:1270-1282`）。**不修则给 GitHub 预热等于预热一堆必然抛错的码** | T26 |
@@ -72,6 +72,14 @@
 - **T26-A 新增机制约束**：`COMPILE_ONLY` 对 module 会**整图 resolve**（`quickjs.c:38724-38728`，注释 *"Could add a flag to avoid resolution if necessary"*），所以 module 侧只能整图缓存，修 module 支持时别指望「先编译再说」。
 - **T26-B 升级为「机制上不成立」**：`COMPILE_ONLY` 整图 resolve 决定了「只缓存 core.js」不可行；且缺 import map 键时 `JS_ResolveModule` **整块失败**（`quickjs.c:38840-38848`，非逐条），GitHub 整行不能计入 T26 收益。
 - **T24-A 判 A1 已证否（`f8a2620`）**：`[paint] visible=754 total=754 ratio=100.0% clip=0.0%` —— litehtml 在 `document::draw` 已按 clip 只遍历可见行，「视口优先」那 40% 可省空间不存在，判据 ≥60% → 停手；paint 132 ms 只能走「降单字光栅成本」（`GGO_NATIVE` 扫描线，单字 ≤15 μs）。**A3 磁盘字形缓存仍在推进**：契约 `E:\fun_wt\docs\glyphcache-接线契约.md`（8,612 B），`diffpx=0` 四条必要条件已钉死。
+
+### 2026-12-22 深夜收口（A3 字形磁盘缓存 / P0-B 判死 / 实测台账）
+
+- **P0-B（`GGO_NATIVE` 自绘光栅）判死，默认关**：`src/gfx/text.zig` +595 行（595 增 / 0 删），单字 **271–390 µs**，其中 `q1`＝GDI 取轮廓一次就 **158–225 µs/字**（`GGO_GRAY8` 整条才 245 µs/字）；`fill` 优化到 0 也只到 225。即使不改默认，像素零变化（`diffpx=0`、`t2 11/11`）。触发开关 `FUN_GLYPH_NATIVE=1`，一键回退 `FUN_GLYPH_GDI=1`。
+- **A3 字形磁盘缓存落地**：`font_id.zig`（7220 B，10/10 单测）+ `glyphcache.zig`（22811 B）+ `text.zig` 接线 +258 行、`main.zig` +6 行。**同页第二次打开 `[paint] doc` 145.79 → 19.62 ms（7.4×）**、`rasterize` 540 → 11、`[glyphcache] hits=529/540`、`[ttfp]` 484 → 359 ms；四张 BMP 六组两两 `diffpx=0 maxdiff=0`（70 万像素）。缓存一个页面 3 个 `.bin` / 137.9 KB。
+- **`font_id` 的键口径被 GDI 实测钉死**：`GetFontData` 与 `lfHeight` 无关 → `arial-14 = arial-16 = 737665C9EAAFA895`，`segoe-14 = 0E1225A01DA32280`。同一 `.ttc` 的两个 face 返回同一份字节，**只有 `face_id` 能分开**（折进高 8 位）。
+- **新增 `docs/PERF-实测台账.md`（唯一数字账本）**：四要素齐全（时间 / 提交或 `[bin]` mtime+bytes / 机器状态 / 原文），新的在上。以后施工单只写「结论 + 台账 §N」，数字不再散在 30 份文档里；两份文档冲突时以台账原文为准。
+- **三条未清的账（写死在台账 §1.6）**：① A3 之后 `[m] all` = 38.18 / 33.04 / 30.94 / 30.74 ms vs 历史基线 **28.23 ms**，本轮与编译并发，**必须在干净机复测**才能判回归；② `flush_fail=6 / reject=write-fail` 的成因（权限 / 两实例争同一 `.bin` / `tmp→rename`）未排除；③ `zig build t2` 在 A3 之后尚未报 11/11。
 
 
 > T7-D 是 JS 接入的前置。T7-C 的编号在 T7-D 之前，但 T7-D 优先级更高：
@@ -1626,7 +1634,7 @@ iframe 初始空文档 / src 加载 2 条、srcdoc 与子文档 window.name 2 �
 
 ## Q16 · Constraint Validation API —— 完成（2026-12-21）
 
-alidity / willValidate / alidationMessage / setCustomValidity / checkValidity / 
+validity / willValidate / validationMessage / setCustomValidity / checkValidity / 
 eportValidity
 全部落地，标志计算压在 __ctState，值的类型净化（date/month/week/time/number/range）放在 IDL 读取时做。
 表单语料 61 文件：**85/887 = 9.58% → 862/914 = 94.31%**。全量 \wfull26\ **4042/4438 = 91.08%**，对 \wfull24\ **DOWN 0**。
@@ -1645,7 +1653,7 @@ step 的整除改成 BigInt 精确十进制（浮点商法在 /3e-15\ 与 \-123
 option 拆成 selectedness（可脏）+ defaultSelected（内容属性），index/form/text-setter 一起修；option.text 按命名空间判 replaced 与 script；radio 的 valueMissing 改组级；补 click() 激活行为；min>max 反向区间两头都判越界。
 表单语料：**885/914 → 958/963 = 99.48%**。
 
-**基线换了**：harness 缺 \ormat_value\，凡在断言消息里调它的文件整篇 ReferenceError 被吞（script_err=1、tests=0，看起来像没内容）。补上后全量 \wfull28\ = **5853/8841 = 66.20%**（断言数从 4438 涨到 8841，13 个文件从「整篇死掉」变成真跑），逐文件 **DOWN 0**，并通过数净增 1811。
+**基线换了**：harness 缺 `format_value`，凡在断言消息里调它的文件整篇 ReferenceError 被吞（script_err=1、tests=0，看起来像没内容）。补上后全量 \wfull28\ = **5853/8841 = 66.20%**（断言数从 4438 涨到 8841，13 个文件从「整篇死掉」变成真跑），逐文件 **DOWN 0**，并通过数净增 1811。
 今后全量基线一律对 \wfull28\（8841 / 5853），旧的 91.08% 是虚高。详见 §30。
 
 ---
@@ -1846,3 +1854,4 @@ fixed 浮层降 static/隐藏高度 0 空容器）；R3 `details` 与 tab 全展
 **串行，不双写。**
 
 全文：`docs/T25-站点级JS策略-2026-12-22.md`
+
