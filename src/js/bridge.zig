@@ -6411,6 +6411,20 @@ fn zfNav(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVal
     return c.JS_NewInt32(ctx, 0);
 }
 
+/// T24-J2：prelude 的编译/执行两段耗时（ns）。0 表示这一轮没跑 prelude
+fn qpcNsJ2() i64 {
+    const S = struct {
+        var freq: i64 = 0;
+    };
+    if (S.freq == 0) _ = QueryPerformanceFrequency(&S.freq);
+    var c0: i64 = 0;
+    _ = QueryPerformanceCounter(&c0);
+    if (S.freq <= 0) return c0;
+    return @intCast(@divTrunc(@as(i128, c0) * 1_000_000_000, @as(i128, S.freq)));
+}
+pub var shim_compile_ns: i64 = 0;
+pub var shim_exec_ns: i64 = 0;
+
 pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
     g_doc = doc;
     const global = c.JS_GetGlobalObject(ctx);
@@ -6445,7 +6459,27 @@ pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
         _ = c.JS_SetPropertyStr(ctx, global, "__fun_url", u);
     }
 
-    const r = c.JS_Eval(ctx, Prelude.ptr, Prelude.len, "prelude.js", c.JS_EVAL_TYPE_GLOBAL);
+    // T24-J2：分成「编译」和「执行」两段。COMPILE_ONLY 是唯一正确入口——
+    // 对已经执行出来的函数对象做 JS_WriteObject 会撞 p->class_id 白名单（quickjs.c:39672-39678）。
+    const _tc0 = qpcNsJ2();
+    const fnv = c.JS_Eval(
+        ctx,
+        Prelude.ptr,
+        Prelude.len,
+        "prelude.js",
+        c.JS_EVAL_TYPE_GLOBAL | c.JS_EVAL_FLAG_COMPILE_ONLY,
+    );
+    const _tc1 = qpcNsJ2();
+    shim_compile_ns = @intCast(_tc1 - _tc0);
+    if (c.JS_IsException(fnv)) {
+        // 编译失败：异常值要放掉，否则每开一页漏一个
+        c.JS_FreeValue(ctx, fnv);
+        return false;
+    }
+    // JS_EvalFunction 吃掉 fnv 的引用，不再 Free 它
+    const r = c.JS_EvalFunction(ctx, fnv);
+    const _te1 = qpcNsJ2();
+    shim_exec_ns = @intCast(_te1 - _tc1);
     if (c.JS_IsException(r)) {
         c.JS_FreeValue(ctx, r);
         return false;

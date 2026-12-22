@@ -139,6 +139,9 @@ pub const Script = struct {
     init_t0: i64 = 0,
     seg_rt_ns: i64 = 0,
     seg_shim_ns: i64 = 0,
+    /// T24-J2：shim 内部再分编译/执行两段
+    seg_shim_c_ns: i64 = 0,
+    seg_shim_e_ns: i64 = 0,
     /// 被闸门切断的次数（cutoff 计数，不只是 bool）
     cutoffs: u32 = 0,
     /// 最后一次异常的文本（ASCII 兜底，真错因以它为准）
@@ -174,6 +177,8 @@ pub const Script = struct {
             const t2 = nowNs();
             self.seg_rt_ns = t1 - t0;
             self.seg_shim_ns = t2 - t1;
+            self.seg_shim_c_ns = bridge.shim_compile_ns;
+            self.seg_shim_e_ns = bridge.shim_exec_ns;
         }
         return self;
     }
@@ -356,8 +361,10 @@ pub const Script = struct {
         // T24-J1：三段预热判据。无脚本页不打噪声（三段本来就全是 0）
         if (splitOn() and (ran > 0 or self.external > 0 or self.skipped > 0)) {
             const t_end = nowNs();
-            std.debug.print("[js] rt={d} shim={d} page={d} total={d} scripts={d} bytes={d}\n", .{
+            std.debug.print("[js] rt={d} shim_c={d} shim_e={d} shim={d} page={d} total={d} scripts={d} bytes={d}\n", .{
                 @divTrunc(self.seg_rt_ns, 1000),
+                @divTrunc(self.seg_shim_c_ns, 1000),
+                @divTrunc(self.seg_shim_e_ns, 1000),
                 @divTrunc(self.seg_shim_ns, 1000),
                 @divTrunc(t_end - t_all0, 1000),
                 @divTrunc(t_end - self.init_t0, 1000),
