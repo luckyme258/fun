@@ -488,6 +488,14 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    // T26-A：`JS_VALUE_GET_PTR` 是宏，translate-c 不生成，模块加载器要用它把
+    // 「编译成函数对象的模块」还原成 JSModuleDef*。放一个小 C 口，跟引擎一起编。
+    qjs_lib.root_module.addCSourceFiles(.{
+        .root = b.path("src/js"),
+        .files = &.{"qjs_mod.c"},
+        .flags = &.{ "-std=c11", "-funsigned-char" },
+    });
+
     const qjs_tc = b.addTranslateC(.{
         .root_source_file = qjs_root.path(b, "quickjs.h"),
         .target = target,
@@ -570,6 +578,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     net_mod.link_libc = true;
+
+    // T26-A：脚本层要靠网络层的 url_join 把模块内相对 import 拼成绝对地址
+    // （script_mod 建在 net_mod 之前，所以在这里补接线）
+    script_mod.addImport("net", net_mod);
 
     // 网络层单测（prefetch 扫描器/缓存、script 预算闸门、css 决策）：全程不联网、纯逻辑。
     // T17-C 之前这些测试**从没进过 test step**（net_mod 只是被 page 引用的模块，没人 addTest），
@@ -938,6 +950,36 @@ pub fn build(b: *std.Build) void {
     probe7escript_run.step.dependOn(&probe7escript_install.step);
     b.step("t7e-script", "T7-E：内联脚本 / 微任务抽干 / 滚动注入对账").dependOn(&probe7escript_run.step);
     check_step.dependOn(&probe7escript_run.step);
+
+    // --- T26-A：`<script type="module">` 真跑 + import 真解析（进程内模块表，不联网）---
+    const probe26a_mod = b.createModule(.{
+        .root_source_file = b.path("test/probe_t26a_module.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "script", .module = script_mod },
+            .{ .name = "fun_canvas", .module = canvas_c_mod },
+        },
+    });
+    probe26a_mod.link_libc = true;
+    probe26a_mod.link_libcpp = true;
+    probe26a_mod.addIncludePath(b.path("include"));
+    for (lh_incs) |pp| probe26a_mod.addSystemIncludePath(lh_root.path(b, pp));
+    probe26a_mod.addObject(adapter_obj);
+    probe26a_mod.linkLibrary(litehtml_lib);
+    probe26a_mod.linkLibrary(qjs_lib);
+
+    const probe26a = b.addExecutable(.{
+        .name = "probe_t26a_module",
+        .root_module = probe26a_mod,
+    });
+    const probe26a_install = b.addInstallArtifact(probe26a, .{});
+    b.getInstallStep().dependOn(&probe26a_install.step);
+
+    const probe26a_run = b.addRunArtifact(probe26a);
+    probe26a_run.step.dependOn(&probe26a_install.step);
+    b.step("t26a", "T26-A：module 脚本执行 + import 解析").dependOn(&probe26a_run.step);
+    check_step.dependOn(&probe26a_run.step);
     // --- T7-E 哨兵：真 React 18.2 跑一遍，把第一个卡点找出来 ---
     // 不走 install step（React 的 UMD 有 140 KB，装进 zig-out 没意义），
     // 直接跑 addExecutable + 传两个 UMD 文件的路径。

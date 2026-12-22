@@ -217,6 +217,8 @@ pub const Page = struct {
             .cache = &self.host.pf_cache,
         };
         const js_split = Page.jsSplitOn();
+        // T26-A：模块加载器要拿到「取源码的嘴」与文档地址，必须在 runAll 之前接上
+        script_mod.setModuleContext(.{ .ctx = &lctx, .load = &loadExternal, .free = &freeExternal }, self.url);
         const t_run: i64 = if (js_split) gfx.nowNs() else 0;
         self.scripts_ran = self.script.runAll(html, .{
             .ctx = &lctx,

@@ -17,8 +17,21 @@
 const std = @import("std");
 const c = @import("quickjs_c");
 const bridge = @import("bridge");
+const net = @import("net");
+const url_join = net.url_join;
 
-const dbg_dump = false;
+/// `FUN_JS_DUMP=1`：逐段打印「跑没跑、报什么错」（T26-A 查 module 用；默认关）。
+fn jsDumpOn() bool {
+    const S = struct {
+        var cached: i8 = -1;
+    };
+    if (S.cached < 0) {
+        var wbuf: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_JS_DUMP"), &wbuf, wbuf.len);
+        S.cached = if (n > 0 and wbuf[0] != '0') 1 else 0;
+    }
+    return S.cached == 1;
+}
 
 extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
 extern "kernel32" fn QueryPerformanceCounter(cnt: *i64) callconv(.winapi) i32;
@@ -165,6 +178,8 @@ pub const Script = struct {
             return self;
         };
         self.ctx = ctx;
+        // T26-A：模块加载器（`<script type="module">` 的 import 走这两个回调）
+        c.JS_SetModuleLoaderFunc(rt, &modNormalize, &modLoad, null);
         const t1: i64 = if (split) nowNs() else 0;
         if (!bridge.install(ctx, doc)) {
             self.captureError(ctx);
@@ -198,7 +213,9 @@ pub const Script = struct {
     fn captureError(self: *Script, ctx: ?*c.JSContext) void {
         self.err_len = 0;
         const exc = c.JS_GetException(ctx);
-        if (c.JS_IsNull(exc) or c.JS_IsUndefined(exc)) {
+        // UNINITIALIZED = 引擎内部已经把异常清掉了（模块解析失败常见）。
+        // 这种值转字符串只会得到 "[uninitialized]"，比没有还误导人 —— 交给 noteErr 兜底。
+        if (c.JS_IsNull(exc) or c.JS_IsUndefined(exc) or fun_qjs_value_tag(exc) == fun_qjs_tag_uninitialized()) {
             c.JS_FreeValue(ctx, exc);
             return;
         }
@@ -241,6 +258,47 @@ pub const Script = struct {
                 self.cutoffs += 1;
             }
             c.JS_FreeValue(ctx, r);
+            return false;
+        }
+        c.JS_FreeValue(ctx, r);
+        _ = self.drainJobs();
+        self.ran += 1;
+        return true;
+    }
+
+    /// 错误文本兜底：引擎有时候不给字符串（模块解析失败就可能只留个 InternalError，
+    /// 甚至异常已被内部吃掉），此时至少留下「哪个模块、哪一步」。
+    fn noteErr(self: *Script, stage: []const u8, name: []const u8) void {
+        if (self.err_len > 0) return;
+        const s = std.fmt.bufPrint(&self.err, "{s}: {s}", .{ stage, name }) catch return;
+        self.err_len = s.len;
+    }
+
+    /// 跑一段 ES module：编译 → 解析依赖（走 modLoad）→ 执行。
+    /// `name` 必须是**绝对地址**（入口也一样），否则它里面的相对 import 没有基准。
+    pub fn evalModuleCode(self: *Script, src: []const u8, name: [:0]const u8) bool {
+        const ctx = self.ctx orelse return false;
+        const heap = std.heap.page_allocator.allocSentinel(u8, src.len, 0) catch return false;
+        defer std.heap.page_allocator.free(heap);
+        @memcpy(heap[0..src.len], src);
+        const fv = c.JS_Eval(ctx, heap.ptr, src.len, name.ptr, c.JS_EVAL_TYPE_MODULE | c.JS_EVAL_FLAG_COMPILE_ONLY);
+        if (c.JS_IsException(fv)) {
+            self.captureError(ctx);
+            self.noteErr("module 编译失败", name);
+            c.JS_FreeValue(ctx, fv);
+            return false;
+        }
+        if (c.JS_ResolveModule(ctx, fv) < 0) {
+            self.captureError(ctx);
+            self.noteErr("module 依赖解析失败", name);
+            c.JS_FreeValue(ctx, fv);
+            return false;
+        }
+        const r = c.JS_EvalFunction(ctx, fv); // 吃掉 fv 的所有权
+        if (c.JS_IsException(r)) {
+            self.captureError(ctx);
+            self.noteErr("module 求值失败", name);
+            _ = self.drainJobs();
             return false;
         }
         c.JS_FreeValue(ctx, r);
@@ -318,9 +376,10 @@ pub const Script = struct {
             const close_rel = indexOfNoCase(html, gt + 1, "</script>") orelse break;
             const body = html[gt + 1 .. close_rel];
             from = close_rel + "</script>".len;
-            if (dbg_dump) std.debug.print("scan: open={d} gt={d} close={d} body={d} head='{s}'\n", .{ open_rel, gt, close_rel, body.len, body });
-            // type="module" / 非 JS 类型：没有 import 解析，跳过（但计数，别静默）
-            if (isNonJsType(tag)) {
+            if (jsDumpOn()) std.debug.print("scan: open={d} gt={d} close={d} body={d} head='{s}'\n", .{ open_rel, gt, close_rel, body.len, body });
+            // T26-A：module 段走 evalModuleCode（有 import 解析），别当 classic 跑
+            const is_mod = isModuleType(tag);
+            if (!is_mod and isNonJsType(tag)) {
                 self.skipped += 1;
                 continue;
             }
@@ -330,23 +389,52 @@ pub const Script = struct {
                     self.skipped += 1;
                     continue;
                 };
-                const code = load(loader.ctx, href) orelse {
+                // module 一律按**绝对地址**取源码：modLoad 拿到的名字也是它，
+                // 这样抓取层的 URL 缓存能命中，不会为同一个模块下两次。
+                var zb: [1025]u8 = undefined;
+                var mod_name: [:0]const u8 = "external.js";
+                var src_key: []const u8 = href;
+                if (is_mod) {
+                    var nb: [1024]u8 = undefined;
+                    const a = url_join.join(&nb, g_mod_doc[0..g_mod_doc_len], href) orelse href;
+                    const n = @min(a.len, 1024);
+                    @memcpy(zb[0..n], a[0..n]);
+                    zb[n] = 0;
+                    mod_name = zb[0..n :0];
+                    src_key = mod_name;
+                }
+                const code = load(loader.ctx, src_key) orelse {
                     self.skipped += 1;
                     continue;
                 };
                 defer if (loader.free) |f| f(loader.ctx, code);
                 const t_seg = nowNs();
-                if (self.evalAs(code, "external.js")) ran += 1;
+                const ext_ok = if (is_mod) self.evalModuleCode(code, mod_name) else self.evalAs(code, "external.js");
+                if (ext_ok) ran += 1;
                 max_ns = @max(max_ns, nowNs() - t_seg);
+                if (jsDumpOn()) std.debug.print("  ext mod={} ok={} err='{s}'\n", .{ is_mod, ext_ok, self.lastError() });
                 continue;
             }
             const trimmed = std.mem.trim(u8, body, " \t\r\n");
             if (trimmed.len == 0) continue;
             const t_seg = nowNs();
-            const ev = self.eval(trimmed);
+            var ok_seg: bool = false;
+            if (is_mod) {
+                // 内联模块没有自己的地址：合成一个「文档地址#段偏移」当模块名，
+                // normalize 拼相对 import 前会把 # 之后砍掉
+                var mb: [1201]u8 = undefined;
+                const nm: [:0]const u8 = blk: {
+                    const t = std.fmt.bufPrint(mb[0..1200], "{s}#s{d}", .{ g_mod_doc[0..g_mod_doc_len], from }) catch break :blk "inline-module.js";
+                    mb[t.len] = 0;
+                    break :blk mb[0..t.len :0];
+                };
+                ok_seg = self.evalModuleCode(trimmed, nm);
+            } else {
+                ok_seg = self.eval(trimmed);
+            }
             max_ns = @max(max_ns, nowNs() - t_seg);
-            if (dbg_dump) std.debug.print("  seg ok={} err='{s}'", .{ ev, self.lastError() });
-            if (ev) ran += 1;
+            if (jsDumpOn()) std.debug.print("  seg ok={} err='{s}'\n", .{ ok_seg, self.lastError() });
+            if (ok_seg) ran += 1;
         }
         // T24-0：一行出全部 JS 口径。cutoff=1 表示这一页有过被闸门切断的执行。
         self.last_wall_ms = nsToMs(nowNs() - t_all0);
@@ -419,17 +507,112 @@ pub const Loader = struct {
 
 /// `type="module"` 之外的非 JS 类型不跑。
 fn isNonJsType(tag: []const u8) bool {
-    const i = indexOfNoCase(tag, 0, "type=") orelse return false;
-    const rest = tag[i + 5 ..];
-    if (rest.len == 0) return false;
-    const q = rest[0];
-    if (q != '"' and q != '\'') return false;
-    const close = std.mem.indexOfScalar(u8, rest[1..], q) orelse return false;
-    const v = std.mem.trim(u8, rest[1 .. 1 + close], " \t");
-    if (v.len == 0) return false;
+    const v = typeOf(tag) orelse return false;
+    if (std.mem.eql(u8, v, "module")) return false; // module 另有一条路（见 evalModuleCode）
     return !(std.mem.eql(u8, v, "text/javascript") or
-        std.mem.eql(u8, v, "application/javascript") or
-        std.mem.eql(u8, v, "module"));
+        std.mem.eql(u8, v, "application/javascript"));
+}
+
+/// `type="module"`（含 `type="module" src=...`）。T26-A 之前这种段被当 classic 跑，
+/// 一遇 `import`/`export` 必抛 SyntaxError —— GitHub 那 6 个脚本全栽在这。
+fn isModuleType(tag: []const u8) bool {
+    const v = typeOf(tag) orelse return false;
+    return std.mem.eql(u8, v, "module");
+}
+
+// ---- T26-A：ES module 加载 ----
+//
+// 为什么必须自己写 loader：`<script type="module">` 里的 `import` 由引擎回调宿主解析，
+// 不是一次 JS_Eval 能糊过去的。引擎给两个同步回调：
+//   normalize(base, specifier) → 绝对模块名
+//   load(name)                 → 编译好的 JSModuleDef*
+// 我们两条都用同步抓取（`net/script.zig` 的闸门照旧生效），所以不需要异步化。
+
+/// `JS_VALUE_GET_PTR` 是 C 宏，translate-c 不生成，用一条 C 口取 JSModuleDef*
+/// （见 `src/js/qjs_mod.c`，跟引擎一起编进 quickjs-ng 静态库）。
+extern fn fun_qjs_value_to_module(v: c.JSValue) ?*c.JSModuleDef;
+extern fn fun_qjs_value_tag(v: c.JSValue) c_int;
+extern fn fun_qjs_tag_uninitialized() c_int;
+
+var g_mod_loader: Loader = .{};
+var g_mod_doc: [512]u8 = @splat(0);
+var g_mod_doc_len: usize = 0;
+
+/// 每个文档进来时给出「取源码的嘴」与文档地址（相对 import 的兜底基准）。
+/// 单线程宿主，一个全局够用；换页会覆盖。
+pub fn setModuleContext(l: Loader, doc_url: []const u8) void {
+    g_mod_loader = l;
+    const n = @min(doc_url.len, g_mod_doc.len);
+    @memcpy(g_mod_doc[0..n], doc_url[0..n]);
+    g_mod_doc_len = n;
+}
+
+fn startsHttp(s: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(s, "http://") or
+        std.ascii.startsWithIgnoreCase(s, "https://");
+}
+
+/// 砍掉 ?query / #fragment：内联模块的合成名带 `#`，拼相对地址前必须去掉。
+fn cutQueryFrag(s: []const u8) []const u8 {
+    const i = std.mem.indexOfAny(u8, s, "?#") orelse return s;
+    return s[0..i];
+}
+
+fn modNormalize(
+    ctx: ?*c.JSContext,
+    base_p: [*c]const u8,
+    name_p: [*c]const u8,
+    op: ?*anyopaque,
+) callconv(.c) [*c]u8 {
+    _ = op;
+    if (base_p == null or name_p == null) return null;
+    const name = std.mem.span(@as([*:0]const u8, @ptrCast(name_p)));
+    const base_raw = std.mem.span(@as([*:0]const u8, @ptrCast(base_p)));
+    var buf: [1024]u8 = undefined;
+    var abs: []const u8 = name;
+    if (!url_join.hasScheme(name)) {
+        const base = if (base_raw.len > 0) cutQueryFrag(base_raw) else g_mod_doc[0..g_mod_doc_len];
+        if (base.len == 0) return null;
+        abs = url_join.join(&buf, base, name) orelse return null;
+    }
+    if (!startsHttp(abs)) return null; // 裸模块名（npm 那种）不解析，交给引擎报错
+    const mem = c.js_malloc(ctx, abs.len + 1) orelse return null;
+    const p: [*]u8 = @ptrCast(mem);
+    @memcpy(p[0..abs.len], abs);
+    p[abs.len] = 0;
+    return @ptrCast(mem);
+}
+
+fn modLoad(ctx: ?*c.JSContext, name_p: [*c]const u8, op: ?*anyopaque) callconv(.c) ?*c.JSModuleDef {
+    _ = op;
+    if (name_p == null) return null;
+    const name = std.mem.span(@as([*:0]const u8, @ptrCast(name_p)));
+    const load = g_mod_loader.load orelse return null;
+    const code = load(g_mod_loader.ctx, name) orelse return null;
+    defer if (g_mod_loader.free) |f| f(g_mod_loader.ctx, code);
+    // 这一版构建里 JS_Eval 的 input_len 靠不住（按 strlen 走），统一补 \0 再交
+    const heap = std.heap.page_allocator.allocSentinel(u8, code.len, 0) catch return null;
+    defer std.heap.page_allocator.free(heap);
+    @memcpy(heap[0..code.len], code);
+    const fv = c.JS_Eval(ctx, heap.ptr, code.len, name_p, c.JS_EVAL_TYPE_MODULE | c.JS_EVAL_FLAG_COMPILE_ONLY);
+    if (c.JS_IsException(fv)) {
+        c.JS_FreeValue(ctx, fv);
+        return null;
+    }
+    // 返回值所有权交给引擎的模块表：这里**不许** JS_FreeValue
+    return fun_qjs_value_to_module(fv);
+}
+
+fn typeOf(tag: []const u8) ?[]const u8 {
+    const i = indexOfNoCase(tag, 0, "type=") orelse return null;
+    const rest = tag[i + 5 ..];
+    if (rest.len == 0) return null;
+    const q = rest[0];
+    if (q != '"' and q != '\'') return null;
+    const close = std.mem.indexOfScalar(u8, rest[1..], q) orelse return null;
+    const v = std.mem.trim(u8, rest[1 .. 1 + close], " \t");
+    if (v.len == 0) return null;
+    return v;
 }
 
 /// 从开标签里取 `src` 的值。属性顺序任意，值可带引号。
