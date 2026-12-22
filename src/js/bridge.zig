@@ -6412,6 +6412,7 @@ fn zfNav(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSVal
 }
 
 /// T24-J2：prelude 的编译/执行两段耗时（ns）。0 表示这一轮没跑 prelude
+extern "kernel32" fn GetEnvironmentVariableW(lpName: [*]const u16, lpBuffer: [*]u16, nSize: u32) u32;
 fn qpcNsJ2() i64 {
     const S = struct {
         var freq: i64 = 0;
@@ -6459,6 +6460,22 @@ pub fn install(ctx: ?*c.JSContext, doc: ?*anyopaque) bool {
         _ = c.JS_SetPropertyStr(ctx, global, "__fun_url", u);
     }
 
+    const old_eval = blk: {
+        var wb: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_JS_EVAL_OLD"), &wb, wb.len);
+        break :blk n > 0 and wb[0] == '1';
+    };
+    if (old_eval) {
+        const r0 = c.JS_Eval(ctx, Prelude.ptr, Prelude.len, "prelude.js", c.JS_EVAL_TYPE_GLOBAL);
+        shim_compile_ns = 0;
+        shim_exec_ns = 0;
+        if (c.JS_IsException(r0)) {
+            c.JS_FreeValue(ctx, r0);
+            return false;
+        }
+        c.JS_FreeValue(ctx, r0);
+        return true;
+    }
     // T24-J2：分成「编译」和「执行」两段。COMPILE_ONLY 是唯一正确入口——
     // 对已经执行出来的函数对象做 JS_WriteObject 会撞 p->class_id 白名单（quickjs.c:39672-39678）。
     const _tc0 = qpcNsJ2();
