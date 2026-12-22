@@ -27,6 +27,22 @@ const drawlist = gfx.drawlist;
 
 extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, size: u32) callconv(.winapi) u32;
 
+/// `FUN_PHASE=1`：打印一次打开的三段（canvas / parse / layout）。
+///
+/// 为什么必须在模块层：Zig 的容器里字段声明不许出现在声明之后，插在结构体中间
+/// 会直接报 "declarations are not allowed between container fields"。
+fn phaseOn() bool {
+    const S = struct {
+        var cached: i8 = -1;
+    };
+    if (S.cached < 0) {
+        var wbuf: [8]u16 = undefined;
+        const n = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("FUN_PHASE"), &wbuf, wbuf.len);
+        S.cached = if (n > 0 and wbuf[0] == '1') 1 else 0;
+    }
+    return S.cached == 1;
+}
+
 pub const Page = struct {
     host: *host_mod.Host,
     canvas: *anyopaque,
@@ -116,6 +132,12 @@ pub const Page = struct {
         out.canvas += gfx.nowNs() - t_canvas;
 
         const t_parse = gfx.nowNs();
+        // T24-0：这一段要能再往下拆（gumbo+create_node vs rebuild_render_tree）
+        const want_phase = phaseOn();
+        if (want_phase) {
+            zf.fun_stat_reset();
+            host_mod.resetHostStats();
+        }
         const doc = zf.fun_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.DocCreateFailed;
         out.parse += gfx.nowNs() - t_parse;
         errdefer zf.fun_doc_destroy(doc);
@@ -145,6 +167,19 @@ pub const Page = struct {
         p.frames.clip_ctx = host;
         // 脚本要用的 HTML 得留一份：调用方的缓冲在 onLoaded 里就被放掉了
         p.pending_html = try alloc.dupe(u8, html);
+        // T24-0：`FUN_PHASE=1` 把「建树 / 首排」拆开 —— ttfp 里那 800 ms 到底花在哪一段，
+        // 没有这一行就只能靠猜（T23-e 的教训）。
+        if (want_phase) {
+            std.debug.print("[phase] canvas={d:.1} parse={d:.1} layout={d:.1} ms\n", .{
+                nsToMs(out.canvas), nsToMs(out.parse), nsToMs(out.layout),
+            });
+            std.debug.print("[phase2] gumbo+create_node={d:.1} rebuild={d:.1} ms elems={d}\n", .{
+                nsToMs(@intCast(zf.fun_stat_parse_ns_get())),
+                nsToMs(@intCast(zf.fun_stat_rebuild_ns_get())),
+                zf.fun_stat_dom_n_get(),
+            });
+            host_mod.printHostStats();
+        }
         return p;
     }
 
@@ -196,6 +231,8 @@ pub const Page = struct {
         self.script.setScroll(0, self.scroll_y);
         _ = self.frames.scan(self.doc);
         self.scripts_done = true;
+        // T24-0：结构写的四段账（ser 来自 bridge，parse/rebuild/layout 来自 litehtml）
+        printDomStats("after-js");
     }
 
     /// `FUN_JS_SPLIT=1`：打印 script 段的三段拆解（T21-A）。
@@ -323,13 +360,23 @@ pub const Page = struct {
         const run0 = self.host.stats.text_runs;
         const t_doc = gfx.nowNs();
         zf.fun_doc_draw(self.doc, 0, self.content_top - self.scroll_y, &clip);
+        const d_doc = gfx.nowNs() - t_doc;
         if (host_mod.trace_split) {
             tracePaintDoc(
-                gfx.nowNs() - t_doc,
+                d_doc,
                 self.host.list.shapeCount() - before,
                 self.host.stats.glyphs - gl0,
                 self.host.stats.text_runs - run0,
             );
+        } else {
+            // T24-0：不开拆分也要有干净的「文档绘制」这一格。
+            // 只多一次 QPC 对，不量回调 —— FUN_PAINT_SPLIT 下 cb 的逐回调计时本身
+            // 就值几毫秒（1250 个图元），拿它当「冷首帧 paint doc」会虚高。
+            std.debug.print("[paint] doc={d:.2} shapes={d} glyphs={d}\n", .{
+                nsToMs(d_doc),
+                self.host.list.shapeCount() - before,
+                self.host.stats.glyphs - gl0,
+            });
         }
         // T7-F-B：子文档在父文档之后画（不参与父页面层叠上下文，见 frames.zig 第 3 条决定）。
         // frames 会自己切宿主裁剪（盒子 ∩ 内容区），画完复位。
@@ -340,6 +387,37 @@ pub const Page = struct {
 
 fn nsToMs(ns: i64) f64 {
     return @as(f64, @floatFromInt(ns)) / 1_000_000.0;
+}
+
+/// T24-0：一次打开 = 一段账，开页时把两侧计数器都清零
+/// （bridge 的 ser/n/max + litehtml 的 parse/rebuild/layout）。
+pub fn resetDomStats() void {
+    script_mod.resetDomStats();
+    zf.fun_stat_reset();
+}
+
+/// T24-0：一行打出结构写的四段账（ser / parse / rebuild / layout）。
+///
+/// 纪律两条：
+///   1. `n=0` 就不打 —— 没有结构写的页面没这笔账，打 0 会诱导「这项已达标」。
+///   2. `layout` 是**累计**（含开页那一次首排），所以后面跟 `layout_n`；
+///      要算「每次写摊到多少次 layout」，用 layout/layout_n 和 n 对着看，别拿累计值下结论。
+fn printDomStats(tag: []const u8) void {
+    const n = zf.fun_stat_dom_n_get();
+    if (n == 0) return;
+    const ser: i64 = script_mod.domSerNs();
+    const parse: i64 = @intCast(zf.fun_stat_parse_ns_get());
+    const rebuild: i64 = @intCast(zf.fun_stat_rebuild_ns_get());
+    const maxw: i64 = @intCast(zf.fun_stat_dom_max_ns_get());
+    const layout: i64 = @intCast(zf.fun_stat_layout_ns_get());
+    const layout_n = zf.fun_stat_layout_n_get();
+    const wall = ser + parse + rebuild;
+    std.debug.print("[dom] n={d} wall={d:.1} max={d:.1} denied={d} layout={d:.1} ms layout_n={d} {s}\n", .{
+        n, nsToMs(wall), nsToMs(maxw), @as(u32, 0), nsToMs(layout), layout_n, tag,
+    });
+    std.debug.print("[dom4] ser={d:.1} parse={d:.1} rebuild={d:.1} layout={d:.1} ms {s}\n", .{
+        nsToMs(ser), nsToMs(parse), nsToMs(rebuild), nsToMs(layout), tag,
+    });
 }
 
 /// `FUN_PAINT_SPLIT=1`：一次文档绘制拆成「宿主回调合计」与「lh = 剩下的遍历开销」。

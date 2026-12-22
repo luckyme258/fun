@@ -901,6 +901,29 @@ uint64_t fun_doc_layout_generation(void* doc)
     return d->layout_generation();
 }
 
+// ---------------------------------------------------------------------------
+// T24-0 埋点读数
+//
+// 累加全在 document.cpp（parse / rebuild / layout 只有它知道边界），这里只是把
+// extern "C" 的全局转出来 —— 结构体不跨 ABI，裸 uint64_t 才跨得干净。
+// ---------------------------------------------------------------------------
+extern "C"
+{
+    extern uint64_t fun_stat_dom_n;
+    extern uint64_t fun_stat_parse_ns;
+    extern uint64_t fun_stat_rebuild_ns;
+    extern uint64_t fun_stat_dom_max_ns;
+    extern uint64_t fun_stat_layout_ns;
+    extern uint64_t fun_stat_layout_n;
+
+    uint64_t fun_stat_dom_n_get(void) { return fun_stat_dom_n; }
+    uint64_t fun_stat_parse_ns_get(void) { return fun_stat_parse_ns; }
+    uint64_t fun_stat_rebuild_ns_get(void) { return fun_stat_rebuild_ns; }
+    uint64_t fun_stat_dom_max_ns_get(void) { return fun_stat_dom_max_ns; }
+    uint64_t fun_stat_layout_ns_get(void) { return fun_stat_layout_ns; }
+    uint64_t fun_stat_layout_n_get(void) { return fun_stat_layout_n; }
+}
+
 // 命中测试：只问「这点下面是谁」，不产生任何副作用。
 //
 // 走 root_render()->get_element_by_point(...)，这是 document::on_mouse_over 内部

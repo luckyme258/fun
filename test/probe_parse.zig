@@ -139,6 +139,78 @@ pub fn main() !void {
         page.zf.fun_doc_destroy(doc);
         page.zf.fun_canvas_destroy(canvas);
     }
+
+    // ---- T24-0：文件模式（1/4 / 1/2 / 全长），量「随字节增长是线性还是平方」 ----
+    std.debug.print("\n-- 文件伸缩（A=gumbo / B=createFromString / C=首排）--\n", .{});
+    std.debug.print("文件           字节   A gumbo   B 建树    B-A   C 首排   三项和\n", .{});
+    const files = [_][]const u8{
+        "C:\\Windows\\TEMP\\t24_zh_q.html",
+        "C:\\Windows\\TEMP\\t24_zh_h.html",
+        "C:\\Windows\\TEMP\\t24_zh_f.html",
+    };
+    const rbuf = try alloc.alloc(u8, 1 << 20);
+    defer alloc.free(rbuf);
+    for (files) |path| {
+        const data = slurp(path, rbuf) catch {
+            std.debug.print("{s}: 读不到，跳过\n", .{path});
+            continue;
+        };
+        const z = try alloc.allocSentinel(u8, data.len, 0);
+        defer alloc.free(z);
+        @memcpy(z[0..data.len], data);
+        var ia: [reps]f64 = undefined;
+        var ib: [reps]f64 = undefined;
+        var ic: [reps]f64 = undefined;
+        for (0..reps) |i| {
+            var t = nowNs();
+            const gout = fun_probe_gumbo(z.ptr);
+            ia[i] = ms(nowNs() - t);
+            fun_probe_gumbo_free(gout);
+
+            t = nowNs();
+            const canvas = page.zf.fun_canvas_create(host.abi()) orelse return error.CanvasCreateFailed;
+            const doc = page.zf.fun_doc_create(canvas, z.ptr, @intCast(data.len)) orelse return error.DocCreateFailed;
+            ib[i] = ms(nowNs() - t);
+
+            t = nowNs();
+            _ = page.zf.fun_doc_render(doc, 960);
+            ic[i] = ms(nowNs() - t);
+            page.zf.fun_doc_destroy(doc);
+            page.zf.fun_canvas_destroy(canvas);
+        }
+        const ma = median(&ia);
+        const mb = median(&ib);
+        const mc = median(&ic);
+        std.debug.print("{s:<12} {d:>6}  {d:>7.2}  {d:>7.2}  {d:>6.2}  {d:>6.2}  {d:>6.2}\n", .{
+            std.fs.path.basename(path), data.len, ma, mb, mb - ma, mc, ma + mb + mc,
+        });
+    }
+}
+
+// ---- T24-0：文件读入（Zig 0.17 顶层 std.fs 没有 cwd()/readFileAlloc，探针直接用 libc stdio）----
+extern fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
+extern fn fread(ptr: [*]u8, size: usize, n: usize, f: ?*anyopaque) usize;
+extern fn fseek(f: ?*anyopaque, off: c_long, whence: c_int) c_int;
+extern fn ftell(f: ?*anyopaque) c_long;
+extern fn fclose(f: ?*anyopaque) c_int;
+
+var g_slurp_path: [512]u8 = undefined;
+
+fn slurp(path: []const u8, out: []u8) ![]u8 {
+    const n = @min(path.len, g_slurp_path.len - 1);
+    @memcpy(g_slurp_path[0..n], path[0..n]);
+    g_slurp_path[n] = 0;
+    const f = fopen(@ptrCast(&g_slurp_path[0]), "rb") orelse return error.OpenFailed;
+    defer _ = fclose(f);
+    if (fseek(f, 0, 2) != 0) return error.SeekFailed;
+    const size = ftell(f);
+    if (size < 0) return error.TellFailed;
+    const usize_size: usize = @intCast(size);
+    if (usize_size > out.len) return error.TooBig;
+    if (fseek(f, 0, 0) != 0) return error.SeekFailed;
+    const got = fread(out.ptr, 1, usize_size, f);
+    if (got != usize_size) return error.ReadFailed;
+    return out[0..usize_size];
 }
 
 fn genDivs(b: *std.Io.Writer.Allocating, n: usize) ![]const u8 {

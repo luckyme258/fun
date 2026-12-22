@@ -53,6 +53,8 @@ const Load = struct {
     /// 失败原因（给人看的一句话）
     why: []u8,
     status: u32,
+    // T24-0 取证：抓取那一段的墙钟（毫秒）。`[ttfp] net=` 就是它。
+    fetch_ms: i64 = 0,
 };
 
 var g_mu: std.atomic.Mutex = .unlocked;
@@ -208,6 +210,33 @@ fn utf16ToUtf8(buf: []u8, w: []const u16) []const u8 {
 /// 出图模式下是否已经就位（抓完页才画第一帧）
 var s_shot_pending = false;
 
+// ---------------------------------------------------------------- T24-0 埋点：常驻内存
+//
+// 用 K32GetProcessMemoryInfo（kernel32 自 Win7 起就有），不额外链 psapi.lib。
+// 报 PeakWorkingSetSize：`docs/PERF-口径.md` 的 34.2 MB 预算量的就是这个数。
+const PROCESS_MEMORY_COUNTERS = extern struct {
+    cb: u32,
+    PageFaultCount: u32,
+    PeakWorkingSetSize: usize,
+    WorkingSetSize: usize,
+    QuotaPeakPagedPoolUsage: usize,
+    QuotaPagedPoolUsage: usize,
+    QuotaPeakNonPagedPoolUsage: usize,
+    QuotaNonPagedPoolUsage: usize,
+    PagefileUsage: usize,
+    PeakPagefileUsage: usize,
+};
+
+extern "kernel32" fn K32GetProcessMemoryInfo(h: ?*anyopaque, c: *PROCESS_MEMORY_COUNTERS, cb: u32) callconv(.winapi) i32;
+extern "kernel32" fn GetCurrentProcess() callconv(.winapi) ?*anyopaque;
+
+fn printPeakMem() void {
+    var mc: PROCESS_MEMORY_COUNTERS = std.mem.zeroes(PROCESS_MEMORY_COUNTERS);
+    mc.cb = @sizeOf(PROCESS_MEMORY_COUNTERS);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &mc, mc.cb) == 0) return;
+    std.debug.print("[mem] peak_rss={d} KB ws={d} KB\n", .{ mc.PeakWorkingSetSize / 1024, mc.WorkingSetSize / 1024 });
+}
+
 fn sleepMs(ms: u32) void {
     Sleep(ms);
 }
@@ -323,7 +352,8 @@ fn worker(j: Job) void {
     const alloc = std.heap.page_allocator;
     const t_fetch = nowMs();
     const res = fetchPage(alloc, j.url);
-    std.debug.print("[perf] 抓取 {d} ms status={d} bytes={d}\n", .{ nowMs() - t_fetch, res.status, res.html.len });
+    res.fetch_ms = nowMs() - t_fetch;
+    std.debug.print("[perf] 抓取 {d} ms status={d} bytes={d}\n", .{ res.fetch_ms, res.status, res.html.len });
     alloc.free(j.url);
 
     lockMu();
@@ -346,6 +376,14 @@ fn startLoad(alloc: std.mem.Allocator, s: *State, url: []const u8) void {
     g_busy = true;
     s.loading = true;
     s.load_t0 = nowMs();
+    // T24-0：一次打开就是一段账。ttfp 的起点定在这里（用户按下去的那一刻），
+    // 三个计数器同时清零，后面 [ttfp]/[dom]/[atlas] 报的都是这一次的数。
+    g_ttfp_t0_ms = s.load_t0;
+    g_ttfp_net_ms = 0;
+    g_ttfp_js_ms = 0;
+    g_ttfp_armed = false;
+    page.resetDomStats();
+    text.resetAtlasStats();
     s.progress = 0.08;
     s.progress_done_at = 0;
     s.hist_open = false;
@@ -421,6 +459,10 @@ const State = struct {
 var st: State = undefined;
 /// 建窗时消息会立刻打进来，那时 st 还没挂好
 var g_ready = false;
+/// 上一帧贴完的时刻（ns）。0 = 没有上一帧，下一帧不用等。
+/// 只用来限帧：脏了也不能以 230 fps 空转画同一个画面（见 tickProgress 的注释）。
+var g_last_frame_ns: i64 = 0;
+
 /// 最近一条滚轮消息到达的单调时刻（ns）。0 = 没有待结算的交互。
 /// 延迟只能这么量：量 total 是自欺，量「事件→像素」才是用户感知的那个数。
 var g_msg_ns: i64 = 0;
@@ -689,6 +731,7 @@ fn traceFrame(kind: []const u8, t0: i64, t1: i64, t2: i64, tp: i64, t3: i64) voi
 }
 
 fn paintFull(s: *State) void {
+    defer markTtfp(s); // T24-0：整帧（含内容）贴完就是「可读」
     const tr = s.frame_trace;
     const t0 = if (tr) gfx.nowNs() else 0;
     s.list.reset(bg_page);
@@ -722,6 +765,7 @@ fn paintChromeOnly(s: *State) void {
 }
 
 fn paintContentOnly(s: *State) void {
+    defer markTtfp(s); // T24-0：内容帧（纯贴带 / 刻录 / 兜底）任意一条出去都算可读
     const tr = s.frame_trace;
     const t0 = if (tr) gfx.nowNs() else 0;
     const cr = contentRectZ();
@@ -832,6 +876,31 @@ fn tryBand(s: *State, cr: page.zf.fun_rect, anchor: i32, lo: i32, hi: i32) BandT
         std.debug.print("[present] band anchor={d} lo={d} hi={d}\n", .{ anchor, lo, hi });
     }
     return bt;
+}
+
+// ---------------------------------------------------------------- T24-0 埋点：首次可读
+//
+// 口径：open = `startLoad` 那一刻（用户按下去），pixel = 这一次加载的内容第一帧真的贴到窗口。
+// 为什么要 armed 这一道闸：startLoad 之后马上会画一帧，但那一帧画的还是**上一页**的像素；
+// 只有 `afterNavigate`（新文档已经建好）之后的第一帧才算数。
+// 为什么 GUI 里第一个 [ttfp] 的 js 恒为 0：首屏是脚本之前画的（host.defer_scripts），
+// 这正是要证的事 —— JS 一点都不能挡在可读性前面。脚本跑完再补一行 js-after-firstpixel。
+var g_ttfp_t0_ms: i64 = 0;
+var g_ttfp_net_ms: i64 = 0;
+var g_ttfp_js_ms: i64 = 0;
+var g_ttfp_armed: bool = false;
+
+fn markTtfp(s: *State) void {
+    _ = s; // 由 defer 调用，参数留着让调用点读起来直白
+    if (!g_ttfp_armed) return;
+    g_ttfp_armed = false;
+    const t0 = g_ttfp_t0_ms;
+    g_ttfp_t0_ms = 0;
+    if (t0 == 0) return;
+    std.debug.print("[ttfp] open->pixel={d} js={d} net={d} ms\n", .{ nowMs() - t0, g_ttfp_js_ms, g_ttfp_net_ms });
+    // 字形缓存账跟第一帧同一时刻打：同一个页面、同一段账
+    // （账在 gfx/text.zig 模块层：正文用的是 host 现建的 TextSystem，按实例记会漏）
+    text.printAtlasStats();
 }
 
 /// 结算「事件→像素」：滚轮消息进队 → 这一帧贴完的墙钟间隔。一个事件只结算一次。
@@ -1028,21 +1097,66 @@ fn paintHoverFlash(s: *State) void {
 /// 每帧推进：加载中把进度条推着走，点完 170ms 收起亮斑
 fn tickProgress(s: *State) void {
     const t = nowMs();
+    // 置脏必须带「值真的变了」。原来这里每轮无条件置 chrome_dirty：
+    // 进度条饱和在 0.9 之后就永远「脏」，主循环被钉死在 chrome 分支上（230 fps 空转）。
     if (s.loading) {
         const el: f32 = @floatFromInt(@max(0, t - s.load_t0));
-        s.progress = @min(0.9, 0.08 + el / 1400.0 * 0.82);
-        s.chrome_dirty = true;
+        const p = @min(0.9, 0.08 + el / 1400.0 * 0.82);
+        if (p != s.progress) {
+            s.progress = p;
+            s.chrome_dirty = true;
+        }
     } else if (s.progress_done_at != 0) {
         if (t >= s.progress_done_at) {
             s.progress = 0;
             s.progress_done_at = 0;
+            s.chrome_dirty = true;
         }
-        s.chrome_dirty = true;
     }
     if (s.flash_t0 != 0) {
         if (t - s.flash_t0 >= 170) s.flash_t0 = 0;
         { s.content_dirty = true; s.scroll_only = false; }
     }
+}
+
+/// 一帧的全部工作：先结待办，再按脏画，最后更新帧闸。
+///
+/// 顺序纪律（T24-0 的前置修复，2026-12-22）：**任何「待办」都不许排在「重绘」后面**。
+/// 原来 script_pending 是 else-if 链的最后一支，而 tickProgress 每轮无条件把 chrome 置脏，
+/// 于是待办永远轮不到 → loadFinished 永不执行 → loading 永远为真 → 又每轮置脏：
+/// 实测 230~265 fps、静置烧 6.5~9% CPU，全在画没变的外壳。
+fn frameStep(s: *State) void {
+    pollScriptNav(s);
+    tickProgress(s);
+    // 待办先干：脚本等首屏上屏后跑，跑完自然会置脏，后面的重绘才画得出新东西
+    if (s.script_pending) {
+        s.script_pending = false;
+        if (s.nav.current()) |pg| {
+            const t_js = nowMs();
+            pg.runScripts(null);
+            g_ttfp_js_ms = nowMs() - t_js;
+            std.debug.print("[ttfp] js-after-firstpixel={d} ms\n", .{g_ttfp_js_ms});
+            std.debug.print("[perf] 脚本 {d} ms 段数={d}/{d}跳{d} 超时={} 字节={d} 可滚高度={d}\n", .{
+                nowMs() - t_js, pg.scripts_ran, pg.scripts_external, pg.scripts_skipped, pg.script.timed_out, pg.script_budget.bytes, pg.maxScroll(),
+            });
+            s.content_dirty = true;
+            s.scroll_only = false;
+            s.chrome_dirty = true;
+        }
+        loadFinished(s);
+    }
+    if (!s.content_dirty and !s.chrome_dirty) return;
+    // 帧闸：一帧至少隔 8 ms（≈125 fps）。被清过 0 的交互帧不受限。
+    // 兜底意义：以后任何一处「每轮置脏」都最多把 CPU 烧到 125 fps，不会再回到 265 fps。
+    if (g_last_frame_ns != 0 and gfx.nowNs() - g_last_frame_ns < 8_000_000) return;
+    if (s.content_dirty and s.chrome_dirty) {
+        paintFull(s);
+    } else if (s.content_dirty) {
+        paintContentOnly(s);
+    } else {
+        paintChromeOnly(s);
+    }
+    g_last_frame_ns = gfx.nowNs();
 }
 
 /// 这一页真的完事了（脚本也跑完了）：进度条补满再收
@@ -1058,6 +1172,8 @@ fn afterNavigate(s: *State) void {
         p.scroll_y = 0;
         std.debug.print("[page] 可滚高度={d} 宽={d} 内容顶={d}\n", .{ p.maxScroll(), p.width, p.content_top });
     }
+    // T24-0：新文档已经建好，下一帧内容才算「这一次打开的像素」
+    g_ttfp_armed = true;
     shell.history.record(currentUrl(s), s.host.captionText());
     syncAddress(s);
     updateTitle(s);
@@ -1092,6 +1208,7 @@ fn onLoaded(s: *State, ok: bool) void {
     s.chrome_dirty = true;
 
     const p = item orelse return;
+    g_ttfp_net_ms = p.fetch_ms;
     std.debug.print("[load] {s} status={d} bytes={d}\n", .{ p.url, p.status, p.html.len });
     const alloc = std.heap.page_allocator;
     defer {
@@ -1334,6 +1451,7 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
         .loaded => |ok| onLoaded(s, ok),
         .wheel => |d| {
             g_msg_ns = gfx.nowNs(); // 事件时刻：滚轮→像素的起点
+            g_last_frame_ns = 0; // 交互帧立刻画，帧闸只管「没有输入却一直脏」
             if (s.hist_open) {
                 s.hist_open = false;
                 s.chrome_dirty = true;
@@ -1564,25 +1682,58 @@ pub fn main() !void {
         var open_buf: [1024]u8 = undefined;
         const target = envStr("FUN_OPEN", &open_buf);
         if (target.len > 0) {
+            // T24-0：出图模式也是一次「打开」—— ttfp 从这一刻算起，计数器同时清零
+            g_ttfp_t0_ms = nowMs();
+            g_ttfp_net_ms = 0;
+            g_ttfp_js_ms = 0;
+            g_ttfp_armed = false;
+            page.resetDomStats();
+            text.resetAtlasStats();
             const t0 = gfx.nowNs();
             const p1 = fetchPage(alloc, target);
             const t1 = gfx.nowNs();
+            g_ttfp_net_ms = @divTrunc(t1 - t0, 1_000_000);
             g_pre = p1;
-            const ok = if (p1.ok) blk: {
-                nav.go(p1.url) catch break :blk false;
-                break :blk true;
-            } else false;
+            // `FUN_OPEN_TIMES=n`：同一份 HTML 连开 n 次。第 2 次起 = 「二次打开同页」，
+            // 字形缓存是热的，这一格才量得准。默认 1（老行为）。
+            var nbuf: [16]u8 = undefined;
+            const ntxt = envStr("FUN_OPEN_TIMES", &nbuf);
+            const reps: usize = if (ntxt.len > 0) (std.fmt.parseInt(usize, ntxt, 10) catch 1) else 1;
+            var ok = false;
+            var rep: usize = 0;
+            while (rep < @max(reps, 1)) : (rep += 1) {
+                if (rep > 0) {
+                    // 重新算一次「打开」：新文档、新排版，字形缓存是热的
+                    g_ttfp_t0_ms = nowMs();
+                    g_ttfp_net_ms = 0;
+                    g_ttfp_js_ms = 0;
+                    g_ttfp_armed = false;
+                    page.resetDomStats();
+                    text.resetAtlasStats();
+                }
+                ok = if (p1.ok) blk: {
+                    nav.go(p1.url) catch break :blk false;
+                    break :blk true;
+                } else false;
+                const t2 = gfx.nowNs();
+                std.debug.print("[app] 抓取 {d} ms / 解析 {d} ms / ok={} open#{d}/{d}\n", .{
+                    @divTrunc(t1 - t0, 1_000_000), @divTrunc(t2 - t1, 1_000_000), ok, rep + 1, reps,
+                });
+                if (ok) afterNavigate(&st);
+                paintFull(&st); // 第一帧画的是空页，抓完必须重画一帧再读像素
+                // 出图模式也要跑脚本：以前这里不置 script_pending，
+                // 探针页的 JS 一次都没跑过（[js]/[dom]/[dom4] 永远打不出来）
+                if (ok) {
+                    if (st.nav.current()) |pg| {
+                        if (!pg.scripts_done) st.script_pending = true;
+                    }
+                }
+            }
             g_pre = null;
-            const t2 = gfx.nowNs();
-            std.debug.print("[app] 抓取 {d} ms / 解析 {d} ms / ok={}\n", .{
-                @divTrunc(t1 - t0, 1_000_000), @divTrunc(t2 - t1, 1_000_000), ok,
-            });
             if (p1.html.len > 0) alloc.free(p1.html);
             alloc.free(p1.url);
             if (p1.why.len > 0) alloc.free(p1.why);
             alloc.destroy(p1);
-            if (ok) afterNavigate(&st);
-            paintFull(&st); // 第一帧画的是空页，抓完必须重画一帧再读像素
             std.debug.print("[app] 形状数={d}\n", .{list.shapeCount()});
 
             // 探针：`FUN_LINKGRID=1` 扫一遍网格点，报每处链接的坐标与 href（找点击目标用）
@@ -1601,14 +1752,12 @@ pub fn main() !void {
         if (hold_ms > 0) {
             const t_end = gfx.nowNs() + hold_ms * 1_000_000;
             while (win.pump() and gfx.nowNs() < t_end) {
-                if (st.content_dirty and st.chrome_dirty) {
-                    paintFull(&st);
-                } else if (st.content_dirty) {
-                    paintContentOnly(&st);
-                } else if (st.chrome_dirty) {
-                    paintChromeOnly(&st);
+                frameStep(&st);
+                if (st.content_dirty or st.chrome_dirty or st.script_pending) {
+                    sleepMs(1);
+                } else {
+                    win32.Window.waitMsg(4);
                 }
-                if (!st.content_dirty and !st.chrome_dirty) win32.Window.waitMsg(4);
             }
             std.debug.print("[app] 循环结束：加载中={} 历史={d} 条 形状={d}\n", .{
                 st.loading, shell.history.count(), list.shapeCount(),
@@ -1619,6 +1768,7 @@ pub fn main() !void {
         defer std.heap.page_allocator.free(px);
         try gfx.saveBmp(shot, px, canvas_w, canvas_h, std.heap.page_allocator);
         std.debug.print("[app] 首帧已存 {s}（{d}x{d}）\n", .{ shot, canvas_w, canvas_h });
+        printPeakMem();
         return;
     }
 
@@ -1626,35 +1776,17 @@ pub fn main() !void {
     if (cli.url_len > 0) startLoad(alloc, &st, cli.url[0..cli.url_len]);
 
     while (win.pump()) {
-        // JS 侧跳转随时可能来（location.href / replace / 定时器里改地址），每帧查一次
-        pollScriptNav(&st);
-        tickProgress(&st);
-        if (st.content_dirty and st.chrome_dirty) {
-            paintFull(&st);
-        } else if (st.content_dirty) {
-            paintContentOnly(&st);
-        } else if (st.chrome_dirty) {
-            paintChromeOnly(&st);
-        } else if (st.script_pending) {
-            // 首屏已经在了，才轮到脚本：这是「先给你看内容，再让它活起来」
-            st.script_pending = false;
-            if (st.nav.current()) |pg| {
-                const t_js = nowMs();
-                pg.runScripts(null);
-                std.debug.print("[perf] 脚本 {d} ms 段数={d}/{d}跳{d} 超时={} 字节={d} 可滚高度={d}\n", .{
-                    nowMs() - t_js, pg.scripts_ran, pg.scripts_external, pg.scripts_skipped, pg.script.timed_out, pg.script_budget.bytes, pg.maxScroll(),
-                });
-                st.content_dirty = true;
-                    st.scroll_only = false;
-                st.chrome_dirty = true;
-            }
-            loadFinished(&st);
+        frameStep(&st);
+        if (st.content_dirty or st.chrome_dirty or st.script_pending) {
+            // 被帧闸挡住（或还有待办）：让出 1 ms 再来，别空转
+            sleepMs(1);
+        } else {
+            // 无事：阻塞等事件。不空转，也不白等（原来 sleepMs(8) 平均白等 4 ms）
+            win32.Window.waitMsg(win32.INFINITE);
         }
-        // 没事就小睡：不空转烧 CPU（这是老机器，空转很贵）
-        // 没事就阻塞等事件：不空转，也不白等（原来 sleepMs(8) 平均白等 4 ms）
-        if (!st.content_dirty and !st.chrome_dirty and !st.script_pending) win32.Window.waitMsg(win32.INFINITE);
     }
 
+    printPeakMem();
     shell.history.flush();
     shell.bookmarks.flush();
 }

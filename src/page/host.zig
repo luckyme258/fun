@@ -370,6 +370,11 @@ pub const Host = struct {
     /// 缓存有界（`max_fonts`）：满了先按"同字号同粗细"折叠；再不行就复用最相近的一条
     /// ——**绝不释放**，因为 litehtml 的 style 里还攥着这个句柄，删了就悬空。
     fn fontFor(self: *Host, desc: *const zf.fun_font_desc) ?*FontEntry {
+        const _t0 = gfx.nowNs();
+        defer {
+            hstat_font_n += 1;
+            hstat_font_ns += @intCast(gfx.nowNs() - _t0);
+        }
         const k = keyFrom(desc);
         for (self.fonts.items) |f| {
             if (f.key.px2 == k.px2 and f.key.bold == k.bold and f.key.italic == k.italic and sameFamily(&f.key, &k))
@@ -527,6 +532,30 @@ fn cbCreateFont(user: ?*anyopaque, desc: [*c]const zf.fun_font_desc, out: [*c]zf
     return @intFromPtr(e);
 }
 
+// ---- T24-0 诊断计数（只读，清零由 printHostStats 负责）----
+pub var hstat_measure_n: u64 = 0;
+pub var hstat_measure_ns: u64 = 0;
+pub var hstat_measure_bytes: u64 = 0;
+pub var hstat_font_n: u64 = 0;
+pub var hstat_font_ns: u64 = 0;
+
+pub fn resetHostStats() void {
+    hstat_measure_n = 0;
+    hstat_measure_ns = 0;
+    hstat_measure_bytes = 0;
+    hstat_font_n = 0;
+    hstat_font_ns = 0;
+}
+
+/// 一行打出「度量账」：次数 / 总耗时 / 每字节耗时 —— 用来判断是不是逐字符回退
+pub fn printHostStats() void {
+    const per_b: f64 = if (hstat_measure_bytes == 0) 0 else @as(f64, @floatFromInt(hstat_measure_ns)) / @as(f64, @floatFromInt(hstat_measure_bytes));
+    std.debug.print("[host] measure n={d} bytes={d} {d:.1} ms ({d:.0} ns/B) fontFor n={d} {d:.1} ms\n", .{
+        hstat_measure_n, hstat_measure_bytes, @as(f64, @floatFromInt(hstat_measure_ns)) / 1e6, per_b,
+        hstat_font_n, @as(f64, @floatFromInt(hstat_font_ns)) / 1e6,
+    });
+}
+
 fn cbDeleteFont(user: ?*anyopaque, font: usize) callconv(.c) void {
     // 缓存自己管生命周期：litehtml 释放顺序不可控，这里真删会悬空
     _ = user;
@@ -539,7 +568,12 @@ fn cbTextWidth(user: ?*anyopaque, t: [*c]const u8, font: usize) callconv(.c) f32
     const e: *FontEntry = @ptrFromInt(font);
     const s = std.mem.span(t);
     if (s.len == 0) return 0;
-    return e.ts.measure(s) catch 0;
+    const t0 = gfx.nowNs();
+    const w = e.ts.measure(s) catch 0;
+    hstat_measure_n += 1;
+    hstat_measure_ns += @intCast(gfx.nowNs() - t0);
+    hstat_measure_bytes += s.len;
+    return w;
 }
 
 fn cbDrawText(user: ?*anyopaque, t: [*c]const u8, font: usize, color: zf.fun_color, pos: zf.fun_rect, clip: [*c]const zf.fun_clip) callconv(.c) void {

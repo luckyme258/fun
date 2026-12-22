@@ -81,6 +81,32 @@ extern "gdi32" fn GetGlyphOutlineW(
 
 // ---- 图集 ----------------------------------------------------------------
 
+// ---- T24-0 取证：字形缓存命中账 -----------------------------------------
+//
+// 为什么记在模块层而不是 TextSystem 里：正文用的是 host 按「字体族 / 字号 / 粗细」
+// 现建的 TextSystem（`host.zig` 的 FontEntry），不是 main 里那两只（14 / 16 px）。
+// 按实例记只会统计到工具栏，正文一个字节都不算 —— 这正是"仪表量错了对象"的经典坑。
+pub var atlas_hit: u64 = 0;
+pub var atlas_miss: u64 = 0;
+pub var atlas_disk: u64 = 0;
+
+pub fn resetAtlasStats() void {
+    atlas_hit = 0;
+    atlas_miss = 0;
+    atlas_disk = 0;
+}
+
+pub fn printAtlasStats() void {
+    const total = atlas_hit + atlas_miss;
+    const pct: f64 = if (total == 0)
+        0
+    else
+        @as(f64, @floatFromInt(atlas_hit)) * 100.0 / @as(f64, @floatFromInt(total));
+    std.debug.print("[atlas] hit={d} miss={d} disk={d} hit%={d:.1}\n", .{
+        atlas_hit, atlas_miss, atlas_disk, pct,
+    });
+}
+
 /// 图集像素格式的字节数：R8_UNORM = 1。字形只要覆盖率，不需要 RGB。
 /// 常驻大小口径的唯一出处——`test/bench_res.zig` 的 atlas 统计从这里取，
 /// 以后改格式（比如 A8 + 另一张彩色图集）只改这一处，避免仪表和代码各写一个数字对不上。
@@ -428,7 +454,11 @@ pub const TextSystem = struct {
 
     /// 解析一个码点：主字体优先，没有就沿回退链找，都找不到当空白。
     fn cellFor(self: *TextSystem, cp: u32) !Cell {
-        if (self.cache.get(cp)) |c| return c;
+        if (self.cache.get(cp)) |c| {
+            atlas_hit += 1;
+            return c;
+        }
+        atlas_miss += 1;
 
         var ids: [1]u16 = .{0};
         const one: [1]u32 = .{cp};

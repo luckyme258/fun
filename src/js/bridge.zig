@@ -6062,9 +6062,11 @@ fn argStr(ctx: ?*c.JSContext, v: c.JSValue) ?[*:0]const u8 {
 fn zfAppend(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
     _ = this_val;
     if (argc < 2 or g_doc == null) return c.JS_NewInt32(ctx, 0);
+    const t0 = nsNow();
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
     const s = argStr(ctx, argv[1]) orelse return c.JS_NewInt32(ctx, 0);
     defer c.JS_FreeCString(ctx, s);
+    noteStructWrite(t0, nsNow());
     const rc = zf.fun_node_set_html(g_doc, p, s, 0);
     return c.JS_NewInt32(ctx, rc);
 }
@@ -6072,9 +6074,11 @@ fn zfAppend(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JS
 fn zfReplace(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
     _ = this_val;
     if (argc < 2 or g_doc == null) return c.JS_NewInt32(ctx, 0);
+    const t0 = nsNow();
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewInt32(ctx, 0);
     const s = argStr(ctx, argv[1]) orelse return c.JS_NewInt32(ctx, 0);
     defer c.JS_FreeCString(ctx, s);
+    noteStructWrite(t0, nsNow());
     const rc = zf.fun_node_set_html(g_doc, p, s, 1);
     return c.JS_NewInt32(ctx, rc);
 }
@@ -6083,9 +6087,11 @@ fn zfReplace(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.J
 fn zfAppendChild(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {
     _ = this_val;
     if (argc < 2 or g_doc == null) return c.JS_NewFloat64(ctx, 0);
+    const t0 = nsNow();
     const p = argPtr(ctx, argv[0]) orelse return c.JS_NewFloat64(ctx, 0);
     const s = argStr(ctx, argv[1]) orelse return c.JS_NewFloat64(ctx, 0);
     defer c.JS_FreeCString(ctx, s);
+    noteStructWrite(t0, nsNow());
     const child = zf.fun_node_append_child_html(g_doc, p, s);
     return c.JS_NewFloat64(ctx, @floatFromInt(child));
 }
@@ -6183,6 +6189,47 @@ fn zfPlacement(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c
 // 微秒级时钟：探针要量「派发本身」的耗时，不能把 JS 解析也算进去。
 extern fn QueryPerformanceCounter(out: *i64) c_int;
 extern fn QueryPerformanceFrequency(out: *i64) c_int;
+
+// ---- T24-0 取证：C 类结构写的 JS 侧那一半 ----
+//
+// 一次结构写在账上被拆成四段（ser / parse / rebuild / layout）：
+//   ser     = JS 字符串 → C 字符串的拷贝（本文件，`argStr` 那一步）
+//   parse   = gumbo 片段解析 + 建 element（适配层）
+//   rebuild = rebuild_render_tree 整树重建（适配层）
+//   layout  = 帧末那一次 `fun_doc_render`（page 层）
+// 前两段在每次写里都发生，layout 只在帧末发生一次 —— 这正是 B3-lite 要利用的差。
+pub var dom_n: u64 = 0;
+pub var dom_ser_ns: i64 = 0;
+pub var dom_max_ns: i64 = 0;
+
+pub fn resetDomStats() void {
+    dom_n = 0;
+    dom_ser_ns = 0;
+    dom_max_ns = 0;
+}
+
+/// 记一次结构写：`t0` 是进函数时的时钟，`t1` 是取出 C 字符串之后的时钟。
+fn noteStructWrite(t0: i64, t1: i64) void {
+    const d = t1 - t0;
+    dom_n += 1;
+    dom_ser_ns += d;
+    if (d > dom_max_ns) dom_max_ns = d;
+}
+
+pub fn nsNow() i64 {
+    const S = struct {
+        var freq: i64 = 0;
+    };
+    if (S.freq == 0) {
+        var f: i64 = 1;
+        _ = QueryPerformanceFrequency(&f);
+        S.freq = if (f > 0) f else 1;
+    }
+    var v: i64 = 0;
+    _ = QueryPerformanceCounter(&v);
+    return @intCast(@divTrunc(@as(i128, v) * 1_000_000_000, S.freq));
+}
+
 var g_qpc_freq: i64 = 0;
 
 fn zfNow(ctx: ?*c.JSContext, this_val: c.JSValue, argc: c_int, argv: [*c]c.JSValue) callconv(.c) c.JSValue {

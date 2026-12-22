@@ -24,6 +24,9 @@ pub const Address = address.Address;
 pub const Action = address.Action;
 pub const normalize = address.normalize;
 
+/// T24-0：结构写账清零（bridge 的 ser/n + litehtml 的 parse/rebuild/layout）
+pub const resetDomStats = page_mod.resetDomStats;
+
 pub const Frames = frames_mod.Frames;
 
 pub const max_fonts = host_mod.max_fonts;

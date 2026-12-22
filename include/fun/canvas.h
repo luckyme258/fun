@@ -334,6 +334,23 @@ int32_t fun_node_attrs_dump(void* doc, fun_node node, char* out, int32_t cap);
 // 子节点总数用已有的 fun_node_child_count（它本来就含文本段）。
 fun_node fun_node_child_at2(void* doc, fun_node node, int32_t index);
 
+// ---------------------------------------------------------------------------
+// T24-0 埋点：结构写的账（docs/T24-JS能力上限抬升-2026-12-22.md §2）
+//
+// 数字全由 litehtml 自己在 document.cpp 里累加（parse / rebuild / layout），
+// 这里只做读与清零。`dom_n` 是结构写次数，`dom_max_ns` 是单次（parse + rebuild）最长。
+//
+// 纪律：这四个数没出来之前，不许判定「哪里慢」，更不许动结构写路径 ——
+// T23-e 那种「用总数推结构」的错就是这么来的。
+// ---------------------------------------------------------------------------
+void     fun_stat_reset(void);
+uint64_t fun_stat_dom_n_get(void);
+uint64_t fun_stat_parse_ns_get(void);
+uint64_t fun_stat_rebuild_ns_get(void);
+uint64_t fun_stat_dom_max_ns_get(void);
+uint64_t fun_stat_layout_ns_get(void);
+uint64_t fun_stat_layout_n_get(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -48,6 +48,44 @@
 #include <unordered_map>
 #include <vector>
 
+// ---------------------------------------------------------------------------
+// fun 埋点（T24-0）：结构写的四段账里属于 litehtml 的两段 + 帧末那一次 layout。
+//
+// 口径（docs/T24-JS能力上限抬升-2026-12-22.md §2）：
+//   parse   = append_children_from_string 里 gumbo 片段解析 + create_node + 应用样式
+//   rebuild = rebuild_render_tree（整树重建）
+//   layout  = document::render 全程（帧末一次，不在每次写里）
+// 代价只有每次两三次 steady_clock::now()，比一次 gumbo_parse 便宜三个数量级，
+// 所以默认常开，不用宏包起来 —— 隐藏的开销开关最后一定会让"测得的值"和"跑的值"分叉。
+namespace
+{
+    inline uint64_t fun_now_ns()
+    {
+        using namespace std::chrono;
+        return static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
+    }
+} // namespace
+
+extern "C"
+{
+    uint64_t fun_stat_dom_n        = 0; // 结构写次数
+    uint64_t fun_stat_parse_ns     = 0; // 累计 gumbo 解析 + 建节点
+    uint64_t fun_stat_rebuild_ns   = 0; // 累计 rebuild_render_tree
+    uint64_t fun_stat_dom_max_ns   = 0; // 单次结构写（parse + rebuild）最长
+    uint64_t fun_stat_layout_ns    = 0; // 累计 document::render
+    uint64_t fun_stat_layout_n      = 0; // document::render 次数
+
+    void fun_stat_reset(void)
+    {
+        fun_stat_dom_n       = 0;
+        fun_stat_parse_ns    = 0;
+        fun_stat_rebuild_ns  = 0;
+        fun_stat_dom_max_ns  = 0;
+        fun_stat_layout_ns   = 0;
+        fun_stat_layout_n    = 0;
+    }
+}
+
 namespace litehtml
 {
 
@@ -812,6 +850,18 @@ namespace litehtml
 
     pixel_t document::render(pixel_t max_width, render_type rt)
     {
+        // T24-0：整次 render（含全文档布局）记账。放在函数最外层，进入/退出各一次 now()。
+        const uint64_t fun_t_render = fun_now_ns();
+        struct fun_render_scope
+        {
+            uint64_t t0;
+            ~fun_render_scope()
+            {
+                fun_stat_layout_ns += fun_now_ns() - t0;
+                ++fun_stat_layout_n;
+            }
+        } fun_render_guard{fun_t_render};
+
         if(rt != render_fixed_only)
         {
             m_render_width = max_width;
@@ -3670,6 +3720,8 @@ void document::unshare_styles()
         // This is require to prevent creating html, head, body tags around the fragment
         // Although Gumbo always creates html tag anyway. We have to ignore it in create_node.
         opts.fragment_context = GUMBO_TAG_BODY;
+        // T24-0：parse 段 = gumbo 解析 + 建 element + 挂样式；rebuild 段 = 整树重建。
+        const uint64_t fun_t_parse = fun_now_ns();
         // parse document into GumboOutput
         GumboOutput* output = gumbo_parse_with_options(&opts, str, strlen(str));
 
@@ -3681,6 +3733,7 @@ void document::unshare_styles()
 
         // Destroy GumboOutput
         gumbo_destroy_output(&kGumboDefaultOptions, output);
+        const uint64_t fun_t_parsed = fun_now_ns();
 
         if(replace_existing)
         {
@@ -3710,6 +3763,16 @@ void document::unshare_styles()
         }
         resolve_generated_quotes();
         rebuild_render_tree();
+
+        // T24-0 记账（一次结构写的 parse + rebuild）
+        const uint64_t fun_t_done = fun_now_ns();
+        fun_stat_parse_ns += fun_t_parsed - fun_t_parse;
+        fun_stat_rebuild_ns += fun_t_done - fun_t_parsed;
+        ++fun_stat_dom_n;
+        if(fun_t_done - fun_t_parse > fun_stat_dom_max_ns)
+        {
+            fun_stat_dom_max_ns = fun_t_done - fun_t_parse;
+        }
     }
 
     void document::dump(dumper& cout)

@@ -43,6 +43,10 @@ fn nowNs() i64 {
     return @intCast(@divTrunc(@as(i128, cnt) * 1_000_000_000, S.freq));
 }
 
+fn nsToMs(ns: i64) f64 {
+    return @as(f64, @floatFromInt(ns)) / 1_000_000.0;
+}
+
 /// `FUN_JS_SPLIT=1`：把 script 段拆成 rt / install / run 三段打印（T21-A）。
 fn splitOn() bool {
     const S = struct {
@@ -123,6 +127,12 @@ pub const Script = struct {
     skipped: u32 = 0,
     /// 这一页有脚本被时间闸门打断（页面通常只渲染了一半）
     timed_out: bool = false,
+    /// T24-0 取证：上一轮 `runAll` 的实测。只给仪表读，产品路径不看。
+    last_wall_ms: f64 = 0,
+    last_max_ms: f64 = 0,
+    last_scripts: u32 = 0,
+    /// 被闸门切断的次数（cutoff 计数，不只是 bool）
+    cutoffs: u32 = 0,
     /// 最后一次异常的文本（ASCII 兜底，真错因以它为准）
     err: [512]u8 = undefined,
     err_len: usize = 0,
@@ -214,7 +224,10 @@ pub const Script = struct {
         const r = evalNul(self, src, name) orelse return false;
         if (c.JS_IsException(r)) {
             self.captureError(ctx);
-            if (std.mem.indexOf(u8, self.lastError(), "interrupt") != null) self.timed_out = true;
+            if (std.mem.indexOf(u8, self.lastError(), "interrupt") != null) {
+                self.timed_out = true;
+                self.cutoffs += 1;
+            }
             c.JS_FreeValue(ctx, r);
             return false;
         }
@@ -282,6 +295,8 @@ pub const Script = struct {
         g_budget_ms = readBudgetEnv();
         g_deadline = nowMs() + g_budget_ms;
         defer g_deadline = 0;
+        const t_all0 = nowNs();
+        var max_ns: i64 = 0;
         var ran: u32 = 0;
         var from: usize = 0;
         while (true) {
@@ -308,15 +323,29 @@ pub const Script = struct {
                     continue;
                 };
                 defer if (loader.free) |f| f(loader.ctx, code);
+                const t_seg = nowNs();
                 if (self.evalAs(code, "external.js")) ran += 1;
+                max_ns = @max(max_ns, nowNs() - t_seg);
                 continue;
             }
             const trimmed = std.mem.trim(u8, body, " \t\r\n");
             if (trimmed.len == 0) continue;
+            const t_seg = nowNs();
             const ev = self.eval(trimmed);
+            max_ns = @max(max_ns, nowNs() - t_seg);
             if (dbg_dump) std.debug.print("  seg ok={} err='{s}'", .{ ev, self.lastError() });
             if (ev) ran += 1;
         }
+        // T24-0：一行出全部 JS 口径。cutoff=1 表示这一页有过被闸门切断的执行。
+        self.last_wall_ms = nsToMs(nowNs() - t_all0);
+        self.last_max_ms = nsToMs(max_ns);
+        self.last_scripts = ran;
+        std.debug.print("[js] scripts={d} wall={d:.1} cutoff={d} max={d:.1} ms\n", .{
+            ran,
+            self.last_wall_ms,
+            @intFromBool(self.timed_out),
+            self.last_max_ms,
+        });
         return ran;
     }
 };
@@ -325,6 +354,24 @@ pub const Script = struct {
 /// 必须在 `Script.init` 之前调用（prelude 在 install 里就跑了）。
 pub fn setDocUrl(url: []const u8) void {
     bridge.setUrl(url);
+}
+
+// ---- T24-0：结构写账里 JS 侧那一半（ser）的读数口 ----
+// page 层只依赖 script 模块，不直接 import bridge（bridge 很重，且它不知道自己被谁用）。
+pub fn resetDomStats() void {
+    bridge.resetDomStats();
+}
+
+pub fn domSerNs() i64 {
+    return bridge.dom_ser_ns;
+}
+
+pub fn domWriteCount() u64 {
+    return bridge.dom_n;
+}
+
+pub fn domWriteMaxNs() i64 {
+    return bridge.dom_max_ns;
 }
 
 /// 取走一条 JS 侧发起的跳转（location.href / replace / assign）。
