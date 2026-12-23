@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "id": "20261223-173317",
+  "label": "strip-default",
+  "cwd": "E:\\codes\\fun",
+  "cmd": [
+    "D:\\tools\\zig\\zig.exe",
+    "build",
+    "app",
+    "-Dfast",
+    "-Dlh-perf=true",
+    "--summary",
+    "all"
+  ],
+  "start": "2026-12-23T17:33:13+08:00",
+  "wall_s": 4.1,
+  "exit": 1,
+  "cpu": {
+    "samples": 8,
+    "interval_s": 0.5,
+    "cores": 2,
+    "avg_pct": 59.5,
+    "p50_pct": 54.5,
+    "p95_pct": 93.8,
+    "max_pct": 93.8,
+    "busy_core_s": 4.9,
+    "idle_share_pct": 40.5
+  },
+  "git": {
+    "head": "5d48c24",
+    "dirty": [
+      "build.zig",
+      "builds/INDEX.md",
+      "builds/latest.json",
+      "src/page/page.zig",
+      "third_party/litehtml/include/litehtml/document.h",
+      "third_party/litehtml/src/document.cpp",
+      "third_party/litehtml/src/element.cpp",
+      "tools/buildwatch/buildwatch.py",
+      "build.zig.dll-attempt",
+      "builds/20261223-161131_app-fast-lhperf.json",
+      "builds/20261223-162341_zigonly.json",
+      "builds/20261223-171144_dll-first.json",
+      "builds/20261223-171539_dll-revert.json",
+      "builds/20261223-172710_strip-exe2.json",
+      "builds/20261223-173143_strip-incr.json"
+    ],
+    "untracked": [
+      "build.zig.dll-attempt",
+      "builds/20261223-161131_app-fast-lhperf.json",
+      "builds/20261223-162341_zigonly.json",
+      "builds/20261223-171144_dll-first.json",
+      "builds/20261223-171539_dll-revert.json",
+      "builds/20261223-172710_strip-exe2.json",
+      "builds/20261223-173143_strip-incr.json"
+    ],
+    "kinds": {
+      "zig": 2,
+      "doc": 1,
+      "other": 16,
+      "lh-header": 1,
+      "lh-source": 2
+    }
+  },
+  "artifacts": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5133824,
+      "mtime": "2026-12-23 17:31:43"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "artifacts_before": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5133824,
+      "mtime": "2026-12-23 17:31:43"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "steps": [],
+  "summary": "",
+  "tail": [
+    "build.zig:673:41: error: no field named 'ReleaseFast' in enum 'lang.Optimize'",
+    "    const strip_default = (optimize == .ReleaseFast or optimize == .ReleaseSmall);",
+    "                                       ~^~~~~~~~~~~",
+    "D:\\tools\\zig\\lib\\std\\lang.zig:113:22: note: enum declared here",
+    "pub const Optimize = enum {",
+    "                     ^~~~",
+    "referenced by:",
+    "    runPackageScript [inlined]: D:\\tools\\zig\\lib\\std\\Build.zig:2156:50",
+    "    main: D:\\tools\\zig\\lib\\compiler\\configurer.zig:138:29",
+    "    3 reference(s) hidden; use '-freference-trace=5' to see all references",
+    "error: the following build command exited with code 1:",
+    "C:\\Windows\\system32\\config\\systemprofile\\AppData\\Local\\zig\\o\\5ee8dbcd9f3d8b4700d045b0610d218d\\maker.exe build --zig-lib=D:\\tools\\zig\\lib --zig=D:\\tools\\zig\\zig.exe --global-cache=C:\\Windows\\system32\\config\\systemprofile\\AppData\\Local\\zig --seed=0x5702224f app -Dfast -Dlh-perf=true --summary all"
+  ]
+}

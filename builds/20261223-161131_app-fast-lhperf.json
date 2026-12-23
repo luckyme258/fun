@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "id": "20261223-161131",
+  "label": "app-fast-lhperf",
+  "cwd": "E:\\codes\\fun",
+  "cmd": [
+    "D:\\tools\\zig\\zig.exe",
+    "build",
+    "app",
+    "-Dfast",
+    "-Dlh-perf=true",
+    "--summary",
+    "all"
+  ],
+  "start": "2026-12-23T16:11:30+08:00",
+  "wall_s": 0.4,
+  "exit": 0,
+  "cpu": {
+    "samples": 0
+  },
+  "git": {
+    "head": "5d48c24",
+    "dirty": [
+      "src/page/page.zig",
+      "third_party/litehtml/include/litehtml/document.h",
+      "third_party/litehtml/src/document.cpp",
+      "third_party/litehtml/src/element.cpp"
+    ],
+    "untracked": [],
+    "kinds": {
+      "zig": 1,
+      "lh-header": 1,
+      "lh-source": 2
+    }
+  },
+  "artifacts": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5790720,
+      "mtime": "2026-12-23 15:42:03"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "artifacts_before": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5790720,
+      "mtime": "2026-12-23 15:42:03"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "steps": [
+    {
+      "name": "compile lib litehtml fast x86_64-windows-gnu cached",
+      "s": 0.11
+    },
+    {
+      "name": "compile obj litehtml_adapter fast x86_64-windows-gnu cached",
+      "s": 0.08
+    },
+    {
+      "name": "compile exe fun fast x86_64-windows-gnu cached",
+      "s": 0.06
+    },
+    {
+      "name": "compile lib quickjs-ng fast x86_64-windows-gnu cached",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c cached",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c cached",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c cached",
+      "s": 0.02
+    }
+  ],
+  "summary": "Build Summary: 12/12 steps succeeded",
+  "tail": [
+    "Build Summary: 12/12 steps succeeded",
+    "app success",
+    "+- install fun cached",
+    "   +- compile exe fun fast x86_64-windows-gnu cached 64ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile obj litehtml_adapter fast x86_64-windows-gnu cached 82ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu cached 23ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib litehtml fast x86_64-windows-gnu cached 106ms MaxRSS:16M",
+    "      +- compile obj litehtml_adapter fast x86_64-windows-gnu (reused)",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
+    "      +- compile lib litehtml fast x86_64-windows-gnu (reused)",
+    "      +- translate-c cached 23ms MaxRSS:16M",
+    "      +- translate-c cached 18ms MaxRSS:16M",
+    "      +- translate-c cached 24ms MaxRSS:16M",
+    ""
+  ]
+}

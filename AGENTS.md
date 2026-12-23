@@ -794,11 +794,14 @@ D3D 的 RT 只当刻录机 —— 刻完立刻读回，**任何代码都不许�
 
 **当前 shell 下 `zig build app -Dfast` 的三档实测代价**（A4-5300 双核，别的机器要重新量）：
 
-| 改了什么 | 代价 | 触发原因 |
-|---|---|---|
-| 只改 Zig（`main.zig` / `text.zig` 等） | **约 110 s** | 重编 38 个 `.zig`（0.96 MB） |
-| 改 `element.cpp` 这类单个 `.cpp` | 约 170 s | 重编 1 个 `.cpp` + 重打 `litehtml.lib` + 重链 exe |
-| **改 `document.h` 这类公共头** | **300 s 以上** | **77 个 `.cpp` 全部重编** |
+| 改了什么 | 代价 | strip 后 | 触发原因 |
+|---|---|---|---|
+| 只改 Zig（`main.zig` / `text.zig` 等） | **81.9 s** | **37.9 s** | 重编 38 个 `.zig`（0.98 MB）+ 重链 |
+| 改 `element.cpp` 这类单个 `.cpp` | 约 170 s | 约 120 s（未实测） | 重编 1 个 `.cpp` + 重打 `litehtml.lib` + 重链 exe |
+| **改 `document.h` 这类公共头** | **300 s 以上** | — | **77 个 `.cpp` 全部重编** |
+
+数字来源：`builds/INDEX.md`（`tools/buildwatch` 每次编译自动落档，见 §9.31）。
+以前这里写的 110 s 是估的，实测 **81.9 s**；strip 之后 **37.9 s**。
 
 **永远不动的**：`third_party/litehtml/src/*.cpp`（77 个 / 2.33 MB）、`gumbo/src/*.c`（12 个 / 0.92 MB）、
 `third_party/stb`（2 个 / 0.28 MB），加上 `include/litehtml/*.h`（92 个 / 0.47 MB）—— 都是锁定版本，不该改。
@@ -821,17 +824,77 @@ D3D 的 RT 只当刻录机 —— 刻完立刻读回，**任何代码都不许�
 （`FUN_PHASE=1` 已经在 `page.zig` 里调 `fun_dbg_perf_start/print`）。
 想看明细设环境变量，不许为了看一次数字重编全库。
 
+**A3　ReleaseFast 构建必须 strip，别让 pdb 拖死链接。**
+2026-12-23 实测（buildwatch 记录）：改一行 Zig，`compile exe fun` 这一步要 56~82 s，
+但 **CPU 只用 53.5%**，折合核秒只有墙钟的一半 —— 说明瓶颈是 I/O 不是算力。
+真凶是 `fun.pdb`：**exe 只有 5.52 MB，调试数据库 32.2 MB**，改一行注释链接器就要重写这 32 MB。
+`build.zig` 现在按优化档自动决定：`.fast` / `.small` 默认 `strip = true`，`.debug` 保持不 strip。
+实测效果：**81.9 s → 37.9 s，核秒 163.9 → 40.8，快 2.16 倍**，`fun.exe` 5.52 MB → 4.90 MB。
+需要断点调试时用不带 `-Dfast` 的 Debug 档，或用 `-Dstrip-exe=false` 显式关掉。
+**注意 Zig 0.17 的 `Optimize` 枚举成员是 `.debug` / `.safe` / `.fast` / `.small`**，
+写 `.ReleaseFast` 会报 `no field named 'ReleaseFast'`（那是弃用别名，只能全限定访问）。
+
 #### B. 结构上的拆分方向（按收益排序）
 
-1. **litehtml 编成 `fun_lh.dll`**，Zig 侧只链导入库。改 C++ 只编 DLL，**Zig 侧不重编**；
-   改 Zig 只编 Zig。这是唯一能根治「改一行 C++、Zig 等三分钟」的办法。
+1. **~~litehtml 编成 `fun_lh.dll`~~ —— 已实测否决，别再走这条路。**
+   2026-12-23 真做了一次，两条硬数据：
+   - **打包 DLL 要 10 分钟**（`compile lib fun_lh ... success 10m`）。静态库转动态库后，
+     链接器要重建导出表、写 DLL，77 个 `.cpp` 的 obj 全过一遍，**比编静态库还慢**；
+     而且这个代价会在每次改 litehtml 时重演，而现状改一个 `.cpp` 只要 170 s。
+   - **`atexit` 符号冲突**：Zig 在 Windows 上生成 shared library 默认开 `-fdll-export-fns`，
+     把 mingw CRT 的 `atexit` 也标记成 DLL 导出，跟 exe 自己的 `crt2.obj` 撞车
+     （`lld-link: duplicate symbol: atexit`）。要避开就得关掉这个开关，再用 `.def` 或
+     `export_symbol_names` 把 litehtml 几千个 C++ 符号逐个列白名单 —— 而那些探针
+     （`probe7c` / `probeSite` / `probe_net`）直接用 litehtml 的 C++ 类，绕不开。
+   - **更关键的是它救不了最高频的场景**：改 Zig 时 DLL 不用重打，但 exe 还是要链
+     import lib、还是要解析 litehtml 的符号表，省不了多少。**真正的瓶颈是 pdb，不是链接输入**
+     （见 A3）。用 10 分钟换几十秒，方向就是错的。
+   - 尝试的产物留在 `build.zig.dll-attempt`，要看可以翻，**不要再基于它继续改**。
 2. **改 `text.zig` / `page.zig` 这类热点时，先只编 `bench` / 对应 `probe_*` 验证**
    （`zig build bench`、`zig build t2` 等），不编 `fun.exe` —— 探针只链必要模块。
 3. **Release 才合并 + LTO**（`-Drelease` 全静态一气编），Debug 一律走上面拆开的路径。
    **不许把「合并更好」的理由搬到 Debug 上**，那是拿迭代速度换不存在的收益。
+4. **下一步可试但未验证**：把 77 个 obj 预链接成 1 个（`-r` 部分链接），减少 lld 的输入文件数；
+   或把 `.zig-cache` 里堆积的多份 `litehtml.lib`（33 份 / 3.1 GB）清掉。先量再动。
 
 #### C. 一条配套的操作纪律
 
 编译前先看 CPU：`Get-Counter '\Processor(_Total)\% Processor Time'` 连采 3 次，
 **任一次 > 60% 就不许起编译**（用户后台常有自己的任务，双核机器上抢起来两边都慢，
 而且测出来的编译时长全是脏数）。等它降下来再上。
+
+### 9.31　编译耗时与 CPU 的存档框架（2026-12-23，用户要求）
+
+**问题**：同一份代码，改 Zig 是 81.9 s，改 litehtml 公共头是 300 s 以上，差 4 倍。以前想知道这个差别就得专门再测一遍，而测量本身就是几分钟 —— 于是谁都不测，全靠估。
+
+**做法**：把测量变成编译的副产品。	ools/buildwatch/buildwatch.py 包住 zig build，每次编译自动落一份 JSON 到 uilds/，并往 uilds/INDEX.md 追加一行汇总。
+
+    python tools\buildwatch\buildwatch.py app -Dfast
+    python tools\buildwatch\buildwatch.py check
+    python tools\buildwatch\buildwatch.py --label release --release
+
+包装器的退出码等于被包装命令的退出码，\ 照旧可判。
+
+**每次记录什么**：
+
+| 字段 | 含义 | 为什么有用 |
+|---|---|---|
+| wall_s | 墙钟秒 | 你实际要等多久 |
+| cpu.avg_pct / p95 / max | 整机占用 | 区分「代码重」和「机器被抢」 |
+| cpu.busy_core_s | 折合核秒 = 平均占用 x 核数 x 秒 | 跨机器可比；双核机上接近 2 x wall_s 就是被这次编译吃满了 |
+| **git.kinds** | 按改动类型归类：lh-header / lh-source / zig / cpp / doc / other | **核心价值**：没有它 wall_s=300 是个孤立数字，有了它才知道这次是应得的慢，还是缓存坏了 |
+| steps | zig --summary all 的单步耗时 | 定位到具体 step |
+| 	ail | 输出最后 40 行 | 失败时不用重跑就知道错在哪 |
+
+**怎么用它做决策**：
+
+1. **估算等待时间**：编译前看 git status 改了什么，翻 INDEX.md 同类改动的墙钟。
+2. **验证 A1 值不值**：lh-header 那几行如果都是 300 s+，那「不许碰公共头」就有据可依。
+3. **识别机器被抢**：同样改 Zig，一次 81.9 s（CPU 100%）、一次 240 s（CPU 100% 且核秒翻倍），说明慢在负载不在代码，这时候优化代码是白费劲。
+4. **判断优化有没有效**：改之前跑一次、改之后跑一次，两次的 wall_s 直接对得上。
+
+**已知限制**（详见 	ools/buildwatch/README.md）：
+
+- 固定开销约 2~3 秒（Python 启动 + 采样线程 + 一次 git status），别拿它测 10 秒以内的命令。
+- CPU 是**整机口径**，不是这个进程的 —— 它回答「编的时候机器有多忙」。
+- zig 把「编 Zig + 生成机器码 + 链接」全包在 compile exe fun 一个 step 里，所以 steps 层面看不到 link 占比；要拆开得用 --verbose-link 或 -ftime-report（后者要 --listen）。

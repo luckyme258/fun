@@ -1,0 +1,141 @@
+{
+  "schema": 1,
+  "id": "20261223-173505",
+  "label": "strip-default2",
+  "cwd": "E:\\codes\\fun",
+  "cmd": [
+    "D:\\tools\\zig\\zig.exe",
+    "build",
+    "app",
+    "-Dfast",
+    "-Dlh-perf=true",
+    "--summary",
+    "all"
+  ],
+  "start": "2026-12-23T17:34:14+08:00",
+  "wall_s": 51.5,
+  "exit": 0,
+  "cpu": {
+    "samples": 101,
+    "interval_s": 0.5,
+    "cores": 2,
+    "avg_pct": 54.2,
+    "p50_pct": 50.0,
+    "p95_pct": 76.1,
+    "max_pct": 97.1,
+    "busy_core_s": 55.8,
+    "idle_share_pct": 45.8
+  },
+  "git": {
+    "head": "5d48c24",
+    "dirty": [
+      "build.zig",
+      "builds/INDEX.md",
+      "builds/latest.json",
+      "src/page/page.zig",
+      "third_party/litehtml/include/litehtml/document.h",
+      "third_party/litehtml/src/document.cpp",
+      "third_party/litehtml/src/element.cpp",
+      "tools/buildwatch/buildwatch.py",
+      "build.zig.dll-attempt",
+      "builds/20261223-161131_app-fast-lhperf.json",
+      "builds/20261223-162341_zigonly.json",
+      "builds/20261223-171144_dll-first.json",
+      "builds/20261223-171539_dll-revert.json",
+      "builds/20261223-172710_strip-exe2.json",
+      "builds/20261223-173143_strip-incr.json",
+      "builds/20261223-173317_strip-default.json"
+    ],
+    "untracked": [
+      "build.zig.dll-attempt",
+      "builds/20261223-161131_app-fast-lhperf.json",
+      "builds/20261223-162341_zigonly.json",
+      "builds/20261223-171144_dll-first.json",
+      "builds/20261223-171539_dll-revert.json",
+      "builds/20261223-172710_strip-exe2.json",
+      "builds/20261223-173143_strip-incr.json",
+      "builds/20261223-173317_strip-default.json"
+    ],
+    "kinds": {
+      "zig": 2,
+      "doc": 1,
+      "other": 18,
+      "lh-header": 1,
+      "lh-source": 2
+    }
+  },
+  "artifacts": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5133824,
+      "mtime": "2026-12-23 17:35:05"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "artifacts_before": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5133824,
+      "mtime": "2026-12-23 17:31:43"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "steps": [
+    {
+      "name": "compile exe fun fast x86_64-windows-gnu success",
+      "s": 37.0
+    },
+    {
+      "name": "compile obj litehtml_adapter fast x86_64-windows-gnu",
+      "s": 0.08
+    },
+    {
+      "name": "compile lib litehtml fast x86_64-windows-gnu",
+      "s": 0.07
+    },
+    {
+      "name": "compile lib quickjs-ng fast x86_64-windows-gnu",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    }
+  ],
+  "summary": "Build Summary: 12/12 steps succeeded",
+  "tail": [
+    "Build Summary: 12/12 steps succeeded",
+    "app success",
+    "+- install fun success",
+    "   +- compile exe fun fast x86_64-windows-gnu success 37s MaxRSS:191M",
+    "      +- WriteFile cached",
+    "      +- compile obj litehtml_adapter fast x86_64-windows-gnu cached 79ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu cached 23ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib litehtml fast x86_64-windows-gnu cached 75ms MaxRSS:16M",
+    "      +- compile obj litehtml_adapter fast x86_64-windows-gnu (reused)",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
+    "      +- compile lib litehtml fast x86_64-windows-gnu (reused)",
+    "      +- translate-c cached 22ms MaxRSS:16M",
+    "      +- translate-c cached 23ms MaxRSS:16M",
+    "      +- translate-c cached 24ms MaxRSS:16M",
+    ""
+  ]
+}

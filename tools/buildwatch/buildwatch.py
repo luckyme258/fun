@@ -211,6 +211,8 @@ def parse_steps(text: str) -> list[dict]:
         if not m:
             continue
         name, val, unit = m.group(1).strip(), float(m.group(2)), m.group(3).lower()
+        # zig 会在命中的 step 名后面挂 " cached"，这是状态不是名字，剥掉才能按名字聚合。
+        name = re.sub(r"\s+cached$", "", name)
         sec = val / 1000.0 if unit == "ms" else val
         key = (name, sec)
         if key in seen:
