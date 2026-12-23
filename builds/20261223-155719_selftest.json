@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "id": "20261223-155719",
+  "label": "selftest",
+  "cwd": "E:\\codes\\fun",
+  "cmd": [
+    "D:\\Git\\cmd\\git.exe",
+    "rev-parse",
+    "--short",
+    "HEAD"
+  ],
+  "start": "2026-12-23T15:57:16+08:00",
+  "wall_s": 3.1,
+  "exit": 0,
+  "cpu": {
+    "samples": 7,
+    "interval_s": 0.1,
+    "cores": 2,
+    "avg_pct": 100.0,
+    "p50_pct": 100.0,
+    "p95_pct": 100.0,
+    "max_pct": 100.0,
+    "busy_core_s": 6.2,
+    "idle_share_pct": 0.0
+  },
+  "git": {
+    "head": "695dcd2",
+    "dirty": [
+      "AGENTS.md",
+      "src/page/page.zig",
+      "third_party/litehtml/include/litehtml/document.h",
+      "third_party/litehtml/src/document.cpp",
+      "third_party/litehtml/src/element.cpp",
+      "tools/buildwatch/"
+    ],
+    "untracked": [
+      "tools/buildwatch/"
+    ],
+    "kinds": {
+      "doc": 1,
+      "zig": 1,
+      "lh-header": 1,
+      "lh-source": 2,
+      "other": 2
+    }
+  },
+  "artifacts": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5790720,
+      "mtime": "2026-12-23 15:42:03"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "artifacts_before": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5790720,
+      "mtime": "2026-12-23 15:42:03"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "steps": [],
+  "summary": "",
+  "tail": [
+    "695dcd2"
+  ]
+}
