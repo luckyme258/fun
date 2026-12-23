@@ -54,6 +54,7 @@ extern "winhttp" fn WinHttpQueryHeaders(
     index: *u32,
 ) callconv(.winapi) i32;
 extern "winhttp" fn WinHttpReadData(req: ?*anyopaque, buf: *anyopaque, to_read: u32, read: *u32) callconv(.winapi) i32;
+extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
 extern "winhttp" fn WinHttpCloseHandle(h: ?*anyopaque) callconv(.winapi) i32;
 extern "winhttp" fn WinHttpSetTimeouts(session: ?*anyopaque, resolve: i32, connect: i32, send: i32, receive: i32) callconv(.winapi) i32;
 extern "kernel32" fn GetLastError() callconv(.winapi) u32;
@@ -69,6 +70,11 @@ pub var last_error: u32 = 0;
 
 pub const Options = struct {
     timeout_ms: u32 = 10_000,
+    /// 整次抓取（含 DNS/握手/全程收流）的**总**预算。
+    /// WinHttpSetTimeouts 的 receive 只是「单次 WinHttpReadData 阻塞上限」，
+    /// 对方一点点滴流时每个 recv 都在限内返回，总时长没有边界 —— 2026-12-23 实测
+    /// 一个站抓了 16,812 ms（首屏一次导航就卡 16.8 秒）。这里按墙钟兜底。
+    total_ms: u32 = 12_000,
     max_bytes: usize = 8 << 20,
     user_agent: []const u8 = "fun/0.1",
 };
@@ -270,6 +276,7 @@ pub fn fetchOnSession(alloc: std.mem.Allocator, session_in: ?*anyopaque, url: []
     var list: std.ArrayList(u8) = .empty;
     errdefer list.deinit(alloc);
     var chunk: [64 * 1024]u8 = undefined;
+    const t_start: u64 = GetTickCount64();
     while (true) {
         var got: u32 = 0;
         if (WinHttpReadData(req, &chunk, chunk.len, &got) == 0) {
@@ -277,6 +284,10 @@ pub fn fetchOnSession(alloc: std.mem.Allocator, session_in: ?*anyopaque, url: []
             return error.HttpReadFailed;
         }
         if (got == 0) break;
+        // 墙钟总预算：滴流式对端（或经代理的坏链路）不能靠 per-recv 上限关住
+        if (opts.total_ms > 0 and GetTickCount64() - t_start > opts.total_ms) {
+            return error.HttpTimeout;
+        }
         if (list.items.len + got > opts.max_bytes) return error.BodyTooLarge;
         try list.appendSlice(alloc, chunk[0..got]);
     }
