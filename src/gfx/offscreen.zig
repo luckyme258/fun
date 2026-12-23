@@ -833,8 +833,18 @@ pub const Renderer = struct {
         const row_bytes: usize = @as(usize, rw) * 4;
         if (dst.len < dst_stride * (@as(usize, rh) - 1) + row_bytes) return error.BufferTooSmall;
 
+        // 只把变化矩形拷到 staging 的 (0,0)，别再整屏 CopyResource：
+        // 整屏搬 2.8 MB 会让紧接着的 Map 白等 48~78 ms（memcpy 只占 0.18 ms）。
+        var box: dx.Box = .{
+            .left = @intCast(x0),
+            .top = @intCast(y0),
+            .front = 0,
+            .right = @intCast(x1),
+            .bottom = @intCast(y1),
+            .back = 1,
+        };
         const t0 = nowNs();
-        self.ctx.vtbl.CopyResource(self.ctx, @ptrCast(self.staging), @ptrCast(self.rt));
+        self.ctx.vtbl.CopySubresourceRegion(self.ctx, @ptrCast(self.staging), 0, 0, 0, 0, @ptrCast(self.rt), 0, &box);
         const t1 = nowNs();
         var mapped: dx.MappedSubresource = undefined;
         const hr = self.ctx.vtbl.Map(self.ctx, @ptrCast(self.staging), 0, dx.D3D11_MAP_READ, 0, &mapped);
@@ -844,10 +854,10 @@ pub const Renderer = struct {
 
         const src: [*]const u8 = @ptrCast(mapped.data.?);
         const pitch: usize = @as(usize, mapped.row_pitch);
-        const sx: usize = @as(usize, @intCast(x0)) * 4;
+        // staging 里这块已经从 (0,0) 起，读取不再加 y0/sx 偏移
         var yy: usize = 0;
         while (yy < rh) : (yy += 1) {
-            const sp = src + (@as(usize, @intCast(y0)) + yy) * pitch + sx;
+            const sp = src + yy * pitch;
             @memcpy(dst[yy * dst_stride ..][0..row_bytes], sp[0..row_bytes]);
         }
         const t3 = nowNs();
@@ -872,8 +882,17 @@ pub const Renderer = struct {
         const rw: u32 = @intCast(x1 - x0);
         const rh: u32 = @intCast(y1 - y0);
 
+        // 同上：只拷变化矩形，不整屏搬
+        var box: dx.Box = .{
+            .left = @intCast(x0),
+            .top = @intCast(y0),
+            .front = 0,
+            .right = @intCast(x1),
+            .bottom = @intCast(y1),
+            .back = 1,
+        };
         const t0 = nowNs();
-        self.ctx.vtbl.CopyResource(self.ctx, @ptrCast(self.staging), @ptrCast(self.rt));
+        self.ctx.vtbl.CopySubresourceRegion(self.ctx, @ptrCast(self.staging), 0, 0, 0, 0, @ptrCast(self.rt), 0, &box);
         const t1 = nowNs();
 
         var mapped: dx.MappedSubresource = undefined;
@@ -886,11 +905,10 @@ pub const Renderer = struct {
         const out = try alloc.alloc(u8, row_bytes * @as(usize, rh));
         const src: [*]const u8 = @ptrCast(mapped.data.?);
         const pitch: usize = @as(usize, mapped.row_pitch);
-        const sx: usize = @as(usize, @intCast(x0)) * 4;
         var yy: usize = 0;
         while (yy < rh) : (yy += 1) {
-            const s = src + (@as(usize, @intCast(y0)) + yy) * pitch + sx;
-            @memcpy(out[yy * row_bytes ..][0..row_bytes], s[0..row_bytes]);
+            const sp = src + yy * pitch;
+            @memcpy(out[yy * row_bytes ..][0..row_bytes], sp[0..row_bytes]);
         }
         const t3 = nowNs();
         if (trace_rb) {

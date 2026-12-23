@@ -151,6 +151,18 @@ pub const BlendDesc = extern struct {
     rt: [8]RenderTargetBlendDesc,
 };
 
+/// D3D11_BOX：CopySubresourceRegion 的源区域（纹理坐标，非客户区坐标）。
+/// 用它只搬变化矩形，避免为了 160 KB 的局部上屏去 CopyResource 整屏 2.8 MB
+/// —— 后者会让随后的 Map 多等几十毫秒（实测 48~78 ms，见 [rb] rect 行）。
+pub const Box = extern struct {
+    left: u32,
+    top: u32,
+    front: u32,
+    right: u32,
+    bottom: u32,
+    back: u32,
+};
+
 /// 裁剪矩形。注意 D3D11_RECT 的 LONG 在 Windows 上是 32 位，所以是 i32 不是 c_long。
 pub const Rect = extern struct {
     left: i32,
@@ -336,7 +348,7 @@ pub const Context = extern struct {
         RSSetState: *const fn (*Context, ?*RasterizerState) callconv(.winapi) void, // 43
         RSSetViewports: *const fn (*Context, u32, *const Viewport) callconv(.winapi) void, // 44
         RSSetScissorRects: *const fn (*Context, u32, *const Rect) callconv(.winapi) void, // 45
-        CopySubresourceRegion: *const anyopaque,
+        CopySubresourceRegion: *const fn (*Context, *anyopaque, u32, u32, u32, u32, *anyopaque, u32, ?*const Box) callconv(.winapi) void, // 46
         CopyResource: *const fn (*Context, *anyopaque, *anyopaque) callconv(.winapi) void, // 47
         UpdateSubresource: *const fn (*Context, *anyopaque, u32, ?*const anyopaque, ?*const anyopaque, u32, u32) callconv(.winapi) void, // 48
         CopyStructureCount: *const anyopaque,
