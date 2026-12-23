@@ -14,3 +14,5 @@
 | 12-23 17:33:13 | strip-default | 4.1 | 59.5% | 93.8% | 4.9 | 1 | doc×1 lh-header×1 lh-source×2 other×16 zig×2 | 5,133,824B |
 | 12-23 17:34:14 | strip-default2 | 51.5 | 54.2% | 97.1% | 55.8 | 0 | doc×1 lh-header×1 lh-source×2 other×18 zig×2 | 5,133,824B |
 | 12-23 17:38:44 | check-tables | 9.1 | 43.6% | 60.0% | 7.9 | 0 | lh-header×1 lh-source×2 zig×1 | 5,133,824B |
+| 12-23 18:54:57 | debug-css2mb | 21.9 | 46.1% | 100.0% | 20.1 | 1 | other×1 zig×4 | 5,783,040B |
+| 12-23 18:55:32 | debug-css2mb-install | 1.2 | 69.4% | 100.0% | 1.7 | 0 | doc×1 other×4 zig×4 | 26,237,440B |

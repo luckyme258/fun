@@ -317,7 +317,7 @@ pub const Host = struct {
         // ① 样式表在首屏关键路径上：同步抓完再建文档，解析期就只剩 memcpy
         if (sheets.items.len > 0) {
             const st = net.prefetch.warm(&self.pf_cache, sheets.items, caps.max_sheet_bytes, caps.timeout_ms, net.prefetch.max_workers);
-            std.debug.print("[pf] css urls={d} threads={d} ok={d} fail={d} {d} ms err={d}\n", .{ st.urls, st.threads, st.ok, st.fail, st.ms, st.first_err });
+            std.debug.print("[pf] css urls={d} threads={d} ok={d} fail={d} {d} ms err={d}:{s}\n", .{ st.urls, st.threads, st.ok, st.fail, st.ms, st.first_err, st.first_err_name });
         }
 
         // ② 脚本与图片不在首屏关键路径上：丢后台，**不许挡首屏**

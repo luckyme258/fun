@@ -1,49 +1,55 @@
 {
   "schema": 1,
-  "id": "20261223-173853",
-  "label": "check-tables",
+  "id": "20261223-185534",
+  "label": "debug-css2mb-install",
   "cwd": "E:\\codes\\fun",
   "cmd": [
     "D:\\tools\\zig\\zig.exe",
     "build",
-    "check",
+    "app",
     "--summary",
     "all"
   ],
-  "start": "2026-12-23T17:38:44+08:00",
-  "wall_s": 9.1,
+  "start": "2026-12-23T18:55:32+08:00",
+  "wall_s": 1.2,
   "exit": 0,
   "cpu": {
-    "samples": 9,
-    "interval_s": 1.0,
+    "samples": 4,
+    "interval_s": 0.25,
     "cores": 2,
-    "avg_pct": 43.6,
-    "p50_pct": 54.7,
-    "p95_pct": 60.0,
-    "max_pct": 60.0,
-    "busy_core_s": 7.9,
-    "idle_share_pct": 56.4
+    "avg_pct": 69.4,
+    "p50_pct": 77.8,
+    "p95_pct": 100.0,
+    "max_pct": 100.0,
+    "busy_core_s": 1.7,
+    "idle_share_pct": 30.6
   },
   "git": {
-    "head": "dd90efa",
+    "head": "bfc1297",
     "dirty": [
-      "src/page/page.zig",
-      "third_party/litehtml/include/litehtml/document.h",
-      "third_party/litehtml/src/document.cpp",
-      "third_party/litehtml/src/element.cpp"
+      "builds/INDEX.md",
+      "builds/latest.json",
+      "src/net/css.zig",
+      "src/net/prefetch.zig",
+      "src/page/host.zig",
+      "test/probe_css.zig",
+      "\"\\347\\274\\226\\350\\257\\221\\345\\212\\240\\351\\200\\237\\346\\241\\206\\346\\236\\266/builds-e0/watch.log.err\"",
+      "builds/20261223-185519_debug-css2mb.json"
     ],
-    "untracked": [],
+    "untracked": [
+      "builds/20261223-185519_debug-css2mb.json"
+    ],
     "kinds": {
-      "zig": 1,
-      "lh-header": 1,
-      "lh-source": 2
+      "doc": 1,
+      "other": 4,
+      "zig": 4
     }
   },
   "artifacts": [
     {
       "path": "zig-out/bin/fun.exe",
-      "bytes": 5133824,
-      "mtime": "2026-12-23 17:35:05"
+      "bytes": 26237440,
+      "mtime": "2026-12-23 18:55:14"
     },
     {
       "path": "zig-out/bin/smoke_adapter.exe",
@@ -54,8 +60,8 @@
   "artifacts_before": [
     {
       "path": "zig-out/bin/fun.exe",
-      "bytes": 5133824,
-      "mtime": "2026-12-23 17:35:05"
+      "bytes": 5783040,
+      "mtime": "2026-12-23 18:37:30"
     },
     {
       "path": "zig-out/bin/smoke_adapter.exe",
@@ -65,107 +71,48 @@
   ],
   "steps": [
     {
-      "name": "run exe probe_t6_damage success",
-      "s": 2.0
-    },
-    {
-      "name": "run exe probe_css success",
-      "s": 1.0
-    },
-    {
-      "name": "run exe probe_images success",
-      "s": 0.92
-    },
-    {
-      "name": "run exe probe_t7d_mutate success",
-      "s": 0.91
-    },
-    {
-      "name": "run exe probe_t26a_module success",
-      "s": 0.55
-    },
-    {
-      "name": "run exe probe_t2_text success",
-      "s": 0.42
-    },
-    {
-      "name": "run exe probe_frames success",
-      "s": 0.35
-    },
-    {
-      "name": "run exe probe_t7e_rect success",
-      "s": 0.33
-    },
-    {
-      "name": "run exe probe_t7e_script success",
-      "s": 0.31
-    },
-    {
-      "name": "run exe probe_t7e_iframe success",
-      "s": 0.28
-    },
-    {
-      "name": "run exe smoke_adapter success",
-      "s": 0.25
-    },
-    {
-      "name": "run exe probe_t5_image success",
-      "s": 0.14
-    },
-    {
-      "name": "run exe smoke_d3d11 success",
-      "s": 0.13
-    },
-    {
-      "name": "run exe probe_t4_drawlist success",
+      "name": "compile obj litehtml_adapter debug x86_64-windows-gnu",
       "s": 0.1
     },
     {
-      "name": "compile exe probe_t7e_iframe debug x86_64-windows-gnu",
+      "name": "compile lib litehtml debug x86_64-windows-gnu",
+      "s": 0.1
+    },
+    {
+      "name": "translate-c",
       "s": 0.08
+    },
+    {
+      "name": "compile exe fun debug x86_64-windows-gnu",
+      "s": 0.07
+    },
+    {
+      "name": "compile lib quickjs-ng fast x86_64-windows-gnu",
+      "s": 0.03
+    },
+    {
+      "name": "translate-c",
+      "s": 0.03
     }
   ],
-  "summary": "Build Summary: 56/56 steps succeeded",
+  "summary": "Build Summary: 12/12 steps succeeded",
   "tail": [
-    "|  |  +- WriteFile (reused)",
-    "|  |  +- compile lib litehtml debug x86_64-windows-gnu (reused)",
-    "|  |  +- WriteFile (reused)",
-    "|  |  +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
-    "|  |  +- compile obj litehtml_adapter debug x86_64-windows-gnu (reused)",
-    "|  |  +- compile lib litehtml debug x86_64-windows-gnu (reused)",
-    "|  |  +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
-    "|  |  +- translate-c (reused)",
-    "|  |  +- translate-c (reused)",
-    "|  +- install probe_t7e_script cached",
-    "|     +- compile exe probe_t7e_script debug x86_64-windows-gnu (+11 more reused dependencies)",
-    "+- run exe probe_t26a_module success 553ms",
-    "|  +- compile exe probe_t26a_module debug x86_64-windows-gnu cached 83ms MaxRSS:16M",
-    "|  |  +- WriteFile (reused)",
-    "|  |  +- compile obj litehtml_adapter debug x86_64-windows-gnu (reused)",
-    "|  |  +- WriteFile (reused)",
-    "|  |  +- compile lib litehtml debug x86_64-windows-gnu (reused)",
-    "|  |  +- WriteFile (reused)",
-    "|  |  +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
-    "|  |  +- compile obj litehtml_adapter debug x86_64-windows-gnu (reused)",
-    "|  |  +- compile lib litehtml debug x86_64-windows-gnu (reused)",
-    "|  |  +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
-    "|  |  +- translate-c (reused)",
-    "|  |  +- translate-c (reused)",
-    "|  +- install probe_t26a_module cached",
-    "|     +- compile exe probe_t26a_module debug x86_64-windows-gnu (+11 more reused dependencies)",
-    "+- run exe probe_t7e_iframe success 276ms",
-    "   +- compile exe probe_t7e_iframe debug x86_64-windows-gnu cached 82ms MaxRSS:16M",
-    "      +- WriteFile (reused)",
+    "Build Summary: 12/12 steps succeeded",
+    "app success",
+    "+- install fun success",
+    "   +- compile exe fun debug x86_64-windows-gnu cached 70ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile obj litehtml_adapter debug x86_64-windows-gnu cached 104ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu cached 25ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib litehtml debug x86_64-windows-gnu cached 100ms MaxRSS:16M",
     "      +- compile obj litehtml_adapter debug x86_64-windows-gnu (reused)",
-    "      +- WriteFile (reused)",
-    "      +- compile lib litehtml debug x86_64-windows-gnu (reused)",
-    "      +- WriteFile (reused)",
     "      +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
-    "      +- compile obj litehtml_adapter debug x86_64-windows-gnu (reused)",
     "      +- compile lib litehtml debug x86_64-windows-gnu (reused)",
-    "      +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
-    "      +- translate-c (reused)",
-    "      +- translate-c (reused)",
+    "      +- translate-c cached 83ms MaxRSS:16M",
+    "      +- translate-c cached 32ms MaxRSS:16M",
+    "      +- translate-c cached 32ms MaxRSS:16M",
     ""
   ]
 }

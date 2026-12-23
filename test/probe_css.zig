@@ -220,8 +220,9 @@ pub fn main() !void {
         // 原来这里断言的是「第 9 张起被张数闸挡下」，现在 10 张必须全收。
         ok("10 张外链表全收（张数闸不再按 8 张截断）", got.sheets == 10 and got.skipped == 0, s);
 
-        // 单张超限：一张 600 KB 的表
-        const big_css = try alloc.alloc(u8, 600 * 1024);
+        // 单张超限。2026-12-23：单表闸 480 KB → 2 MB（news.qq 的 static.css 780 KB 被砍
+        // 导致整页裸奔），所以这里跟着挪到 3 MB 才越线，断言的行为不变。
+        const big_css = try alloc.alloc(u8, 3 * 1024 * 1024);
         defer alloc.free(big_css);
         @memset(big_css, 'a');
         srv = .{ .entries = &.{.{ .url = "https://a.test/sub/big.css", .css = big_css }} };
@@ -231,7 +232,7 @@ pub fn main() !void {
         const got2 = try openPage(&host, doc_url, html_one, before2);
         var b2: [160]u8 = undefined;
         const s2 = std.fmt.bufPrint(&b2, "抓 {d} 张，last_skip={s}", .{ got2.sheets, got2.last_skip.label() }) catch "?";
-        ok("600 KB 的单张被单表闸挡下", got2.sheets == 0 and got2.last_skip == .sheet_too_big, s2);
+        ok("3 MB 的单张被单表闸挡下", got2.sheets == 0 and got2.last_skip == .sheet_too_big, s2);
 
         // 总预算：把 budget_ms 设 0，一张都不许抓
         host.css_budget.caps.budget_ms = 0;

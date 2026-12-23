@@ -15,3 +15,37 @@ app success
       +- translate-c cached 27ms MaxRSS:16M
       +- translate-c cached 31ms MaxRSS:16M
 
+Build Summary: 12/12 steps succeeded
+app success
++- install fun success
+   +- compile exe fun fast x86_64-windows-gnu success 1m MaxRSS:395M
+      +- WriteFile cached
+      +- compile obj litehtml_adapter fast x86_64-windows-gnu cached 111ms MaxRSS:16M
+      +- WriteFile cached
+      +- compile lib quickjs-ng fast x86_64-windows-gnu cached 29ms MaxRSS:16M
+      +- WriteFile cached
+      +- compile lib litehtml fast x86_64-windows-gnu cached 116ms MaxRSS:16M
+      +- compile obj litehtml_adapter fast x86_64-windows-gnu (reused)
+      +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)
+      +- compile lib litehtml fast x86_64-windows-gnu (reused)
+      +- translate-c cached 26ms MaxRSS:16M
+      +- translate-c cached 27ms MaxRSS:16M
+      +- translate-c cached 31ms MaxRSS:16M
+
+Build Summary: 12/12 steps succeeded
+app success
++- install fun cached
+   +- compile exe fun fast x86_64-windows-gnu cached 108ms MaxRSS:16M
+      +- WriteFile cached
+      +- compile obj litehtml_adapter fast x86_64-windows-gnu cached 130ms MaxRSS:15M
+      +- WriteFile cached
+      +- compile lib quickjs-ng fast x86_64-windows-gnu cached 74ms MaxRSS:15M
+      +- WriteFile cached
+      +- compile lib litehtml fast x86_64-windows-gnu cached 133ms MaxRSS:16M
+      +- compile obj litehtml_adapter fast x86_64-windows-gnu (reused)
+      +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)
+      +- compile lib litehtml fast x86_64-windows-gnu (reused)
+      +- translate-c cached 67ms MaxRSS:15M
+      +- translate-c cached 65ms MaxRSS:15M
+      +- translate-c cached 66ms MaxRSS:15M
+

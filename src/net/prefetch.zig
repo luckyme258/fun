@@ -328,6 +328,10 @@ const Warmer = struct {
     ok: u32 = 0,
     fail: u32 = 0,
     first_err: i32 = 0,
+    /// 第一个失败的错误名。`first_err` 那个整数是 @intFromError 的编码，
+    /// 跨编译会变、也没法反查，只打数字等于让人猜（2026-12-23 就因为
+    /// `err=202` 猜了半天）。这里直接留名字，日志里一眼看出是 BodyTooLarge 还是 HttpStatus。
+    first_err_name: []const u8 = "",
 
     fn run(self: *Warmer) void {
         const session = http.openSession(.{ .timeout_ms = self.timeout_ms, .max_bytes = self.max_bytes }) catch null;
@@ -339,6 +343,7 @@ const Warmer = struct {
             const f = css.grabSession(session, self.cache.a, u, self.max_bytes, self.timeout_ms) catch |e| {
                 self.fail += 1;
                 if (self.first_err == 0) self.first_err = @intFromError(e);
+                if (self.first_err_name.len == 0) self.first_err_name = @errorName(e);
                 continue;
             };
             // 缓存自己留副本，这里把抓来的那份还掉
@@ -350,7 +355,7 @@ const Warmer = struct {
     }
 };
 
-pub const WarmStat = struct { urls: usize = 0, threads: usize = 0, ok: u32 = 0, fail: u32 = 0, ms: i64 = 0, first_err: i32 = 0 };
+pub const WarmStat = struct { urls: usize = 0, threads: usize = 0, ok: u32 = 0, fail: u32 = 0, ms: i64 = 0, first_err: i32 = 0, first_err_name: []const u8 = "" };
 
 fn runPool(w: *Warmer, want_in: usize) usize {
     const want = @min(@max(want_in, 1), @min(max_workers, w.urls.len));
@@ -378,6 +383,7 @@ pub fn warm(cache: *Cache, urls: []const []const u8, max_bytes: usize, timeout_m
     st.ok = w.ok;
     st.fail = w.fail;
     st.first_err = w.first_err;
+    st.first_err_name = w.first_err_name;
     st.ms = css.nowMs() - t0;
     return st;
 }

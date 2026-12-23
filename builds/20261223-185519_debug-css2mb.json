@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "id": "20261223-185519",
+  "label": "debug-css2mb",
+  "cwd": "E:\\codes\\fun",
+  "cmd": [
+    "D:\\tools\\zig\\zig.exe",
+    "build",
+    "app",
+    "--summary",
+    "all"
+  ],
+  "start": "2026-12-23T18:54:57+08:00",
+  "wall_s": 21.9,
+  "exit": 1,
+  "cpu": {
+    "samples": 85,
+    "interval_s": 0.25,
+    "cores": 2,
+    "avg_pct": 46.1,
+    "p50_pct": 52.9,
+    "p95_pct": 88.6,
+    "max_pct": 100.0,
+    "busy_core_s": 20.1,
+    "idle_share_pct": 53.9
+  },
+  "git": {
+    "head": "bfc1297",
+    "dirty": [
+      "src/net/css.zig",
+      "src/net/prefetch.zig",
+      "src/page/host.zig",
+      "test/probe_css.zig",
+      "\"\\347\\274\\226\\350\\257\\221\\345\\212\\240\\351\\200\\237\\346\\241\\206\\346\\236\\266/builds-e0/watch.log.err\""
+    ],
+    "untracked": [],
+    "kinds": {
+      "zig": 4,
+      "other": 1
+    }
+  },
+  "artifacts": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5783040,
+      "mtime": "2026-12-23 18:37:30"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "artifacts_before": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5783040,
+      "mtime": "2026-12-23 18:37:30"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "steps": [
+    {
+      "name": "compile exe fun debug x86_64-windows-gnu success",
+      "s": 16.0
+    },
+    {
+      "name": "compile obj litehtml_adapter debug x86_64-windows-gnu",
+      "s": 0.07
+    },
+    {
+      "name": "compile lib litehtml debug x86_64-windows-gnu",
+      "s": 0.07
+    },
+    {
+      "name": "compile lib quickjs-ng fast x86_64-windows-gnu",
+      "s": 0.03
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    }
+  ],
+  "summary": "Build Summary: 10/12 steps succeeded (1 failed)",
+  "tail": [
+    "app",
+    "+- install fun failure",
+    "error: failed updating file from .zig-cache\\o\\0ed24ef3a0fee926601045abe27294e6\\fun.exe to zig-out\\bin\\fun.exe: AccessDenied",
+    "",
+    "Build Summary: 10/12 steps succeeded (1 failed)",
+    "app transitive failure",
+    "+- install fun failure",
+    "   +- compile exe fun debug x86_64-windows-gnu success 16s MaxRSS:346M",
+    "      +- WriteFile cached",
+    "      +- compile obj litehtml_adapter debug x86_64-windows-gnu cached 70ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu cached 26ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib litehtml debug x86_64-windows-gnu cached 75ms MaxRSS:16M",
+    "      +- compile obj litehtml_adapter debug x86_64-windows-gnu (reused)",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
+    "      +- compile lib litehtml debug x86_64-windows-gnu (reused)",
+    "      +- translate-c cached 23ms MaxRSS:16M",
+    "      +- translate-c cached 19ms MaxRSS:16M",
+    "      +- translate-c cached 18ms MaxRSS:16M",
+    "",
+    "error: the following build command exited with code 1:",
+    "C:\\Windows\\system32\\config\\systemprofile\\AppData\\Local\\zig\\o\\5ee8dbcd9f3d8b4700d045b0610d218d\\maker.exe build --zig-lib=D:\\tools\\zig\\lib --zig=D:\\tools\\zig\\zig.exe --global-cache=C:\\Windows\\system32\\config\\systemprofile\\AppData\\Local\\zig --seed=0x972d5cfc app --summary all"
+  ]
+}
