@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "id": "20261223-180656",
+  "label": "E0-first",
+  "cwd": "E:\\codes\\fun",
+  "cmd": [
+    "D:\\tools\\zig\\zig.exe",
+    "build",
+    "app",
+    "-Dfast",
+    "-Dincremental=true",
+    "--summary",
+    "all"
+  ],
+  "start": "2026-12-23T17:59:55+08:00",
+  "wall_s": 420.4,
+  "exit": 0,
+  "cpu": {
+    "samples": 417,
+    "interval_s": 1.0,
+    "cores": 2,
+    "avg_pct": 62.2,
+    "p50_pct": 53.1,
+    "p95_pct": 100.0,
+    "max_pct": 100.0,
+    "busy_core_s": 523.1,
+    "idle_share_pct": 37.8
+  },
+  "git": {
+    "head": "11a8777",
+    "dirty": [
+      "build.zig",
+      "tools/buildwatch/buildwatch.py"
+    ],
+    "untracked": [],
+    "kinds": {
+      "zig": 1,
+      "other": 1
+    }
+  },
+  "artifacts": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5783040,
+      "mtime": "2026-12-23 18:06:55"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "artifacts_before": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5133824,
+      "mtime": "2026-12-23 17:35:05"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "steps": [
+    {
+      "name": "compile exe fun fast x86_64-windows-gnu success",
+      "s": 57.0
+    },
+    {
+      "name": "compile obj litehtml_adapter fast x86_64-windows-gnu success",
+      "s": 11.0
+    },
+    {
+      "name": "translate-c",
+      "s": 0.03
+    },
+    {
+      "name": "compile lib quickjs-ng fast x86_64-windows-gnu",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    }
+  ],
+  "summary": "Build Summary: 12/12 steps succeeded",
+  "tail": [
+    "Build Summary: 12/12 steps succeeded",
+    "app success",
+    "+- install fun success",
+    "   +- compile exe fun fast x86_64-windows-gnu success 57s MaxRSS:404M",
+    "      +- WriteFile cached",
+    "      +- compile obj litehtml_adapter fast x86_64-windows-gnu success 11s MaxRSS:17M",
+    "      +- WriteFile cached",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu cached 23ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib litehtml fast x86_64-windows-gnu success 6m MaxRSS:68M",
+    "      +- compile obj litehtml_adapter fast x86_64-windows-gnu (reused)",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
+    "      +- compile lib litehtml fast x86_64-windows-gnu (reused)",
+    "      +- translate-c cached 17ms MaxRSS:16M",
+    "      +- translate-c cached 20ms MaxRSS:15M",
+    "      +- translate-c cached 25ms MaxRSS:16M",
+    ""
+  ]
+}

@@ -63,6 +63,14 @@ BUILD_DIR = os.path.join(REPO_ROOT, "builds")
 INDEX_PATH = os.path.join(BUILD_DIR, "INDEX.md")
 LATEST_PATH = os.path.join(BUILD_DIR, "latest.json")
 
+
+def _rebase_out_dir(path: str) -> None:
+    """--out-dir：把报告写到别处（实验记录不掺进主存档）。"""
+    global BUILD_DIR, INDEX_PATH, LATEST_PATH
+    BUILD_DIR = path if os.path.isabs(path) else os.path.join(REPO_ROOT, path)
+    INDEX_PATH = os.path.join(BUILD_DIR, "INDEX.md")
+    LATEST_PATH = os.path.join(BUILD_DIR, "latest.json")
+
 # ---------------------------------------------------------------- CPU 采样
 
 class _FILETIME(ctypes.Structure):
@@ -294,8 +302,13 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--raw", action="store_true")
     ap.add_argument("--no-report", action="store_true")
     ap.add_argument("--tail", type=int, default=40)
+    ap.add_argument("--out-dir", default=None,
+                    help="报告目录（默认 <repo>/builds）；实验记录建议指到独立目录，别掺进主存档")
     ap.add_argument("rest", nargs=argparse.REMAINDER)
     ns = ap.parse_args(argv)
+
+    if ns.out_dir:
+        _rebase_out_dir(ns.out_dir)
 
     rest = [x for x in ns.rest if x != "--"]
     cwd = os.path.abspath(ns.cwd or os.getcwd())

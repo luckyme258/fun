@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "id": "20261223-181321",
+  "label": "E0-incr",
+  "cwd": "E:\\codes\\fun",
+  "cmd": [
+    "D:\\tools\\zig\\zig.exe",
+    "build",
+    "app",
+    "-Dfast",
+    "-Dincremental=true",
+    "--summary",
+    "all"
+  ],
+  "start": "2026-12-23T18:12:22+08:00",
+  "wall_s": 58.6,
+  "exit": 0,
+  "cpu": {
+    "samples": 58,
+    "interval_s": 1.0,
+    "cores": 2,
+    "avg_pct": 54.8,
+    "p50_pct": 50.8,
+    "p95_pct": 77.3,
+    "max_pct": 92.3,
+    "busy_core_s": 64.2,
+    "idle_share_pct": 45.2
+  },
+  "git": {
+    "head": "11a8777",
+    "dirty": [
+      "build.zig",
+      "src/main.zig",
+      "tools/buildwatch/buildwatch.py",
+      "\"\\347\\274\\226\\350\\257\\221\\345\\212\\240\\351\\200\\237\\346\\241\\206\\346\\236\\266/builds-e0/\""
+    ],
+    "untracked": [
+      "\"\\347\\274\\226\\350\\257\\221\\345\\212\\240\\351\\200\\237\\346\\241\\206\\346\\236\\266/builds-e0/\""
+    ],
+    "kinds": {
+      "zig": 2,
+      "other": 3
+    }
+  },
+  "artifacts": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5783040,
+      "mtime": "2026-12-23 18:13:20"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "artifacts_before": [
+    {
+      "path": "zig-out/bin/fun.exe",
+      "bytes": 5783040,
+      "mtime": "2026-12-23 18:06:55"
+    },
+    {
+      "path": "zig-out/bin/smoke_adapter.exe",
+      "bytes": 22142464,
+      "mtime": "2026-12-23 15:52:03"
+    }
+  ],
+  "steps": [
+    {
+      "name": "compile exe fun fast x86_64-windows-gnu success",
+      "s": 57.0
+    },
+    {
+      "name": "compile lib litehtml fast x86_64-windows-gnu",
+      "s": 0.1
+    },
+    {
+      "name": "compile obj litehtml_adapter fast x86_64-windows-gnu",
+      "s": 0.08
+    },
+    {
+      "name": "compile lib quickjs-ng fast x86_64-windows-gnu",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    },
+    {
+      "name": "translate-c",
+      "s": 0.02
+    }
+  ],
+  "summary": "Build Summary: 12/12 steps succeeded",
+  "tail": [
+    "Build Summary: 12/12 steps succeeded",
+    "app success",
+    "+- install fun success",
+    "   +- compile exe fun fast x86_64-windows-gnu success 57s MaxRSS:398M",
+    "      +- WriteFile cached",
+    "      +- compile obj litehtml_adapter fast x86_64-windows-gnu cached 81ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu cached 24ms MaxRSS:16M",
+    "      +- WriteFile cached",
+    "      +- compile lib litehtml fast x86_64-windows-gnu cached 96ms MaxRSS:16M",
+    "      +- compile obj litehtml_adapter fast x86_64-windows-gnu (reused)",
+    "      +- compile lib quickjs-ng fast x86_64-windows-gnu (reused)",
+    "      +- compile lib litehtml fast x86_64-windows-gnu (reused)",
+    "      +- translate-c cached 23ms MaxRSS:16M",
+    "      +- translate-c cached 21ms MaxRSS:16M",
+    "      +- translate-c cached 18ms MaxRSS:16M",
+    ""
+  ]
+}

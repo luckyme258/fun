@@ -671,6 +671,14 @@ pub fn build(b: *std.Build) void {
     //   要提速只能手动 -Dstrip-exe=true：改一行 Zig 实测 81.9 s → 37.9 s（163.9 → 40.8 核秒），
     //   因为 fun.pdb（32.2 MB）不再重写，而 exe 只有 5.52 MB —— 那是 I/O bound，不是 CPU bound。
     app_mod.strip = b.option(bool, "strip-exe", "不生成调试符号（提速，代价是没法用调试器）；默认关闭 = 默认打 Debug 版") orelse false;
+
+    // 关于 Zig 增量编译 —— 2026-12-23 实测过，两条都别试（详见 编译加速框架/06-E0-增量编译实测.md）：
+    //   ① `zig build -fincremental`：zig build 自己认这个参数，但实测**没有加速**
+    //      （同样改一行 Zig：带参数 74.4 s，不带 69.4 s，反而慢 7%，属噪声范围）；
+    //      增量状态确实写了（.zig-cache/z 有 210 项），但跨进程复用时整块重算。
+    //   ② build.zig 里 `app_exe.incremental = true` 是**死字段**：
+    //      std/Build/Step/Compile.zig:242 只有定义，整个 std/Build 没有一处把它拼进 zig 命令行，
+    //      写了等于没写。所以这里不再提供开关，省得以后误以为有。
     // 直接跑 `zig build app` 就要把 exe 装进 zig-out/bin，否则只编译不落盘
     const app_install = b.addInstallArtifact(app_exe, .{});
     b.step("app", "出主程序 zig-out\\bin\\fun.exe（v1 壳：地址栏 / 前进后退 / 收藏 / 历史）").dependOn(&app_install.step);
