@@ -792,16 +792,17 @@ D3D 的 RT 只当刻录机 —— 刻完立刻读回，**任何代码都不许�
 
 用户的原话：「Debug 版本我们需要的是快速迭代，所以你要把它拆开；合并到一块再编译那个策略，我们在 release 版本用。」
 
-**当前 shell 下 `zig build app -Dfast` 的三档实测代价**（A4-5300 双核，别的机器要重新量）：
+**当前 shell 下增量编译的三档实测代价**（A4-5300 双核，别的机器要重新量。
+默认档带调试符号；最后一列是**手动**加 `-Dstrip-exe=true` 的对照，不是默认行为）：
 
-| 改了什么 | 代价 | strip 后 | 触发原因 |
+| 改了什么 | 代价（默认，带符号） | 手动 `-Dstrip-exe=true` | 触发原因 |
 |---|---|---|---|
 | 只改 Zig（`main.zig` / `text.zig` 等） | **81.9 s** | **37.9 s** | 重编 38 个 `.zig`（0.98 MB）+ 重链 |
 | 改 `element.cpp` 这类单个 `.cpp` | 约 170 s | 约 120 s（未实测） | 重编 1 个 `.cpp` + 重打 `litehtml.lib` + 重链 exe |
 | **改 `document.h` 这类公共头** | **300 s 以上** | — | **77 个 `.cpp` 全部重编** |
 
 数字来源：`builds/INDEX.md`（`tools/buildwatch` 每次编译自动落档，见 §9.31）。
-以前这里写的 110 s 是估的，实测 **81.9 s**；strip 之后 **37.9 s**。
+以前这里写的 110 s 是估的，实测 **81.9 s**；加 `-Dstrip-exe=true` 之后 **37.9 s**。
 
 **永远不动的**：`third_party/litehtml/src/*.cpp`（77 个 / 2.33 MB）、`gumbo/src/*.c`（12 个 / 0.92 MB）、
 `third_party/stb`（2 个 / 0.28 MB），加上 `include/litehtml/*.h`（92 个 / 0.47 MB）—— 都是锁定版本，不该改。
@@ -824,13 +825,28 @@ D3D 的 RT 只当刻录机 —— 刻完立刻读回，**任何代码都不许�
 （`FUN_PHASE=1` 已经在 `page.zig` 里调 `fun_dbg_perf_start/print`）。
 想看明细设环境变量，不许为了看一次数字重编全库。
 
-**A3　ReleaseFast 构建必须 strip，别让 pdb 拖死链接。**
-2026-12-23 实测（buildwatch 记录）：改一行 Zig，`compile exe fun` 这一步要 56~82 s，
-但 **CPU 只用 53.5%**，折合核秒只有墙钟的一半 —— 说明瓶颈是 I/O 不是算力。
-真凶是 `fun.pdb`：**exe 只有 5.52 MB，调试数据库 32.2 MB**，改一行注释链接器就要重写这 32 MB。
-`build.zig` 现在按优化档自动决定：`.fast` / `.small` 默认 `strip = true`，`.debug` 保持不 strip。
-实测效果：**81.9 s → 37.9 s，核秒 163.9 → 40.8，快 2.16 倍**，`fun.exe` 5.52 MB → 4.90 MB。
-需要断点调试时用不带 `-Dfast` 的 Debug 档，或用 `-Dstrip-exe=false` 显式关掉。
+**A3　默认打出来的就是 Debug 版（带调试符号），这个默认值不许动。**
+
+2026-12-23 用户定调：软件还没成型，`zig build app` 打出来的 `fun.exe` **默认就是 Debug 版** ——
+带调试符号，双击能跑、能断点、能看调用栈。`build.zig` 里 `app_mod.strip` **显式赋 `false`**
+（不是留 null：Zig 0.17 在 `strip == null` 且 `optimize == .small` 时仍会自动剥 pdb，
+见 `std/Build/Step/Compile.zig:633` 的 `producesPdbFile`）。
+
+- **不许把默认值改成 strip**，也不许按优化档自动剥符号。要剥只能显式 `-Dstrip-exe=true`。
+- 想缩短编译时间时（只想看效果、不改逻辑）才手动加：改一行 Zig 从 **81.9 s → 37.9 s**，
+  核秒 163.9 → 40.8。原因是 `fun.pdb` 有 32.2 MB 而 exe 只有 5.52 MB，改一行注释链接器
+  就要重写那 32 MB，那一步是 I/O bound 不是 CPU bound。
+- 对外发版时才考虑把默认反过来改成 strip，那时再来改这一条。
+
+为什么还留着这个开关 —— 实测数据（buildwatch 记录，改一行 Zig 的增量）：
+
+| | 默认（Debug 版，带符号） | `-Dstrip-exe=true` |
+|---|---|---|
+| 墙钟 | 81.9 s | **37.9 s** |
+| 折合核秒 | 163.9 | **40.8** |
+| `fun.pdb` | 每次重写 32.2 MB | 时间戳不变，不写 |
+| `fun.exe` | 5.52 MB | 4.90 MB |
+
 **注意 Zig 0.17 的 `Optimize` 枚举成员是 `.debug` / `.safe` / `.fast` / `.small`**，
 写 `.ReleaseFast` 会报 `no field named 'ReleaseFast'`（那是弃用别名，只能全限定访问）。
 
