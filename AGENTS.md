@@ -787,3 +787,51 @@ D3D 的 RT 只当刻录机 —— 刻完立刻读回，**任何代码都不许�
 1. **要用户复现问题时，只说「双击打开、照常用一轮、关掉」**；不许要求他配环境变量、加命令行参数、开控制台。
 2. 日志必须能独立回答「他做了什么」：导航了哪些页、每帧 `build/present` 拆分、每次回读 `copy/map/memcpy`、
    每秒 `cpu/ws/priv/fps`。缺哪类事件就先补埋点，别反过来让用户口头描述操作。
+
+### 9.30　Debug 期编译单元必须拆开，Release 才合并（2026-12-23，用户明确要求）
+
+用户的原话：「Debug 版本我们需要的是快速迭代，所以你要把它拆开；合并到一块再编译那个策略，我们在 release 版本用。」
+
+**当前 shell 下 `zig build app -Dfast` 的三档实测代价**（A4-5300 双核，别的机器要重新量）：
+
+| 改了什么 | 代价 | 触发原因 |
+|---|---|---|
+| 只改 Zig（`main.zig` / `text.zig` 等） | **约 110 s** | 重编 38 个 `.zig`（0.96 MB） |
+| 改 `element.cpp` 这类单个 `.cpp` | 约 170 s | 重编 1 个 `.cpp` + 重打 `litehtml.lib` + 重链 exe |
+| **改 `document.h` 这类公共头** | **300 s 以上** | **77 个 `.cpp` 全部重编** |
+
+**永远不动的**：`third_party/litehtml/src/*.cpp`（77 个 / 2.33 MB）、`gumbo/src/*.c`（12 个 / 0.92 MB）、
+`third_party/stb`（2 个 / 0.28 MB），加上 `include/litehtml/*.h`（92 个 / 0.47 MB）—— 都是锁定版本，不该改。
+**天天改的**：`src/**/*.zig`（38 个 / 0.96 MB）+ `src/platform/litehtml_adapter.cpp`（1 个）。
+
+#### A. 立刻生效的两条硬规矩
+
+**A1　不许改 litehtml 的公共头。**
+2026-12-23 为给 `fix_tables_layout` 加「这棵树有没有表」的判据，在 `document.h` 里加了
+`bool m_has_table_boxes` + `note_table_box()`，代价是 77 个 `.cpp` 全量重编。
+正确做法：`document.cpp` 里 `extern "C" bool g_lh_has_table_boxes = false;`，
+`element.cpp` / `document.cpp` 各自 extern 一句就能读写 —— **只重编 2 个 `.cpp`，约 20 s**。
+要改 litehtml 的行为，**只在 `.cpp` 里加东西**；非改头不可时，先停下来算一笔账：
+这个便利值不值 5 分钟。
+
+**A2　`-Dlh-perf` 不许来回切。**
+`LITEHTML_ENABLE_PERF` 是编译期宏，一变就是全部 `.cpp` 重编。
+诊断埋点改成**常开**（`-DLITEHTML_ENABLE_PERF` 恒定义），用已有的
+`perf::instance().start()` / `stop()` / `print_all()` 做**运行期**开关
+（`FUN_PHASE=1` 已经在 `page.zig` 里调 `fun_dbg_perf_start/print`）。
+想看明细设环境变量，不许为了看一次数字重编全库。
+
+#### B. 结构上的拆分方向（按收益排序）
+
+1. **litehtml 编成 `fun_lh.dll`**，Zig 侧只链导入库。改 C++ 只编 DLL，**Zig 侧不重编**；
+   改 Zig 只编 Zig。这是唯一能根治「改一行 C++、Zig 等三分钟」的办法。
+2. **改 `text.zig` / `page.zig` 这类热点时，先只编 `bench` / 对应 `probe_*` 验证**
+   （`zig build bench`、`zig build t2` 等），不编 `fun.exe` —— 探针只链必要模块。
+3. **Release 才合并 + LTO**（`-Drelease` 全静态一气编），Debug 一律走上面拆开的路径。
+   **不许把「合并更好」的理由搬到 Debug 上**，那是拿迭代速度换不存在的收益。
+
+#### C. 一条配套的操作纪律
+
+编译前先看 CPU：`Get-Counter '\Processor(_Total)\% Processor Time'` 连采 3 次，
+**任一次 > 60% 就不许起编译**（用户后台常有自己的任务，双核机器上抢起来两边都慢，
+而且测出来的编译时长全是脏数）。等它降下来再上。
