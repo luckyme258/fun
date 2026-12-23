@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // translate-c 的输入：只给 stb_image 的**声明**，不要实现。
 //
 // 0.17 已移除 `@cImport` 内置（编译报 `invalid builtin function: '@cImport'`），

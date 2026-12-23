@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * stb_image 的唯一 C 编译单元。
  *
