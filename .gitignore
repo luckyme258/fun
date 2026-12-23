@@ -18,3 +18,6 @@ desktop.ini
 # Python 编译缓存（跑 py_compile / 语法检查就生成，绝不许入库）
 __pycache__/
 *.pyc
+
+# 拆 fun_lh.dll 的失败尝试备份（2026-12-23，实测否决，见 AGENTS 9.30 B1）
+build.zig.dll-attempt

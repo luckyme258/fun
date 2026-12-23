@@ -663,6 +663,19 @@ pub fn build(b: *std.Build) void {
     app_mod.linkLibrary(litehtml_lib);
 
     const app_exe = b.addExecutable(.{ .name = "fun", .root_module = app_mod });
+
+    // -Dstrip-exe：不生成调试符号。2026-12-23 实测（buildwatch 记录）：
+    //   改一行 Zig，非 strip 81.9 s / 163.9 核秒，strip 后 37.9 s / 40.8 核秒，快 2.16 倍。
+    //   真凶是 fun.pdb：exe 只有 5.52 MB，调试数据库 32.2 MB，改一行注释链接器就要重写它，
+    //   整个编译是 I/O bound 而不是 CPU bound（CPU 只用 53% 就把墙钟拖到 71 s）。
+    //   去掉后 pdb 完全不写，这一步的 I/O 消失。
+    // ReleaseFast / ReleaseSmall 本来就不需要调试信息，默认开；Debug 默认关，保持能断点调试。
+    // Zig 0.17 的 Optimize 枚举成员是 .debug/.safe/.fast/.small，ReleaseFast 只是弃用别名，
+    // 不能当枚举成员直接用（写成 .ReleaseFast 会报 no field named 'ReleaseFast'）。
+    const strip_default = (optimize == .fast or optimize == .small);
+    if (b.option(bool, "strip-exe", "不生成调试符号（缩短链接，代价是没法用调试器）") orelse strip_default) {
+        app_mod.strip = true;
+    }
     // 直接跑 `zig build app` 就要把 exe 装进 zig-out/bin，否则只编译不落盘
     const app_install = b.addInstallArtifact(app_exe, .{});
     b.step("app", "出主程序 zig-out\\bin\\fun.exe（v1 壳：地址栏 / 前进后退 / 收藏 / 历史）").dependOn(&app_install.step);
