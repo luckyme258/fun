@@ -909,8 +909,31 @@ D3D 的 RT 只当刻录机 —— 刻完立刻读回，**任何代码都不许�
 3. **识别机器被抢**：同样改 Zig，一次 81.9 s（CPU 100%）、一次 240 s（CPU 100% 且核秒翻倍），说明慢在负载不在代码，这时候优化代码是白费劲。
 4. **判断优化有没有效**：改之前跑一次、改之后跑一次，两次的 wall_s 直接对得上。
 
-**已知限制**（详见 	ools/buildwatch/README.md）：
+**已知限制**（详见 tools/buildwatch/README.md）：
 
 - 固定开销约 2~3 秒（Python 启动 + 采样线程 + 一次 git status），别拿它测 10 秒以内的命令。
 - CPU 是**整机口径**，不是这个进程的 —— 它回答「编的时候机器有多忙」。
 - zig 把「编 Zig + 生成机器码 + 链接」全包在 compile exe fun 一个 step 里，所以 steps 层面看不到 link 占比；要拆开得用 --verbose-link 或 -ftime-report（后者要 --listen）。
+
+### 9.32　编译加速框架（实验区）
+
+`编译加速框架/` 是编译成本研究的**留档 + 实验区**，`zig build` 不读它。
+放进去的是：buildwatch 记录的解释、编译单元/缓存粒度的证据、改动频次统计、
+已否决路线、待验证实验 E1~E5。
+
+核心结论（2026-12-23 复核）：
+
+- 项目**已经是多 module**（`gfx` / `win32` / `page` / `net` / `shell` / `script`），
+  但 Zig 的 module 只是 import 表 + 命名空间，**不产生独立编译单元** ——
+  它们全部编进同一个 `compile exe fun`。改任一 `.zig`，整个 Zig 部分重来。
+- 冷区（`litehtml` / `quickjs-ng` / `adapter`）是独立 Compile step，缓存真在生效
+  （`check` 那次 56 个 step + 34 个用例只花 9.1 s，summary 里一片 `reused`）。
+- 热区拆不动：改动最频繁的 `js/bridge.zig`（57 次 / 236 次提交，占 24%）是**调用方**，
+  做成 object 要走 C ABI 门面，收益抵不上工作量；而能拆的 `gfx`/`net`/`shell`
+  只占 40% 改动、还都是低频。
+- 所以**单次编译成本降不下来，能降的只有次数**：同一轮改动攒起来一次编。
+- 想快点看效果时手动加 `-Dstrip-exe=true`（81.9 s → 37.9 s），
+  但默认必须带符号（A3），不许改默认。
+
+**动手前必读** `编译加速框架/README.md` 里的实验规则；重算改动频次用
+`powershell -File 编译加速框架\scripts\改动频次.ps1`（注意 .ps1 必须 UTF-8 with BOM）。
