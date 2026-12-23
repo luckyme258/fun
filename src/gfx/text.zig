@@ -317,6 +317,15 @@ extern "gdi32" fn GetGlyphOutlineW(
     mat2: *const Mat2,
 ) callconv(.winapi) u32;
 
+// ---- 为什么没有走 GGO_GLYPH_INDEX（CJK-4，2026-12-23 实测撤回）----
+//
+// 曾经按 MSDN 的标准姿势改过：GetGlyphIndicesW 拿 glyph index，再配 GGO_GLYPH_INDEX
+// 交给 GetGlyphOutlineW（因为 uChar 是按 dc 的 charset 解释的字符码，不是 Unicode 码点）。
+// 结果实测**更糟**：清空字形缓存后，所有字形（连工具栏的 ← 都算）一律
+// GlyphOutlineFailed，`[paint] shapes=0 glyphs=769`，整页空白；而撤回后同一份页面正常。
+// 也就是说这台机器上 GGO_GRAY8_BITMAP 与 GGO_GLYPH_INDEX 组合取不到轮廓。
+// 中文能不能显示的真因在 glyphFor：主字体取不到墨迹时必须落回退链（见那里的注释）。
+
 // ---- 图集 ----------------------------------------------------------------
 
 // ---- T24-0 取证：字形缓存命中账 -----------------------------------------
@@ -537,6 +546,9 @@ pub fn resetPaintVis() void {
 pub var g_ras_n: usize = 0;
 pub var g_ras_repeat: usize = 0;
 pub var g_ras_full: usize = 0;
+/// 主字体分支取字形失败的次数（含 AtlasFull / 轮廓失败）。以前这里是 `catch cell.g`
+/// 静默吞，图集满和轮廓异常都只表现为「字凭空消失」，日志里一点痕迹都没有。
+pub var g_glyph_fail: usize = 0;
 pub var adv_hit: u64 = 0; // advs 命中（P0-A）
 // ---- measure 四层分层（FUN_STATS=1 才记；单位 ns，qpcNs 已除频率）----
 pub var m_ns_decode: u64 = 0;
@@ -1019,6 +1031,9 @@ pub const TextSystem = struct {
             .m21 = .{ .fract = 0, .value = 0 },
             .m22 = .{ .fract = 0, .value = 1 },
         };
+        // CJK-4：这里**不要**改成 GGO_GLYPH_INDEX + GetGlyphIndicesW。实测（2026-12-23，
+        // 清空字形缓存后）那条路会让所有字形都返回 GlyphOutlineFailed（连工具栏的 ← 都挂），
+        // 原本这条「uChar 直接传字符码」的调用反而是能画出中文的。
         const need = GetGlyphOutlineW(dc, cp, GGO_GRAY8_BITMAP, &gm, 0, null, &mat);
         if (need == GDI_ERROR) return error.GlyphOutlineFailed;
 
@@ -1759,10 +1774,23 @@ pub const TextSystem = struct {
             var mets: [1]dwrite.GlyphMetrics = undefined;
             self.face.glyphMetrics(ids[0..1], mets[0..1]) catch {};
             cell.adv = @as(f32, @floatFromInt(mets[0].advance_width)) * self.face.scale();
-            cell.g = self.rasterize(self.dc.?, cp) catch cell.g;
+            cell.g = self.rasterize(self.dc.?, cp) catch |e| blk: {
+                // 主字体这条分支以前是 `catch cell.g`：图集满、轮廓异常全被吞成空白。
+                // 现在至少留一笔账 + 首次打印，别再让「字消失」在日志里无声无息。
+                g_glyph_fail += 1;
+                if (g_glyph_fail == 1) {
+                    std.debug.print("[glyph] 主字体取字形失败（{s}）cp=U+{X}：后续同类失败只计数不打印\n", .{ @errorName(e), cp });
+                }
+                break :blk cell.g;
+            };
             if (cell.g.rect != null) self.diskPut(cp, 0, cell);
-        } else {
-            // 主字体没有：沿回退链找第一个真能画出墨迹的
+        }
+        // CJK-3（2026-12-23 实测）：主字体没墨迹就**必须**落到回退链。
+        // DWrite 的 glyphIndices 会报「主字体有这个字」，但 GDI 的 GetGlyphOutline 对 CJK
+        // 可能一个轮廓都取不到（24px 的「中」就是），而以前这里是 if/else ——
+        // 一旦走了主字体分支，失败也回不到 else，整行字就这么凭空消失。
+        if (cell.g.rect == null) {
+            // 沿回退链找第一个真能画出墨迹的
             for (self.fbs[0..self.fb_count], 0..) |fb, fk| {
                 // A3：这条回退 face 的盘上有就直接用
                 if (self.diskTry(cp, fk + 1)) |c| {
