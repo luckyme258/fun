@@ -18,6 +18,7 @@ pub const history = @import("history.zig");
 pub const bookmarks = @import("bookmarks.zig");
 pub const downloads = @import("downloads.zig");
 pub const scripts = @import("scripts.zig");
+pub const perfmon = @import("perfmon.zig");
 
 test {
     _ = @import("api.zig");
@@ -25,4 +26,5 @@ test {
     _ = @import("bookmarks.zig");
     _ = @import("downloads.zig");
     _ = @import("scripts.zig");
+    _ = @import("perfmon.zig");
 }

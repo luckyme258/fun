@@ -370,6 +370,9 @@ fn worker(j: Job) void {
 }
 
 fn startLoad(alloc: std.mem.Allocator, s: *State, url: []const u8) void {
+    // 复盘入口：日志里必须能看见「用户去了哪一页」。之前只有 [perf] 抓取耗时、
+    // 没有 URL，事后完全无法还原他看过什么。
+    std.debug.print("[nav] {s}\n", .{url});
     if (g_busy) return; // 一次只跑一个
     page.host_mod.setMeasurePhase(1); // 抓取/解析/布局都算 open
     const hwnd = s.hwnd orelse return;
@@ -1512,8 +1515,12 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
     const s: *State = @ptrCast(@alignCast(ctx));
     switch (ev) {
         .paint => {},
-        .size => {},
-        .close => {},
+        .size => |sz| {
+            std.debug.print("[ev] size {d}x{d}\n", .{ sz.w, sz.h });
+        },
+        .close => {
+            std.debug.print("[ev] close（用户关窗）\n", .{});
+        },
         .timer => {},
         .loaded => |ok| onLoaded(s, ok),
         .wheel => |d| {
@@ -1523,11 +1530,15 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
                 s.hist_open = false;
                 s.chrome_dirty = true;
                 { s.content_dirty = true; s.scroll_only = false; }
+                std.debug.print("[ev] wheel d={d} -> 关闭历史面板\n", .{d});
             } else if (s.nav.current()) |p| {
                 const dy = -@divTrunc(d, 120) * 72;
                 if (dy != 0 and p.scrollBy(dy)) {
                     s.content_dirty = true;
                     s.scroll_only = true;
+                    std.debug.print("[ev] wheel d={d} dy={d} 滚动了\n", .{ d, dy });
+                } else if (dy != 0) {
+                    std.debug.print("[ev] wheel d={d} dy={d} 没动（已到顶/到底/无滚动区）\n", .{ d, dy });
                 }
             }
         },
@@ -1535,6 +1546,7 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
             const x: f32 = @floatFromInt(pt.x);
             const y: f32 = @floatFromInt(pt.y);
             // 按下先亮一下：不管点没点中东西，都要有反馈
+            std.debug.print("[ev] click {d},{d}\n", .{ pt.x, pt.y });
             s.flash_x = x;
             s.flash_y = y;
             s.flash_t0 = nowMs();
@@ -1551,7 +1563,13 @@ fn onEvent(ctx: *anyopaque, ev: win32.Event) void {
             setHandCursor(r != null);
             if (changed) { s.content_dirty = true; s.scroll_only = false; }
         },
-        .key => |vk| handleKey(s, vk),
+        .key => |vk| {
+            // 只记功能键：普通字母由 char 处理，打一句话会刷满屏
+            const fnkey = (vk >= 0x21 and vk <= 0x2F) or (vk >= 0x70 and vk <= 0x7B) or
+                vk == 0x0D or vk == 0x1B or vk == 0x08 or vk == 0x09;
+            if (fnkey) std.debug.print("[ev] key vk=0x{X}\n", .{vk});
+            handleKey(s, vk);
+        },
         .char => |cp| {
             if (s.addr.editing) {
                 _ = s.addr.key(.{ .codepoint = @intCast(cp) });
@@ -1663,6 +1681,26 @@ pub fn main() !void {
     var prof: [512]u8 = undefined;
     const pdir = profileDir(&prof);
     ensureDir(pdir);
+
+    // 日志默认落盘：双击启动没有 --log，stderr 无人接收，诊断输出会全丢，
+    // 事后无法复盘用户到底做了什么（2026-12-23 之前就是这样，一次操作零记录）。
+    //   （不设）或 FUN_LOG=1  -> %LOCALAPPDATA%\fun\fun.log
+    //   FUN_LOG=<path>      -> 该路径
+    //   FUN_LOG=0           -> 不落盘
+    // initLog 用 CREATE_ALWAYS：每次启动重写，只保留最后一次运行，不会无限增长。
+    if (cli.log_len == 0) {
+        var eb: [1024]u8 = undefined;
+        const lv = envStr("FUN_LOG", &eb);
+        if (!(lv.len == 1 and lv[0] == '0')) {
+            if (lv.len > 1 and !(lv.len == 1 and lv[0] == '1')) {
+                initLog(lv);
+            } else {
+                var lb: [600]u8 = undefined;
+                const lp = std.fmt.bufPrint(&lb, "{s}\\fun.log", .{pdir}) catch "";
+                if (lp.len > 0) initLog(lp);
+            }
+        }
+    }
     shell.history.init(pdir);
     shell.bookmarks.init(pdir);
 
@@ -1695,7 +1733,10 @@ pub fn main() !void {
     };
     if (r.sc != null) st.mode = .dxgi;
 
-    var atlas = try text.Atlas.init(alloc, r.device, 1024);
+    // 图集 4096x4096 R8 = 16 MB：单页 shelf 装箱、只增不减，1 MB 只够约 3600 个汉字，
+    // 中文长页必满仓，满仓即整页字形变空白（2026-12-23 实测：打开时正常、用一会儿全空）。
+    // 脏行带上传，扩到 16 MB 不会让每帧多传数据，只有首帧多传实际用到的那几行。
+    var atlas = try text.Atlas.init(alloc, r.device, 4096);
     defer atlas.deinit(alloc);
 
     var list = drawlist.DrawList.init(alloc, canvas_w, canvas_h);
@@ -1844,17 +1885,22 @@ pub fn main() !void {
     // 命令行带 URL：`fun.exe [--log x.log] https://...` 直接打开
     if (cli.url_len > 0) startLoad(alloc, &st, cli.url[0..cli.url_len]);
 
+    // FUN_MON=1：每秒一行 [mon] cpu/ws/priv/vram/fps，退出打峰值。关着时只有一次 bool 判断。
+    var mon = shell.perfmon.Mon.init();
     while (win.pump()) {
         frameStep(&st);
+        mon.tick();
         if (st.content_dirty or st.chrome_dirty or st.script_pending) {
             // 被帧闸挡住（或还有待办）：让出 1 ms 再来，别空转
             sleepMs(1);
         } else {
-            // 无事：阻塞等事件。不空转，也不白等（原来 sleepMs(8) 平均白等 4 ms）
-            win32.Window.waitMsg(win32.INFINITE);
+            // 无事：阻塞等事件。用 1 秒超时而不是 INFINITE —— 否则静止页面时主循环
+            // 永远不回来，[mon] 就停在最后一行，看不出「放着不动会不会涨」。
+            win32.Window.waitMsg(1000);
         }
     }
 
+    mon.exit();
     printPeakMem();
     shell.history.flush();
     shell.bookmarks.flush();
