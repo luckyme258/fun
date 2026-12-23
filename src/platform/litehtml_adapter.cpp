@@ -29,6 +29,12 @@
 #include <vector>
 
 using namespace litehtml;
+
+// P1-CS：compute_styles 三段计时（定义在 html_tag.cpp 的全局命名空间、C++ 链接）。
+// 必须声明在文件顶部：fun_doc_create 在 728 行就要清零，晚于这个位置声明会 undeclared。
+extern uint64_t g_p1_cs_ns[3];
+extern uint64_t g_p1_cs_calls;
+
 // ---------------------------------------------------------------------------
 // 调试计数器（长期保留）：默认只累加，不打印、不进产品收益路径。
 // 用途：判断 createFromString 的耗时是否被容器回调吃掉；probe_parse 读。
@@ -724,10 +730,16 @@ void* fun_doc_create(void* canvas, const char* html, int32_t html_len)
     // T24-0：[phase2] 的真实入口在这里 —— gumbo 是 createFromString 内部直接调的，
     // 原来埋在 append_children_from_string（JS 改 DOM 那条路）所以永远是 0。
     g_calls_create_element = 0;
+    // P1-CS：三段样式计时按页清零（与 g_t24_* 不同，那对是全局累计、由读方取差值）
+    g_p1_cs_ns[0] = g_p1_cs_ns[1] = g_p1_cs_ns[2] = 0;
+    g_p1_cs_calls = 0;
     const uint64_t t_create0 = fun_adapter_now_ns();
     auto doc = litehtml::document::createFromString(src, static_cast<zig_canvas*>(canvas));
-    g_t24_create_ns += fun_adapter_now_ns() - t_create0;
-    g_t24_elems += static_cast<uint64_t>(g_calls_create_element);
+    // 2026-12-23：从「全局累计」改成「本页值」——原来只累加不清零，[phase2] 打出来的
+    // create=533.0 是四页之和，读的人会把它当单页耗时（这一条在 P1-CS 测量里踩过）。
+    // 唯一的读方是 page.zig 的 [phase2]，probe_parse 不读，改成按页不影响任何既有断言。
+    g_t24_create_ns = fun_adapter_now_ns() - t_create0;
+    g_t24_elems = static_cast<uint64_t>(g_calls_create_element);
     if (!doc) return nullptr;
     return new litehtml::document::ptr(doc);
 }
@@ -937,6 +949,9 @@ extern uint64_t fun_stat_gumbo_ns;
 uint64_t fun_stat_gumbo_ns_get(void) { return fun_stat_gumbo_ns; }
 uint64_t fun_stat_create_ns_get(void) { return g_t24_create_ns; }
 uint64_t fun_stat_elems_get(void) { return g_t24_elems; }
+    // P1-CS：compute_styles 三段裸计时（由 html_tag.cpp 定义，读方在 C 链接里导出）
+    uint64_t fun_stat_p1_cs_ns_get(int32_t idx) { return (idx >= 0 && idx < 3) ? g_p1_cs_ns[idx] : 0; }
+    uint64_t fun_stat_p1_cs_calls_get(void) { return g_p1_cs_calls; }
     uint64_t fun_stat_parse_ns_get(void) { return fun_stat_parse_ns; }
     uint64_t fun_stat_rebuild_ns_get(void) { return fun_stat_rebuild_ns; }
     uint64_t fun_stat_dom_max_ns_get(void) { return fun_stat_dom_max_ns; }

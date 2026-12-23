@@ -17,6 +17,19 @@
 #include "stylesheet.h"
 #include "table.h"
 
+// P1-CS：compute_styles 三段裸计时（不进 litehtml 的 perf.h，那个每次要哈希
+// 一个 string_view，实测把冷轮放大 3.7×）。全局变量由 adapter 侧 extern 读取。
+#include <chrono>
+
+uint64_t g_p1_cs_ns[3] = {0, 0, 0}; // 0=inline 1=vars 2=css_compute
+uint64_t g_p1_cs_calls = 0;
+
+static inline uint64_t p1_now_ns()
+{
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
 namespace litehtml
 {
 
@@ -449,6 +462,9 @@ namespace litehtml
         const char*   style = get_attr("style");
         document::ptr doc   = get_document();
 
+        ++g_p1_cs_calls;
+        const uint64_t p1_t0 = p1_now_ns();
+
         if(style)
         {
             // Element-attached styles are sorted after all style rules of the same importance, including the
@@ -459,10 +475,18 @@ namespace litehtml
             m_style.combine(inline_style);
         }
 
+        const uint64_t p1_t1 = p1_now_ns();
+        g_p1_cs_ns[0] += p1_t1 - p1_t0;
+
         m_style.subst_vars(this);
         m_selection_style.subst_vars(this);
 
+        const uint64_t p1_t2 = p1_now_ns();
+        g_p1_cs_ns[1] += p1_t2 - p1_t1;
+
         m_css->compute(this, doc);
+
+        g_p1_cs_ns[2] += p1_now_ns() - p1_t2;
 
         const element::ptr el_parent = parent();
         m_in_display_none_subtree =

@@ -182,6 +182,13 @@ pub const Page = struct {
                 nsToMs(@intCast(zf.fun_stat_create_ns_get())),
                 zf.fun_stat_elems_get(),
             });
+            // P1-CS：三段按页清零，直接读即可（不加和就是「其它」，即函数尾部与递归外开销）
+            std.debug.print("[p1cs] inline={d:.1} vars={d:.1} css={d:.1} calls={d}\n", .{
+                nsToMs(@intCast(zf.fun_stat_p1_cs_ns_get(0))),
+                nsToMs(@intCast(zf.fun_stat_p1_cs_ns_get(1))),
+                nsToMs(@intCast(zf.fun_stat_p1_cs_ns_get(2))),
+                zf.fun_stat_p1_cs_calls_get(),
+            });
             host_mod.printHostStats();
         }
         return p;

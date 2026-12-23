@@ -349,6 +349,9 @@ uint64_t fun_stat_parse_ns_get(void);
 uint64_t fun_stat_gumbo_ns_get(void);
 uint64_t fun_stat_create_ns_get(void);
 uint64_t fun_stat_elems_get(void);
+// P1-CS：compute_styles 三段裸计时（0=inline 1=vars 2=css_compute）+ 调用次数
+uint64_t fun_stat_p1_cs_ns_get(int32_t idx);
+uint64_t fun_stat_p1_cs_calls_get(void);
 uint64_t fun_stat_rebuild_ns_get(void);
 uint64_t fun_stat_dom_max_ns_get(void);
 uint64_t fun_stat_layout_ns_get(void);
