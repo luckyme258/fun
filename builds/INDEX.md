@@ -13,3 +13,4 @@
 | 12-23 17:31:05 | strip-incr | 37.9 | 53.8% | 100.0% | 40.8 | 0 | doc×1 lh-header×1 lh-source×2 other×14 zig×3 | 5,133,824B |
 | 12-23 17:33:13 | strip-default | 4.1 | 59.5% | 93.8% | 4.9 | 1 | doc×1 lh-header×1 lh-source×2 other×16 zig×2 | 5,133,824B |
 | 12-23 17:34:14 | strip-default2 | 51.5 | 54.2% | 97.1% | 55.8 | 0 | doc×1 lh-header×1 lh-source×2 other×18 zig×2 | 5,133,824B |
+| 12-23 17:38:44 | check-tables | 9.1 | 43.6% | 60.0% | 7.9 | 0 | lh-header×1 lh-source×2 zig×1 | 5,133,824B |

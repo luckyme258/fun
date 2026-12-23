@@ -114,6 +114,10 @@ namespace litehtml
         // render() skip the post-layout passes that would otherwise walk the tree for nothing.
         bool m_has_transforms  = false;
         bool m_has_fixed_boxes = false;
+        // 2026-12-23：这棵渲染树里有没有表格盒。没有的话 fix_tables_layout 直接退，
+        // 省掉 4 遍全树遍历（实测 36 ms / 120 KB 无表页，占 create 的 19%）。
+        // 由 element::create_render_item 边建树边标记，rebuild_render_tree 开头清零。
+        bool m_has_table_boxes = false;
         // Non-zero translations are part of m_pos after a render with transforms.
         bool m_translations_applied = false;
         // Number of container paint transforms currently active while drawing. It is updated by
@@ -408,6 +412,15 @@ bool                           media_changed();
         bool relayout_after_style_change(styles_update& update, const std::function<void(const position&)>& redraw_box);
         std::shared_ptr<render_item> relayout_root_for(const std::shared_ptr<render_item>& item,
                                                        const styles_update&                update) const;
+    public:
+        /// 建渲染树途中遇到 table 系 display 时由 element 调用（免得为一个判据加 friend）
+        void note_table_box()
+        {
+            m_has_table_boxes = true;
+        }
+
+    private:
+
         void                         rebuild_render_tree();
         // Regenerates all ::before/::after content in document order, resolving the quote keywords of the
         // `content` property against the document-wide quote nesting level. Returns true when any content

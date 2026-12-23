@@ -2814,6 +2814,8 @@ namespace litehtml
     void document::rebuild_render_tree()
     {
         LITEHTML_PERF_COUNT("document: render tree rebuilds");
+        // 新树重新标记：旧树有表不代表新树还有
+        m_has_table_boxes = false;
         // New render items have no computed intrinsic sizes and no layout yet.
         invalidate_layout_cache();
         // Reuse scroll state for surviving boxes; layout will clamp it to their new sizes.
@@ -3331,6 +3333,13 @@ void document::unshare_styles()
     void document::fix_tables_layout()
     {
         if(!m_root_render)
+        {
+            return;
+        }
+        // 2026-12-23：没有表格盒的页整段跳过。此前无论有没有表都要跑
+        // 4 趟 walk_render_tree × 直到 changed=false（无表页 = 1 轮 4 趟），
+        // 实测 36 ms / 120 KB 页 —— 而用户 16 个站里 14 个都没有表。
+        if(!m_has_table_boxes)
         {
             return;
         }

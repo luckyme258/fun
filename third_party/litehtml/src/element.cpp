@@ -877,6 +877,21 @@ namespace litehtml
     {
         std::shared_ptr<render_item> ret;
 
+        // 2026-12-23：边建树边给 document 打「这棵树里有表格盒」的标记。
+        // 这样 fix_tables_layout 在没有表的页上可以整段跳过（4 趟全树遍历 / 36 ms）。
+        // 判据覆盖全部 table 系 display —— 只要有一个，就走原来的完整定点循环，
+        // 宁可多跑也不漏（漏了表格会错位）。
+        if(auto d = css().get_display();
+           is_one_of(d, display_table, display_inline_table, display_table_row, display_table_row_group,
+                     display_table_header_group, display_table_footer_group, display_table_column,
+                     display_table_column_group, display_table_cell, display_table_caption))
+        {
+            if(auto doc = get_document())
+            {
+                doc->note_table_box();
+            }
+        }
+
         if(is_one_of(css().get_display(), display_table_column, display_table_column_group, display_table_footer_group,
                      display_table_header_group, display_table_row_group))
         {

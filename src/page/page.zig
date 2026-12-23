@@ -95,7 +95,10 @@ pub const Page = struct {
     }
 
     /// 同 `open`，但把四段耗时写进 `out`。两条路径共用同一段实现，避免计量版和产品版跑出两种行为。
-    pub fn openTimed(
+    extern fn fun_dbg_perf_start() void;
+extern fn fun_dbg_perf_print() void;
+
+pub fn openTimed(
         host: *host_mod.Host,
         url: []const u8,
         html: []const u8,
@@ -139,8 +142,14 @@ pub const Page = struct {
         if (want_phase) {
             zf.fun_stat_reset();
             host_mod.resetHostStats();
+            // litehtml 自带 LITEHTML_ENABLE_PERF 埋点（20+ 个 scope：create_node /
+            // compute_styles / parse_attributes / parse_linked_styles / sort_selectors …）。
+            // 没开 -Dlh-perf=true 时宏展开为空，无条件调也零成本；开了才有明细 ——
+            // 这是唯一能看清「create 里那 180 ms 花在哪」的办法。
+            fun_dbg_perf_start();
         }
         const doc = zf.fun_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.DocCreateFailed;
+        if (want_phase) fun_dbg_perf_print();
         out.parse += gfx.nowNs() - t_parse;
         errdefer zf.fun_doc_destroy(doc);
 
