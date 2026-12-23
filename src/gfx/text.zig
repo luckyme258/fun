@@ -896,6 +896,11 @@ pub const TextSystem = struct {
     /// T24-E：只存 advance 的度量缓存（cp -> 像素宽）。**不含位图**，
     /// 所以量宽度永远不会把字形光栅化。
     advs: std.AutoHashMapUnmanaged(u32, f32) = .empty,
+    /// 查过但主字体 + 整条回退链都量不出宽度的码点（负结果缓存）。
+    /// 没有这张表时，同样的 319 个生僻字每页都要把整条 dc 链重跑一遍：
+    /// 实测 [adv] prewarm gdi=90,802~133,720 us（400 us/字，GDI 逐级 font-linking），
+    /// 而 advs 里查不到就永远重来 —— 用户连看 16 个站，13 次都付了这 130 ms。
+    adv_miss: std.AutoHashMapUnmanaged(u32, void) = .empty,
     /// T24-E：measure 期间 > 0 —— 此刻只准量、不准画（cellFor 会拿它自检）
     measuring: u32 = 0,
     rasterized: usize = 0,
@@ -997,6 +1002,7 @@ pub const TextSystem = struct {
         self.scr.deinit();
         self.cache.deinit(self.alloc);
         self.advs.deinit(self.alloc);
+        self.adv_miss.deinit(self.alloc);
         self.face.deinit();
     }
 
@@ -1899,6 +1905,7 @@ pub const TextSystem = struct {
             i += need;
             if (cp < 0x20) continue;
             if (self.advs.contains(cp)) continue;
+            if (self.adv_miss.contains(cp)) continue; // 负结果：整条链都量不出来，别再跑一遍
             if (cn >= cap) break;
             cbuf[cn] = cp;
             cn += 1;
@@ -1919,7 +1926,13 @@ pub const TextSystem = struct {
         const cs = cbuf[0..cn2];
         g_prew_n = cn2;
         _t1 = qpcNs();
-        if (cn2 == 0) return;
+        if (cn2 == 0) {
+            // 全是已知无解的字（负结果缓存命中）：把后两段钉在 _t1，
+            // 否则 defer 里算 _t2-_t1 会用初值 _t0 减出 18446744073709526us 这种下溢假数
+            _t2 = _t1;
+            _t3 = _t1;
+            return;
+        }
         const n = cn2;
         const ids = alloc.alloc(u16, n) catch return;
         defer alloc.free(ids);
@@ -1997,6 +2010,7 @@ pub const TextSystem = struct {
         }
         for (rest.items) |cp| {
             g_bulk_fail += 1;
+            self.adv_miss.put(alloc, cp, {}) catch {};
             if (g_bulk_fail_cnt < g_bulk_fails.len) {
                 g_bulk_fails[g_bulk_fail_cnt] = cp;
                 g_bulk_fail_cnt += 1;
