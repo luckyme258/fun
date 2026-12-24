@@ -14,6 +14,129 @@
 
 ---
 
+## 0E　2026-12-23 23:0x–23:4x　T28-C：必应搜索页 `el_link` 3308 → 12 ms（预扫覆盖 62 → 92 张）
+
+> 一句话：**首屏慢的主因是 98 张样式表只预热到 62 张，30 多张在解析期逐个串行等 RTT**；不是排版，也不是样式匹配。
+> 详细取证与三份旧文档的口径裁决见 [`T28-C-样式表预扫覆盖-2026-12-24.md`](T28-C-样式表预扫覆盖-2026-12-24.md)。
+
+### 0E.1　测法与二进制
+
+- 机器：A4-5300 双核 / DDR3 4G，SYSTEM 会话无桌面；测量期间不起编译。
+- URL：`https://www.bing.com/search?q=%E6%99%AE%E4%BA%AC`（每次结果页布局不同，见 0E.4 口径提醒）。
+- 二进制（同一份源码）：
+  - Debug + 埋点 `-Dlh-perf=true`：26,603,520 B @ 12-23 23:23:50
+  - Debug 正式档：**26,331,648 B @ 12-23 23:43:16**
+  - ReleaseFast `-Dfast`：5,821,440 B @ 12-23 23:31:41 / 23:36:06 / 23:40:12（4/8/16 路三次）
+- 开关：`FUN_PHASE=1`、`FUN_IA_TIME=1`。
+
+### 0E.2　原文（Debug + 埋点，修复前：`max_urls=64`、4 路）
+
+```
+[pf] css urls=62 threads=4 ok=62 fail=0 969 ms
+[phase2] gumbo=177.6 create=7419.2 ms elems=458
+[phase]  parse=7422.9 layout=85.0 ms
+[perf]   解析排版 8500 ms
+[ttfp]   open->pixel=10250 js=797 net=610 ms
+```
+
+litehtml 自带 scope（顶层，非递归累计）：
+
+```
+[ia] parse: document::finalize_from_external_root: 6892 ms
+[ia] pa: el_link: 3308 ms
+[ia] parse: parse_attributes: 3313 ms
+[ia] parse: parse_linked_styles: 1770 ms
+[ia] parse: compute_styles: 1053 ms
+[ia] parse: apply_parsed_styles: 373 ms
+[ia] parse: rebuild_render_tree: 209 ms
+[ia] parse: document::parse_html: 151 ms
+[ia] parse: document::create_node: 58 ms
+[ia] parse: sort_selectors: 31 ms
+```
+
+宿主每次取表（`FUN_IA_TIME=1`，共 91 次）：
+
+```
+[ia] span=2us load=93us rest=19us total=115us          ← 命中页内缓存
+[ia] span=1us load=101994us rest=12us total=102009us    ← 走真实网络
+[ia] span=1us load=107313us rest=11us total=107326us
+load 合计 3575 ms，其中 >10 ms 的 30+ 次
+```
+
+### 0E.3　原文（修复后）
+
+`prefetch.max_urls` 64 → **128**、`max_workers` 4 → **8**。
+
+Debug + 埋点（`max_urls=128`、4 路）：
+
+```
+[pf] css urls=92 threads=4 ok=92 fail=0 1016 ms
+[phase2] gumbo=402.9 create=2966.2 ms elems=371
+[perf]   解析排版 4078 ms
+[ttfp]   open->pixel=5797 js=234 net=485 ms
+
+[ia] pa: el_link: 12 ms
+[ia] parse: parse_attributes: 13 ms
+[ia] parse: document::finalize_from_external_root: 2514 ms
+[ia] parse: parse_linked_styles: 1433 ms
+[ia] parse: compute_styles: 798 ms
+
+调用次数: 92      load 合计 9 ms，其中 >10ms 的有 0 次
+```
+
+Debug 正式档（无埋点、8 路）：
+
+```
+[pf] css urls=93 threads=8 ok=93 fail=0 781 ms
+[phase2] gumbo=278.3 create=2104.2 ms elems=479
+[perf]   解析排版 2969 ms
+[ttfp]   open->pixel=4204 js=234 net=485 ms
+```
+
+### 0E.4　结论与口径边界
+
+| 指标 | 修复前 | 修复后 | 说明 |
+|---|---|---|---|
+| 预扫到的表 | 62 张 / 969 ms | 92~93 张 / 703~781 ms | 覆盖 62/98 → 93/98 |
+| `pa: el_link` | **3308 ms** | **12 ms** | 结构性，不受页面内容影响 |
+| 取表 `load` 合计 | **3575 ms** | **9 ms** | 92 次全部命中页内缓存，一次网络没走 |
+| `finalize` | 6892 ms | 2514 ms | — |
+| `create` | 7419 ms | 2104~2966 ms | Debug 档 |
+| `open->pixel` | 10250 ms | 4204 ms（Debug）/ 2578 ms（ReleaseFast） | — |
+
+**口径提醒（必须一起引）**：必应每次返回的结果页布局不同（`elems` 371~479、`可滚高度` 521~1298），
+`create` / `open->pixel` 的绝对毫秒有 ±30% 波动。**跨轮比速度只能比 `el_link` / `load 合计` 这类结构性指标**，
+绝对毫秒只作量级。
+
+### 0E.5　并发路数实测（当 90 张表全部进预扫后）
+
+| 路数 | 预扫耗时（90~93 张，ReleaseFast） | 备注 |
+|---|---|---|
+| 4 | 1407 ms | 改造后基线 |
+| **8** | **703 ms** | **定为默认** |
+| 16 | 578 / 1016 ms（两次） | 2 核线程切换开销吞掉收益，抖动大 |
+
+4→8 完全减半 → 瓶颈是 RTT 堆叠而非 CPU；8→16 不稳定 → 定 8。
+
+### 0E.6　Debug vs ReleaseFast（同源码同页，只换优化档）
+
+| 项 | Debug | ReleaseFast | 倍率 |
+|---|---|---|---|
+| `gumbo` | 278~403 ms | **13.7~35 ms** | **20~30×** |
+| `create` | 2104~2966 ms | **641~650 ms** | 4.5× |
+| `open->pixel` | 4204 ms | **2578 ms** | 1.6× |
+
+**C++ 侧（litehtml + gumbo）在 Debug 是 `-O0`，慢 20~30 倍。判断真实用户体验速度必须用 `-Dfast`；
+Debug 档的数只能用于同档对比。** 交付自测仍按 A3 打 Debug。
+
+### 0E.7　未清的账
+
+- `[atlas] disk=0`（292 次 miss 全部重新光栅化）：字形磁盘缓存**写了从不读**，规格与契约都对，接线没闭环。
+- `parse_linked_styles` 1433 ms（Debug）/ ~150 ms（ReleaseFast）：解析 90 张表文本，`-O0` 放大，未单独优化。
+- 本轮改动**未提交**：`src/net/prefetch.zig`（两个常量）、`src/platform/litehtml_adapter.cpp`（埋点转存）、`src/page/page.zig`（`[ia]` 打印）。
+
+---
+
 ## 0D　2026-12-22 23:1x　WPT 基线改口径：跑测器的 JS 引擎从 -O0 换到 -O2，全量 -68%
 
 > **本节取代 §0C 的耗时数字**。§0C 的内存数字仍然有效。
