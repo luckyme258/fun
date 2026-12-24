@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <algorithm>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,13 @@ namespace
 // T24-0：createFromString 全程耗时 + 建出来的元素数（[phase2] 用）
 uint64_t g_t24_create_ns = 0;
 uint64_t g_t24_elems = 0;
+// T28-B：布局体检计数（[domstat] 用），以及实际注入的 html 高度（0 = 没注入）
+int64_t g_ds[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+int64_t g_t28b_inj = 0;
+// T28-B：塌陷容器取样 —— 深度浅（<=3）、宽>0 却高<=0 的盒子，最多记 8 个。
+// 必应首页 400+ 个元素高 0，只报总数指不出是哪个容器塌的。
+std::string g_zc_desc[8];
+int64_t g_zc_n = 0;
 namespace
 {
 constexpr size_t kCssRxBytes   = 512 * 1024;
@@ -72,10 +80,30 @@ extern "C" void fun_dbg_perf_start()
     litehtml::perf::instance().start();
 }
 
+// litehtml 的 perf::print_all() 用 std::cout 打到 stdout。fun 是 GUI 程序，
+// stdout 没有控制台接收，输出会静默丢失（2026-12-23 实测：-Dlh-perf=true 编出来
+// 一行 ia 都没有）。这里把 cout 临时换成 ostringstream，结果存进全局，
+// 由 Zig 侧经 fun_perf_text / fun_perf_text_len 读出再走 std.debug.print（进 FUN_LOG）。
+static std::string g_perf_text;
+
 extern "C" void fun_dbg_perf_print()
 {
     litehtml::perf::instance().stop();
+    std::ostringstream oss;
+    std::streambuf* old = std::cout.rdbuf(oss.rdbuf());
     litehtml::perf::instance().print_all();
+    std::cout.rdbuf(old);
+    g_perf_text = oss.str();
+}
+
+extern "C" const char* fun_perf_text()
+{
+    return g_perf_text.c_str();
+}
+
+extern "C" int fun_perf_text_len()
+{
+    return static_cast<int>(g_perf_text.size());
 }
 
 extern "C" void fun_dbg_print_calls()
@@ -271,6 +299,127 @@ namespace
         return fun_color{c.red, c.green, c.blue, c.alpha};
     }
 
+    // ---------------- 深色模式（2026-12-23） ----------------
+    // 目标：把「白底黑字」的页面翻成「深底浅字」，和本来就是暗色的外壳
+    // （chrome_bg 0x22252C）对齐。
+    //
+    // 为什么放在这一层：litehtml 给出的每一个颜色都必须经过 to_color，
+    // 在这一个函数里收口就够了 —— 不用改 litehtml 源码，也不用等插件体系。
+    // 图片走 draw_image（不经过 to_color），所以照片/插画不会被反色。
+    //
+    // 参数全部由 Zig 侧注入（见 fun_theme_set），**这里不写死任何配色**：
+    // 底色想要纯黑还是深灰、字想要多白，都是用户改 theme.conf 的事，
+    // 不该为了换个灰度重编一次程序。
+    enum color_role
+    {
+        role_keep = 0,
+        role_bg,   // 背景、边框、渐变 —— 亮色压暗
+        role_fg,   // 文字、列表符号、控件标记 —— 暗色提亮
+    };
+
+    struct theme_params
+    {
+        // 默认**关**。必须关：探针（probe_t4_drawlist / probe_t7d_mutate 之类）不调
+        // fun_theme_set，如果这里默认开着，它们拿到的颜色会全被翻掉、像素断言整片失败。
+        // 只有主程序 main.zig 读完 theme.conf 后显式注入，才会真正开起来。
+        int32_t dark  = 0;
+        int32_t bg_r  = 0, bg_g = 0, bg_b = 0;          // 默认纯黑底
+        int32_t fg_r  = 242, fg_g = 244, fg_b = 248;    // 默认近白字
+        int32_t mid   = 12;                             // 中间层次强度 0..100
+    };
+
+    static theme_params g_theme;
+
+    // 注意：这里只是"把参数存进 g_theme"。真正对外的 C 入口在文件末尾的
+    // extern "C" 块里（fun_theme_set）—— 匿名 namespace 里定义 extern "C"
+    // 函数虽然多数编译器能过，但符号链接规则容易踩坑，不放这儿。
+    inline void theme_apply(int32_t dark,
+                            int32_t bg_r, int32_t bg_g, int32_t bg_b,
+                            int32_t fg_r, int32_t fg_g, int32_t fg_b,
+                            int32_t mid)
+    {
+        g_theme.dark = (dark != 0) ? 1 : 0;
+        g_theme.bg_r = bg_r;
+        g_theme.bg_g = bg_g;
+        g_theme.bg_b = bg_b;
+        g_theme.fg_r = fg_r;
+        g_theme.fg_g = fg_g;
+        g_theme.fg_b = fg_b;
+        g_theme.mid  = (mid < 0) ? 0 : ((mid > 100) ? 100 : mid);
+    }
+
+    inline bool dark_mode()
+    {
+        return g_theme.dark != 0;
+    }
+
+    inline uint32_t luma601(int r, int g, int b)
+    {
+        return static_cast<uint32_t>(r * 299 + g * 587 + b * 114) / 1000u;
+    }
+
+    inline uint8_t clamp_u8(int v)
+    {
+        return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+    }
+
+    // 阈值按「看起来是不是白底 / 黑字」定，不是精确感知模型。
+    // 底色、字色、层次强度都是外部参数；只有"哪一段算白底、哪一段算黑字"这
+    // 两条分界线留在这里 —— 它们是算法的一部分，不属于配色。
+    inline fun_color to_color_role(const web_color& c, color_role role)
+    {
+        if (role == color_role::role_keep || !dark_mode() || c.alpha == 0)
+            return fun_color{c.red, c.green, c.blue, c.alpha};
+
+        int r = c.red, g = c.green, b = c.blue;
+        const uint32_t L = luma601(r, g, b);
+
+        if (role == color_role::role_bg)
+        {
+            if (L >= 205)                    // 纯白 / 近白底 -> 用户设的底色（默认纯黑）
+            {
+                r = g_theme.bg_r;
+                g = g_theme.bg_g;
+                b = g_theme.bg_b;
+            }
+            else if (L >= 120)               // 中亮块 -> 在底色上加一点层次（mid 控制强度）
+            {
+                const int k   = static_cast<int>((L - 120) * 100u / 85u);   // 0..100，越亮越大
+                const int mul = 100 - k;                                     // 越亮越接近纯底色
+                const int or_ = (255 - g_theme.bg_r) * g_theme.mid / 100;
+                const int og  = (255 - g_theme.bg_g) * g_theme.mid / 100;
+                const int ob  = (255 - g_theme.bg_b) * g_theme.mid / 100;
+                r = g_theme.bg_r + static_cast<int>(or_ * mul / 100);
+                g = g_theme.bg_g + static_cast<int>(og  * mul / 100);
+                b = g_theme.bg_b + static_cast<int>(ob  * mul / 100);
+            }
+            // L < 120：本来就是深色块 / 深边框，保持原样
+        }
+        else
+        {
+            if (L <= 70)                     // 近黑字 -> 用户设的字色（默认近白）
+            {
+                r = g_theme.fg_r;
+                g = g_theme.fg_g;
+                b = g_theme.fg_b;
+            }
+            else if (L < 160)                // 中灰字 -> 从字色往下压 0~16%，保住层次
+            {
+                const int k     = static_cast<int>((L - 70) * 100u / 90u);
+                const int scale = 100 - k * 16 / 100;
+                r = g_theme.fg_r * scale / 100;
+                g = g_theme.fg_g * scale / 100;
+                b = g_theme.fg_b * scale / 100;
+            }
+            // L >= 160：暗主题站点自己的亮字，保持
+        }
+
+        return fun_color{clamp_u8(r), clamp_u8(g), clamp_u8(b), c.alpha};
+    }
+
+    inline fun_color to_color_bg(const web_color& c) { return to_color_role(c, color_role::role_bg); }
+    inline fun_color to_color_fg(const web_color& c) { return to_color_role(c, color_role::role_fg); }
+
     // litehtml 的裁剪是单链表（内层在前）。这里摊平成定长数组，交给渲染器逐层求交。
     inline void fill_clip(const clipping* clip, fun_clip* out)
     {
@@ -287,7 +436,7 @@ namespace
         fun_edge e;
         e.width = b.width.value();
         e.style = static_cast<int32_t>(b.style);
-        e.color = to_color(b.color);
+        e.color = to_color_bg(b.color);
         return e;
     }
 
@@ -315,6 +464,11 @@ class zig_canvas final : public litehtml::document_container
         m_vh = h;
     }
 
+    // T28-B：给 fun_doc_create 用。根元素的百分比高度需要一个确定值来锚，
+    // 而 litehtml 的根盒没有 initial containing block 可参照。
+    int32_t vw() const { return m_vw; }
+    int32_t vh() const { return m_vh; }
+
     // ---- 字体 ----
     litehtml::uint_ptr create_font(const litehtml::font_description& descr, const litehtml::document*,
                                    litehtml::font_metrics* fm) override
@@ -328,7 +482,7 @@ class zig_canvas final : public litehtml::document_container
         d.style              = static_cast<int32_t>(descr.style);
         d.weight             = descr.weight;
         d.decoration_line    = descr.decoration_line;
-        d.decoration_color   = to_color(descr.decoration_color);
+        d.decoration_color   = to_color_fg(descr.decoration_color);
         d.decoration_thickness = -1;
 
         fun_font_metrics m;
@@ -365,7 +519,7 @@ class zig_canvas final : public litehtml::document_container
         if (!m_host.draw_text || !text) return;
         fun_clip clip;
         fill_clip(opt.clip, &clip);
-        m_host.draw_text(m_host.user, text, opt.font, to_color(opt.color), to_rect(opt.pos), &clip);
+        m_host.draw_text(m_host.user, text, opt.font, to_color_fg(opt.color), to_rect(opt.pos), &clip);
     }
 
     // ---- 列表标记 ----
@@ -375,7 +529,7 @@ class zig_canvas final : public litehtml::document_container
         if (!m_host.draw_list_marker) return;
         fun_list_marker m;
         m.marker_type   = static_cast<int32_t>(marker.marker_type);
-        m.color         = to_color(marker.color);
+        m.color         = to_color_fg(marker.color);
         m.pos           = to_rect(marker.pos);
         m.index         = marker.index;
         m.image_id      = marker.image_id.has_value() ? static_cast<uintptr_t>(*marker.image_id) : 0;
@@ -394,7 +548,7 @@ class zig_canvas final : public litehtml::document_container
         fill_bg_layer(layer, &l);
         fun_clip c;
         fill_clip(clip, &c);
-        m_host.draw_solid_fill(m_host.user, &l, to_color(color), &c);
+        m_host.draw_solid_fill(m_host.user, &l, to_color_bg(color), &c);
     }
 
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer& layer,
@@ -404,7 +558,7 @@ class zig_canvas final : public litehtml::document_container
         std::vector<fun_stop> stops;
         stops.reserve(gradient.color_points.size());
         for (const auto& cp : gradient.color_points)
-            stops.push_back(fun_stop{cp.offset, to_color(cp.color)});
+            stops.push_back(fun_stop{cp.offset, to_color_bg(cp.color)});
 
         fun_gradient g{};
         g.kind       = FUN_GRADIENT_LINEAR;
@@ -425,7 +579,7 @@ class zig_canvas final : public litehtml::document_container
         std::vector<fun_stop> stops;
         stops.reserve(gradient.color_points.size());
         for (const auto& cp : gradient.color_points)
-            stops.push_back(fun_stop{cp.offset, to_color(cp.color)});
+            stops.push_back(fun_stop{cp.offset, to_color_bg(cp.color)});
 
         fun_gradient g{};
         g.kind       = FUN_GRADIENT_RADIAL;
@@ -446,7 +600,7 @@ class zig_canvas final : public litehtml::document_container
         std::vector<fun_stop> stops;
         stops.reserve(gradient.color_points.size());
         for (const auto& cp : gradient.color_points)
-            stops.push_back(fun_stop{cp.offset, to_color(cp.color)});
+            stops.push_back(fun_stop{cp.offset, to_color_bg(cp.color)});
 
         fun_gradient g{};
         g.kind       = FUN_GRADIENT_CONIC;
@@ -520,7 +674,7 @@ class zig_canvas final : public litehtml::document_container
         if (!m_host.draw_combobox_marker) return;
         fun_clip c;
         fill_clip(clip, &c);
-        m_host.draw_combobox_marker(m_host.user, to_rect(pos), to_color(color), &c);
+        m_host.draw_combobox_marker(m_host.user, to_rect(pos), to_color_fg(color), &c);
     }
 
     void draw_checkbox_marker(litehtml::uint_ptr, const litehtml::position& pos, const litehtml::web_color& color,
@@ -529,7 +683,7 @@ class zig_canvas final : public litehtml::document_container
         if (!m_host.draw_checkbox_marker) return;
         fun_clip c;
         fill_clip(clip, &c);
-        m_host.draw_checkbox_marker(m_host.user, to_rect(pos), to_color(color), &c);
+        m_host.draw_checkbox_marker(m_host.user, to_rect(pos), to_color_fg(color), &c);
     }
 
     // ---- 环境 ----
@@ -727,6 +881,25 @@ void* fun_doc_create(void* canvas, const char* html, int32_t html_len)
 {
     if (!canvas || !html) return nullptr;
     std::string src(html, html_len > 0 ? static_cast<size_t>(html_len) : std::strlen(html));
+    // T28-B：litehtml 的根元素没有 initial containing block，`html{height:100%}` 会被
+    // 算成 0，于是 `body{height:100%}`、`.hpapp{height:100%}`、`.hp_body{height:100%}`
+    // 这一整条链全塌成 0，再被 `overflow:hidden` 一裁 —— 必应首页因此整页空白（实测
+    // elems=274 正常建树、layout 只跑 12.8 ms、可滚高度 0、只剩 position:fixed 的
+    // 19 个形状）。把视口高作为 html 的确定高度注进去，让百分比链有基。只对写了
+    // `height:100%` 的页面生效，按内容撑高的普通页面不受影响。
+    {
+        const int32_t vh = static_cast<zig_canvas*>(canvas)->vh();
+        g_t28b_inj = 0;
+        if (vh > 0) {
+            char inj[128];
+            std::snprintf(inj, sizeof(inj), "<style>html{height:%dpx !important;}</style>", vh);
+            size_t at = src.find("</head>");
+            if (at == std::string::npos) at = src.find("<body");
+            if (at == std::string::npos) at = 0;
+            src.insert(at, inj);
+            g_t28b_inj = vh;
+        }
+    }
     // T24-0：[phase2] 的真实入口在这里 —— gumbo 是 createFromString 内部直接调的，
     // 原来埋在 append_children_from_string（JS 改 DOM 那条路）所以永远是 0。
     g_calls_create_element = 0;
@@ -787,6 +960,97 @@ void fun_doc_set_viewport(void* doc, int32_t width, int32_t height)
     (void)width;
     (void)height;
     // 视口变化通过 fun_canvas_set_viewport 生效，下次 render 会重新排版。
+}
+
+// ---------------------------------------------------------------------------
+// T28-B：布局体检
+//
+// 必应首页 elems=274、layout 只跑 12.8 ms、最终只画出 19 个形状。光看 shapes 数
+// 判不出「元素被排到哪去了」，所以这里在 render 之后把整棵元素树走一遍，按落点
+// 分类计数：宽高是否为正、落点在不在视口里、有文字的节点有几个、文字跑到视口外的
+// 有几个。数据经 fun_stat_dom_get 交给 Zig 侧打印，跟 g_t24_elems 同一套做法 ——
+// 不让 C++ 自己写日志文件，格式和落点统一归 Zig。
+// ---------------------------------------------------------------------------
+namespace
+{
+void dom_stat_walk(const std::shared_ptr<litehtml::element>& root, int32_t vw, int32_t vh)
+{
+    if (!root) return;
+    struct item_t
+    {
+        std::shared_ptr<litehtml::element> el;
+        int32_t depth;
+    };
+    std::vector<item_t> stack;
+    stack.push_back(item_t{root, 0});
+    while (!stack.empty())
+    {
+        const item_t it = stack.back();
+        stack.pop_back();
+        std::shared_ptr<litehtml::element> el = it.el;
+        if (!el) continue;
+        g_ds[0] += 1;
+        const litehtml::position p = el->get_placement();
+        const int64_t pw = static_cast<int64_t>(p.width.value());
+        const int64_t ph = static_cast<int64_t>(p.height.value());
+        const int64_t px = static_cast<int64_t>(p.x.value());
+        const int64_t py = static_cast<int64_t>(p.y.value());
+        if (pw > 0 && ph > 0) g_ds[1] += 1;
+        if (px + pw > 0 && py + ph > 0 && px < vw && py < vh) g_ds[2] += 1;
+        if (ph <= 0) g_ds[3] += 1;
+        if (pw <= 0) g_ds[4] += 1;
+        std::string text;
+        el->get_text(text);
+        if (!text.empty())
+        {
+            g_ds[5] += 1;
+            g_ds[6] += static_cast<int64_t>(text.size());
+            if (py >= vh || px >= vw) g_ds[7] += 1;
+            // 有字 + 有尺寸 + 落点在视口内 —— 这才是「本来就该画出字」的节点。
+            // 它跟 shapes 数对不上，就说明问题在绘制/裁剪，不在布局。
+            if (pw > 0 && ph > 0 && px + pw > 0 && py + ph > 0 && px < vw && py < vh) g_ds[10] += 1;
+        }
+        if (py + ph > g_ds[8]) g_ds[8] = py + ph;
+        if (px + pw > g_ds[9]) g_ds[9] = px + pw;
+        // 浅层塌陷盒子：宽撑开了却高 0，正是裁剪链的源头
+        if (it.depth <= 3 && pw > 0 && ph <= 0 && g_zc_n < 8)
+        {
+            const char* tag = el->get_tagName() ? el->get_tagName() : "?";
+            const char* cls = el->get_attr("class");
+            char buf[288];
+            std::snprintf(buf, sizeof(buf), "%s[%.40s] xy=%d,%d wh=%d,%d d=%d",
+                          tag, cls ? cls : "", static_cast<int>(px), static_cast<int>(py),
+                          static_cast<int>(pw), static_cast<int>(ph), static_cast<int>(it.depth));
+            g_zc_desc[g_zc_n] = buf;
+            g_zc_n += 1;
+        }
+        for (const auto& ch : el->children()) stack.push_back(item_t{ch, it.depth + 1});
+    }
+}
+} // namespace
+
+void fun_doc_stat(void* doc, int32_t viewport_w, int32_t viewport_h)
+{
+    for (int i = 0; i < 12; ++i) g_ds[i] = 0;
+    g_zc_n = 0;
+    if (!doc) return;
+    auto& d = *static_cast<litehtml::document::ptr*>(doc);
+    dom_stat_walk(d->root(), viewport_w, viewport_h);
+}
+
+int64_t fun_stat_dom_get(int32_t which)
+{
+    if (which == 11) return g_t28b_inj;
+    if (which < 0 || which > 10) return 0;
+    return g_ds[which];
+}
+
+int64_t fun_stat_zc_count(void) { return g_zc_n; }
+
+const char* fun_stat_zc_desc(int32_t idx)
+{
+    if (idx < 0 || idx >= g_zc_n) return nullptr;
+    return g_zc_desc[idx].c_str();
 }
 
 // ---------------------------------------------------------------------------
@@ -1270,6 +1534,16 @@ fun_node fun_node_child_at2(void* doc, fun_node node, int32_t index)
     const auto& kids = e->children();
     if(index >= static_cast<int32_t>(kids.size())) return 0;
     return as_node(kids[static_cast<size_t>(index)].get());
+}
+
+// T27：主题参数的 C 入口。放在文件末尾这个 extern "C" 块里，和别的对外函数一处，
+// 不用担心中间匿名 namespace 的链接属性。
+void fun_theme_set(int32_t dark,
+                   int32_t bg_r, int32_t bg_g, int32_t bg_b,
+                   int32_t fg_r, int32_t fg_g, int32_t fg_b,
+                   int32_t mid)
+{
+    theme_apply(dark, bg_r, bg_g, bg_b, fg_r, fg_g, fg_b, mid);
 }
 
 } // extern "C"

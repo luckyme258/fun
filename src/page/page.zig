@@ -97,6 +97,10 @@ pub const Page = struct {
     /// 同 `open`，但把四段耗时写进 `out`。两条路径共用同一段实现，避免计量版和产品版跑出两种行为。
     extern fn fun_dbg_perf_start() void;
 extern fn fun_dbg_perf_print() void;
+// perf::print_all() 打去 stdout（GUI 程序无控制台，会丢）。adapter 把它转存进全局字符串，
+// 这两个函数取出来，由下面 [ia] 段逐行打出去。
+extern fn fun_perf_text() [*:0]const u8;
+extern fn fun_perf_text_len() c_int;
 
 pub fn openTimed(
         host: *host_mod.Host,
@@ -149,13 +153,41 @@ pub fn openTimed(
             fun_dbg_perf_start();
         }
         const doc = zf.fun_doc_create(canvas, html.ptr, @intCast(html.len)) orelse return error.DocCreateFailed;
-        if (want_phase) fun_dbg_perf_print();
+        if (want_phase) {
+            fun_dbg_perf_print();
+            const pn = fun_perf_text_len();
+            if (pn > 0) {
+                const pt = fun_perf_text();
+                var it = std.mem.splitScalar(u8, pt[0..@intCast(pn)], '\n');
+                while (it.next()) |line| {
+                    if (line.len == 0) continue;
+                    std.debug.print("[ia] {s}\n", .{line});
+                }
+            }
+        }
         out.parse += gfx.nowNs() - t_parse;
         errdefer zf.fun_doc_destroy(doc);
 
         const t_layout = gfx.nowNs();
         const h = zf.fun_doc_render(doc, width);
         out.layout += gfx.nowNs() - t_layout;
+        // T28-B：排版完了元素到底落在哪。必应首页 elems=274 却只画出 19 个形状，
+        // 没有这一行就只能猜「是排到视口外了」还是「压根没生成绘制指令」。
+        if (want_phase) {
+            zf.fun_doc_stat(doc, width, height);
+            std.debug.print("[domstat] total={d} sized={d} inview={d} zero_h={d} zero_w={d} withtext={d} chars={d} txt_off={d} max_bottom={d} max_right={d} drawable={d} inj_vh={d}\n", .{
+                zf.fun_stat_dom_get(0),  zf.fun_stat_dom_get(1),  zf.fun_stat_dom_get(2),
+                zf.fun_stat_dom_get(3),  zf.fun_stat_dom_get(4),  zf.fun_stat_dom_get(5),
+                zf.fun_stat_dom_get(6),  zf.fun_stat_dom_get(7),  zf.fun_stat_dom_get(8),
+                zf.fun_stat_dom_get(9),  zf.fun_stat_dom_get(10), zf.fun_stat_dom_get(11),
+            });
+            var zi: i32 = 0;
+            const zn = zf.fun_stat_zc_count();
+            while (zi < zn) : (zi += 1) {
+                const dp = zf.fun_stat_zc_desc(zi) orelse continue;
+                std.debug.print("[domzero] {d}: {s}\n", .{ zi, std.mem.span(dp) });
+            }
+        }
         const url_copy = try alloc.dupe(u8, url);
         errdefer alloc.free(url_copy);
 

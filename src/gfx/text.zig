@@ -337,10 +337,59 @@ pub var atlas_hit: u64 = 0;
 pub var atlas_miss: u64 = 0;
 pub var atlas_disk: u64 = 0;
 
+/// T28-A 取证：整条回退链都取不到墨迹、被静默当空白画掉的码点。
+/// 只在最终出口计（cellFor 里回退链走完 rect 仍为 null）——单个 face 没有某字是
+/// 正常的，回退链还会救；救不回来才是「这个字真的消失了」。
+pub var g_blank_final: u64 = 0;
+pub var g_blank_cps: [48]u32 = undefined;
+pub var g_blank_cp_n: usize = 0;
+pub var g_blank_more: u64 = 0;
+
+/// 真空白类（空格/换行/制表/各种空格/零宽）本来就没墨迹，不能算缺字，
+/// 否则每页都会被几百个空格淹没，真缺的字反而看不见。
+fn isBlankCp(cp: u32) bool {
+    return switch (cp) {
+        0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x200B,
+        0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF => true,
+        0x2000...0x200A => true,
+        else => false,
+    };
+}
+
+fn noteBlankCp(cp: u32) void {
+    if (isBlankCp(cp)) return;
+    g_blank_final += 1;
+    var i: usize = 0;
+    while (i < g_blank_cp_n) : (i += 1) {
+        if (g_blank_cps[i] == cp) return;
+    }
+    if (g_blank_cp_n < g_blank_cps.len) {
+        g_blank_cps[g_blank_cp_n] = cp;
+        g_blank_cp_n += 1;
+    } else g_blank_more += 1;
+}
+
+pub fn printBlankStats() void {
+    std.debug.print("[glyphblank] blank={d} distinct={d} more={d}", .{
+        g_blank_final, g_blank_cp_n, g_blank_more,
+    });
+    var i: usize = 0;
+    while (i < g_blank_cp_n) : (i += 1) {
+        if (i == 0) std.debug.print(" cps=", .{});
+        std.debug.print("U+{X}", .{g_blank_cps[i]});
+        const last = i + 1 == g_blank_cp_n;
+        if (!last) std.debug.print(",", .{});
+    }
+    std.debug.print("\n", .{});
+}
+
 pub fn resetAtlasStats() void {
     atlas_hit = 0;
     atlas_miss = 0;
     atlas_disk = 0;
+    g_blank_final = 0;
+    g_blank_cp_n = 0;
+    g_blank_more = 0;
 }
 
 pub fn printAtlasStats() void {
@@ -1813,7 +1862,12 @@ pub const TextSystem = struct {
                     break;
                 }
             }
-            if (cell.g.rect == null) cell.adv = self.extentAdv(self.dc orelse return cell, cp);
+            if (cell.g.rect == null) {
+                // T28-A：回退链走完还没墨迹 = 这个码点在本机所有 face 里都取不到轮廓，
+                // 它会被当空白画掉（不是没提交绘制，是位图是空的）。记一笔。
+                noteBlankCp(cp);
+                cell.adv = self.extentAdv(self.dc orelse return cell, cp);
+            }
         }
 
         try self.cache.put(self.alloc, cp, cell);

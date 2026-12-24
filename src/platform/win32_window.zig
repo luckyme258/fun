@@ -420,6 +420,14 @@ fn wndProc(h: ?HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isize {
     }
 }
 
+// ---- DWM：把系统标题栏切成深色并对齐到主题（T27）--------------------------
+// 原生标题栏（最小化/最大化/关闭）不归我们画，只能靠 DWM 属性改：
+//   20 / 19 = DWMWA_USE_IMMERSIVE_DARK_MODE（Win11 / 20H1 用 20，1809 用 19）
+//   35      = DWMWA_CAPTION_COLOR（COLORREF，Win11 22H2+）
+//   36      = DWMWA_TEXT_COLOR
+// 老系统上这些属性会被拒（返回非 0），拒了就当没这回事，窗口本身不受影响。
+extern "dwmapi" fn DwmSetWindowAttribute(hwnd: HWND, attr: u32, pv: *const anyopaque, cb: u32) callconv(.winapi) i32;
+
 pub const Window = struct {
     hwnd: HWND,
 
@@ -470,6 +478,21 @@ pub const Window = struct {
         _ = ShowWindow(hwnd, SW_SHOW);
         _ = UpdateWindow(hwnd);
         return .{ .hwnd = hwnd };
+    }
+
+    /// 标题栏跟随主题（T27）。bg/fg 是普通 RGB（0xRRGGBB），内部转成 COLORREF(0x00BBGGRR)。
+    /// 只在 dark=true 时改颜色；关掉深色就把标题栏交回系统。
+    pub fn setCaptionTheme(self: Window, dark: bool, bg: u32, fg: u32) void {
+        var on: i32 = if (dark) 1 else 0;
+        if (DwmSetWindowAttribute(self.hwnd, 20, &on, @sizeOf(i32)) != 0) {
+            _ = DwmSetWindowAttribute(self.hwnd, 19, &on, @sizeOf(i32));
+        }
+        if (!dark) return;
+        // RGB -> COLORREF：0x00BBGGRR
+        const cap: u32 = ((bg & 0xFF) << 16) | (bg & 0x00FF00) | ((bg >> 16) & 0xFF);
+        const txt: u32 = ((fg & 0xFF) << 16) | (fg & 0x00FF00) | ((fg >> 16) & 0xFF);
+        _ = DwmSetWindowAttribute(self.hwnd, 35, &cap, @sizeOf(u32));
+        _ = DwmSetWindowAttribute(self.hwnd, 36, &txt, @sizeOf(u32));
     }
 
     pub fn clientSize(self: Window) struct { w: u32, h: u32 } {

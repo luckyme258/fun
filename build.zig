@@ -655,6 +655,9 @@ pub fn build(b: *std.Build) void {
     });
     app_mod.link_libc = true;
     app_mod.link_libcpp = true;
+    // T27：标题栏跟随主题要 DwmSetWindowAttribute。mingw 默认库里有 user32/gdi32，
+    // 但**不含** dwmapi —— 不显式链，链接期就报 undefined symbol。
+    app_mod.linkSystemLibrary("dwmapi", .{});
     app_mod.addIncludePath(b.path("include"));
     for (lh_incs) |q| app_mod.addSystemIncludePath(lh_root.path(b, q));
     // adapter 已在上面编成共享 object（T20），这里只引用

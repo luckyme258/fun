@@ -121,7 +121,15 @@ pub const Budget = struct {
 
     fn overBudget(self: *Budget, now: i64) bool {
         if (self.caps.budget_ms == 0) return true;
-        return now - self.started_ms > @as(i64, @intCast(self.caps.budget_ms));
+        // T28-C：预算按「为了图已经花掉多少毫秒」算，不按「页面打开后过了多久」。
+        // 原来用 now - started_ms：必应搜索页 open->pixel 4.4 s、预算 4 s，于是绘制时
+        // 每一张图都被判 over_budget —— logo 和所有缩略图全空（实测 11 次 SKIP 全是
+        // 这一条）。fetch_ms_total 在每次抓取后累加，语义正是「图这条路已经付出多少
+        // 时间」，这才是该封顶的量；页面自己慢不该牵连图片。
+        // now 不再参与判定，但保留参数：抓取本身仍受 timeout_ms、max_images、
+        // max_image_bytes、max_total_bytes 四道闸门约束。
+        _ = now;
+        return self.fetch_ms_total > @as(i64, @intCast(self.caps.budget_ms));
     }
 };
 

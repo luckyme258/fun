@@ -224,6 +224,19 @@ void fun_doc_draw(void* doc, int32_t offset_x, int32_t offset_y, const fun_rect*
 // 视口尺寸变化（会触发重新排版，下次 render 生效）
 void fun_doc_set_viewport(void* doc, int32_t width, int32_t height);
 
+// 布局体检（T28-B）：render 之后把整棵元素树按落点分类计数。
+// 存在的理由：必应首页 elems=274 却只画出 19 个形状，光看 shapes 数判不出元素被排到哪去了。
+// which 取 fun_stat_dom_get：
+//   0=元素总数  1=宽高都>0  2=落在视口内  3=高<=0  4=宽<=0
+//   5=有文字    6=文字字符数  7=文字在视口外  8=最远下边界  9=最右边界
+//  10=有文字+有尺寸+在视口内（本该画出字）  11=实际注入的 html 高度（0=没注入）
+void    fun_doc_stat(void* doc, int32_t viewport_w, int32_t viewport_h);
+int64_t fun_stat_dom_get(int32_t which);
+
+// 浅层塌陷盒子取样（深度<=3、宽>0 却高<=0 的容器），最多 8 个
+int64_t     fun_stat_zc_count(void);
+const char* fun_stat_zc_desc(int32_t idx);
+
 // ---------------------------------------------------------------------------
 // 可变树（T7-D）
 //
@@ -356,6 +369,26 @@ uint64_t fun_stat_rebuild_ns_get(void);
 uint64_t fun_stat_dom_max_ns_get(void);
 uint64_t fun_stat_layout_ns_get(void);
 uint64_t fun_stat_layout_n_get(void);
+
+// ---------------------------------------------------------------------------
+// 主题（深色模式）参数注入
+//
+// 为什么做成参数而不是写死：底色深浅（纯黑 / 深灰 / 浅灰）和字色是**用户自己要调**
+// 的东西，写死在 C++ 里改一次就得重编一次。Zig 侧从
+//   %LOCALAPPDATA%\\fun\\theme.conf
+// 读出来，启动时调一次；不调就用内部默认值，绝不因为缺配置而崩。
+//
+//   dark        0 = 关（页面原色），1 = 开
+//   bg_r/g/b    浅底（白 / 近白）会被换成这个颜色
+//   fg_r/g/b    深字（黑 / 近黑）会被换成这个颜色
+//   mid         中间层次强度 0..100：越大，中亮块（浅灰卡片之类）保留的层次越明显
+//
+// 调用时机：第一次 draw 之前（main 启动早期）。之后再调只影响后续帧。
+// ---------------------------------------------------------------------------
+void fun_theme_set(int32_t dark,
+                   int32_t bg_r, int32_t bg_g, int32_t bg_b,
+                   int32_t fg_r, int32_t fg_g, int32_t fg_b,
+                   int32_t mid);
 
 #ifdef __cplusplus
 }

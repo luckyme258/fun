@@ -34,12 +34,167 @@ const btn: f32 = 28;
 const btn_gap: f32 = 4;
 const pad: f32 = 8;
 
-const bg_page = drawlist.Color{ .r = 0xFF, .g = 0xFF, .b = 0xFF, .a = 255 };
+// ---------------------------------------------------------------- 主题（深色模式）
+//
+// 配色**不写在代码里**：底色要纯黑还是深灰、字要多白，都是用户改
+//   %LOCALAPPDATA%\fun\theme.conf
+// 的事，改完重启 fun 生效。第一次运行自动生成一份带注释的默认值。
+//
+// 两条线要一起改，否则会出现「黑底黑字」：
+//   1) 这里的 bgPage()  -- 页面底色 / 空白区
+//   2) adapter 的 to_color_role() -- 网页里那些白底块、黑字（参数由 fun_theme_set 灌进去）
+// 所以 theme 只有一份，两边都从它取值。
+
+// 文件读写走 C stdio：这版 Zig 的 std.fs 要 Io 实例（见 src/shell/bookmarks.zig 的说明）
+extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
+extern "c" fn fread(ptr: [*c]u8, size: usize, n: usize, f: *anyopaque) usize;
+extern "c" fn fwrite(ptr: [*c]const u8, size: usize, n: usize, f: *anyopaque) usize;
+extern "c" fn fclose(f: *anyopaque) c_int;
+
+extern fn fun_theme_set(dark: i32, bg_r: i32, bg_g: i32, bg_b: i32, fg_r: i32, fg_g: i32, fg_b: i32, mid: i32) void;
+
+const Theme = struct {
+    dark: bool = true,
+    /// 页面底色。纯黑 #000000 / 深灰 #141619 / 浅灰 #2A2D33 随便填
+    bg: drawlist.Color = .{ .r = 0x00, .g = 0x00, .b = 0x00, .a = 255 },
+    /// 页面文字色
+    fg: drawlist.Color = .{ .r = 0xF2, .g = 0xF4, .b = 0xF8, .a = 255 },
+    /// 中间层次强度 0..100：浅灰卡片/色块保留多少层次，0 = 全压成一个色
+    mid: u8 = 12,
+};
+
+var theme: Theme = .{};
+
+const bg_page_light = drawlist.Color{ .r = 0xFF, .g = 0xFF, .b = 0xFF, .a = 255 };
+
+fn bgPage() drawlist.Color {
+    return if (theme.dark) theme.bg else bg_page_light;
+}
+
+/// `#RRGGBB` / `RRGGBB` -> Color；认不出就是 null（配置写错不崩，保留默认）
+fn hexColor(s: []const u8) ?drawlist.Color {
+    var v = std.mem.trim(u8, s, " \t\r");
+    if (v.len > 0 and v[0] == '#') v = v[1..];
+    if (v.len != 6) return null;
+    const n = std.fmt.parseInt(u32, v, 16) catch return null;
+    return .{
+        .r = @intCast((n >> 16) & 0xFF),
+        .g = @intCast((n >> 8) & 0xFF),
+        .b = @intCast(n & 0xFF),
+        .a = 255,
+    };
+}
+
+/// 首次运行写一份默认配置，用户直接改这个文件就行，不用问人也不用重编
+fn writeDefaultTheme(path: [:0]const u8) bool {
+    const body =
+        \\# fun 主题配置。改完重启 fun 生效。这一份是自动生成的，删了会再生成。
+        \\
+        \\# dark = 1 深色（默认）；dark = 0 关掉，页面回原始配色（白底黑字）
+        \\dark = 1
+        \\
+        \\# 页面底色。对比度想要多高就填多深：
+        \\#   纯黑   #000000   （对比度最高）
+        \\#   深灰   #141619
+        \\#   浅灰   #2A2D33
+        \\bg = #000000
+        \\
+        \\# 页面文字色。底色深就用亮字，底色浅就调暗
+        \\fg = #F2F4F8
+        \\
+        \\# 中间层次强度 0..100：浅灰卡片、色块之类保留多少层次感。
+        \\# 调大 -> 这些块更亮、层次更清楚；调 0 -> 全压成底色，最"平"
+        \\mid = 12
+        \\
+    ;
+    const f = fopen(path.ptr, "wb") orelse return false;
+    const wrote = fwrite(body.ptr, 1, body.len, f);
+    _ = fclose(f);
+    // 不能"打开了就算成"：盘满 / 只读重定向都可能写不全，日志会变成撒谎。
+    return wrote == body.len;
+}
+
+/// 读 theme.conf 并灌给 adapter。任何一步失败都保留默认值，绝不因为配置写错而崩。
+fn loadTheme(dir: []const u8) void {
+    var pb: [700]u8 = undefined;
+    // 这版 Zig 没有 bufPrintZ（只有 bufPrint / bufPrintSentinel），自己补 0 结尾，
+    // 再取 sentinel 切片 —— 项目里别的路径拼接也都走 bufPrint。
+    const pathb = std.fmt.bufPrint(&pb, "{s}\\theme.conf", .{dir}) catch return;
+    if (pathb.len + 1 >= pb.len) return;
+    pb[pathb.len] = 0;
+    const path = pb[0..pathb.len :0];
+
+    const f = fopen(path.ptr, "rb") orelse {
+        const ok = writeDefaultTheme(path);
+        if (ok) {
+            std.debug.print("[theme] 首次运行，已生成默认配置 {s}\n", .{path});
+        } else {
+            std.debug.print("[theme] 配置写不进去（目录只读 / 权限不足？）{s} —— 本次用内置默认值，不影响使用\n", .{path});
+        }
+        applyTheme();
+        dumpTheme(path);
+        return;
+    };
+
+    var buf: [8192]u8 = undefined;
+    const n = fread(&buf, 1, buf.len, f);
+    _ = fclose(f);
+
+    var it = std.mem.splitScalar(u8, buf[0..n], '\n');
+    while (it.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0 or line[0] == '#') continue;
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const k = std.mem.trim(u8, line[0..eq], " \t");
+        const v = std.mem.trim(u8, line[eq + 1 ..], " \t");
+        if (std.mem.eql(u8, k, "dark")) {
+            theme.dark = !(v.len > 0 and v[0] == '0');
+        } else if (std.mem.eql(u8, k, "bg")) {
+            if (hexColor(v)) |c| theme.bg = c;
+        } else if (std.mem.eql(u8, k, "fg")) {
+            if (hexColor(v)) |c| theme.fg = c;
+        } else if (std.mem.eql(u8, k, "mid")) {
+            if (std.fmt.parseInt(u8, v, 10)) |m| {
+                theme.mid = if (m > 100) 100 else m;
+            } else |_| {}
+        }
+    }
+
+    applyTheme();
+    dumpTheme(path);
+}
+
+/// 把最终生效的参数报一行 —— 首次生成、读成功、读失败三条路径都调它。
+/// 用户改完配置重启，靠这一行核对「到底读到了没有、用的是哪份文件、最终是什么值」。
+fn dumpTheme(path: []const u8) void {
+    std.debug.print("[theme] dark={} bg=#{X:0>2}{X:0>2}{X:0>2} fg=#{X:0>2}{X:0>2}{X:0>2} mid={d} ({s})\n", .{
+        theme.dark, theme.bg.r, theme.bg.g, theme.bg.b, theme.fg.r, theme.fg.g, theme.fg.b, theme.mid, path,
+    });
+}
+
+fn applyTheme() void {
+    fun_theme_set(
+        if (theme.dark) 1 else 0,
+        theme.bg.r, theme.bg.g, theme.bg.b,
+        theme.fg.r, theme.fg.g, theme.fg.b,
+        theme.mid,
+    );
+}
+/// 工具栏旧底色。T27 之后工具栏跟 bgPage() 同源，这个常量只在 dark=0 时才有意义（留作参考）
 const chrome_bg = drawlist.Color{ .r = 0x22, .g = 0x25, .b = 0x2C, .a = 255 };
 const btn_bg = drawlist.Color{ .r = 0x2A, .g = 0x2D, .b = 0x35, .a = 255 };
 const btn_bg_off = drawlist.Color{ .r = 0x20, .g = 0x22, .b = 0x28, .a = 255 };
 const ink_on = drawlist.Color{ .r = 0xE6, .g = 0xE8, .b = 0xEC, .a = 255 };
 const ink_off = drawlist.Color{ .r = 0x55, .g = 0x59, .b = 0x62, .a = 255 };
+
+/// 页面里「我们自己画的文字」（加载失败提示之类）的前景色。
+/// dark=0 时主题回白底，近白色文字会白底白字，所以浅色下换成深色。
+fn inkBody(strong: bool) drawlist.Color {
+    if (theme.dark) return if (strong) ink_on else ink_off;
+    return if (strong) ink_body_dark else ink_body_muted;
+}
+const ink_body_dark = drawlist.Color{ .r = 0x1E, .g = 0x21, .b = 0x26, .a = 255 };
+const ink_body_muted = drawlist.Color{ .r = 0x5A, .g = 0x5F, .b = 0x68, .a = 255 };
 const ink_star = drawlist.Color{ .r = 0xFF, .g = 0xC8, .b = 0x3C, .a = 255 };
 const accent = drawlist.Color{ .r = 0x4A, .g = 0x8C, .b = 0xD8, .a = 255 };
 
@@ -237,6 +392,17 @@ fn printPeakMem() void {
     std.debug.print("[mem] peak_rss={d} KB ws={d} KB\n", .{ mc.PeakWorkingSetSize / 1024, mc.WorkingSetSize / 1024 });
 }
 
+/// 当前常驻集（字节）。切页记账用：导航开始取一次、首帧取一次，差值就是这页的净增。
+fn readWsBytes() usize {
+    var mc: PROCESS_MEMORY_COUNTERS = std.mem.zeroes(PROCESS_MEMORY_COUNTERS);
+    mc.cb = @sizeOf(PROCESS_MEMORY_COUNTERS);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &mc, mc.cb) == 0) return 0;
+    return mc.WorkingSetSize;
+}
+
+/// T28-A：本次导航开始时的 ws。切页泄漏（旧页资源没释放）会让 delta 一直为正。
+var g_page_ws0: usize = 0;
+
 fn sleepMs(ms: u32) void {
     Sleep(ms);
 }
@@ -383,6 +549,7 @@ fn startLoad(alloc: std.mem.Allocator, s: *State, url: []const u8) void {
     // T24-0：一次打开就是一段账。ttfp 的起点定在这里（用户按下去的那一刻），
     // 三个计数器同时清零，后面 [ttfp]/[dom]/[atlas] 报的都是这一次的数。
     g_ttfp_t0_ms = s.load_t0;
+    g_page_ws0 = readWsBytes();
     g_ttfp_net_ms = 0;
     g_ttfp_js_ms = 0;
     g_ttfp_armed = false;
@@ -617,7 +784,9 @@ fn paintHistoryPanel(s: *State) void {
 
 fn paintChrome(s: *State) void {
     const cr = chromeRect();
-    s.list.fillRect(cr.x, cr.y, cr.w, cr.h, chrome_bg) catch {};
+    // T27：工具栏底色跟页面底色同源 —— 三层（页面 / 工具栏 / 系统标题栏）一个色，
+    // 才不会出现「黑页面 + 灰一条 + 灰标题栏」。按钮和地址栏自己带更亮的底，仍然分得清。
+    s.list.fillRect(cr.x, cr.y, cr.w, cr.h, bgPage()) catch {};
 
     paintButton(s, backRect(), "\u{2190}", s.nav.canBack(), null);
     paintButton(s, forwardRect(), "\u{2192}", s.nav.canForward(), null);
@@ -649,7 +818,7 @@ fn paintContent(s: *State) void {
         @floatFromInt(clip.y),
         @floatFromInt(clip.w),
         @floatFromInt(clip.h),
-        bg_page,
+        bgPage(),
     ) catch {};
     if (s.nav.current()) |p| {
         _ = p.draw(clip);
@@ -657,11 +826,11 @@ fn paintContent(s: *State) void {
         if (p.maxScroll() <= 0) {
             const lh = s.small.face.lineHeight();
             var by = cr.y + 28 + s.small.face.ascent();
-            _ = s.small.appendRun(s.list, s.r.ctx, "这一页没有可显示的内容", cr.x + 24, by, ink_on) catch {};
+            _ = s.small.appendRun(s.list, s.r.ctx, "这一页没有可显示的内容", cr.x + 24, by, inkBody(true)) catch {};
             by += lh * 1.6;
-            _ = s.small.appendRun(s.list, s.r.ctx, "常见原因：整页靠脚本现算、网站返回了验证页、或这页要登录才能看", cr.x + 24, by, ink_off) catch {};
+            _ = s.small.appendRun(s.list, s.r.ctx, "常见原因：整页靠脚本现算、网站返回了验证页、或这页要登录才能看", cr.x + 24, by, inkBody(false)) catch {};
             by += lh * 1.5;
-            _ = s.small.appendRun(s.list, s.r.ctx, "按 F5 重试；地址不对就 Ctrl+L 重输，或把这个标题丢进必应搜", cr.x + 24, by, ink_off) catch {};
+            _ = s.small.appendRun(s.list, s.r.ctx, "按 F5 重试；地址不对就 Ctrl+L 重输，或把这个标题丢进必应搜", cr.x + 24, by, inkBody(false)) catch {};
         }
     }
     paintHoverFlash(s);
@@ -789,7 +958,7 @@ fn paintFull(s: *State) void {
     defer markTtfp(s); // T24-0：整帧（含内容）贴完就是「可读」
     const tr = s.frame_trace;
     const t0 = if (tr) gfx.nowNs() else 0;
-    s.list.reset(bg_page);
+    s.list.reset(bgPage());
     text.resetGlyphCount();
     paintContent(s);
     if (s.frame_trace) {
@@ -808,7 +977,7 @@ fn paintFull(s: *State) void {
     paintChrome(s);
     syncAtlas(s);
     const t1 = if (tr) gfx.nowNs() else 0;
-    s.r.clear(bg_page);
+    s.r.clear(bgPage());
     s.r.submitList(s.list);
     const t2 = if (tr) gfx.nowNs() else 0;
     const tp = presentShown(s, .{ .x = 0, .y = 0, .w = @intCast(canvas_w), .h = @intCast(canvas_h) });
@@ -822,7 +991,7 @@ fn paintFull(s: *State) void {
 fn paintChromeOnly(s: *State) void {
     const tr = s.frame_trace;
     const t0 = if (tr) gfx.nowNs() else 0;
-    s.list.reset(bg_page);
+    s.list.reset(bgPage());
     paintChrome(s);
     syncAtlas(s);
     const t1 = if (tr) gfx.nowNs() else 0;
@@ -894,7 +1063,7 @@ fn paintContentOnly(s: *State) void {
     }
 
     // 3) 兜底（影子分配不出来等）：老路，整块提交 + 整块上屏。
-    s.list.reset(bg_page);
+    s.list.reset(bgPage());
     s.draw_clip = null;
     paintContent(s);
     syncAtlas(s);
@@ -922,7 +1091,7 @@ fn tryBand(s: *State, cr: page.zf.fun_rect, anchor: i32, lo: i32, hi: i32) BandT
     const keep = cur.scroll_y;
     cur.scroll_y = anchor;
     s.draw_clip = null;
-    s.list.reset(bg_page);
+    s.list.reset(bgPage());
     paintContent(s);
     syncAtlas(s);
     s.r.submitListClipped(s.list, contentRect());
@@ -970,6 +1139,15 @@ fn markTtfp(s: *State) void {
     // 字形缓存账跟第一帧同一时刻打：同一个页面、同一段账
     // （账在 gfx/text.zig 模块层：正文用的是 host 现建的 TextSystem，按实例记会漏）
     text.printAtlasStats();
+    text.printBlankStats();
+    // T28-A：这一页的净增常驻集。若每页都是正几万 KB 而降不下来，就是切页没释放。
+    {
+        const ws1 = readWsBytes();
+        if (g_page_ws0 > 0 and ws1 > 0) {
+            const d = @as(i64, @intCast(ws1)) - @as(i64, @intCast(g_page_ws0));
+            std.debug.print("[mem] nav delta={d} KB ws={d} KB\n", .{ @divTrunc(d, 1024), ws1 / 1024 });
+        }
+    }
 }
 
 /// 结算「事件→像素」：滚轮消息进队 → 这一帧贴完的墙钟间隔。一个事件只结算一次。
@@ -1704,6 +1882,13 @@ pub fn main() !void {
     shell.history.init(pdir);
     shell.bookmarks.init(pdir);
 
+    // T27：主题必须在第一帧之前读到 —— 页面底色和 adapter 的调色都靠它
+    loadTheme(pdir);
+    // 兜底：loadTheme 内部任何一步早退（路径都拼不出来那种极端情况）都不会注入，
+    // 而 bgPage() 这时已经是默认纯黑 —— 不补这一下就会「外壳黑、页面还是白底」。
+    // applyTheme 是幂等的，正常路径重复调一次没有副作用。
+    applyTheme();
+
     var class_buf: [32]u16 = undefined;
     var title_buf: [128]u16 = undefined;
     var win = try win32.Window.create(
@@ -1715,6 +1900,14 @@ pub fn main() !void {
         onEvent,
     );
     st.hwnd = win.hwnd;
+
+    // T27：窗口最上面那一行（最小化/最大化/关闭）是系统画的，只能靠 DWM 换色。
+    // 和页面底色用同一个 theme.bg，不然会出现「黑页面 + 灰标题栏」的割裂。
+    win.setCaptionTheme(
+        theme.dark,
+        (@as(u32, theme.bg.r) << 16) | (@as(u32, theme.bg.g) << 8) | @as(u32, theme.bg.b),
+        (@as(u32, theme.fg.r) << 16) | (@as(u32, theme.fg.g) << 8) | @as(u32, theme.fg.b),
+    );
 
     // 客户区说了算：屏幕小就让步（否则窗口被系统裁剪，客户区跟画布对不上）
     {
